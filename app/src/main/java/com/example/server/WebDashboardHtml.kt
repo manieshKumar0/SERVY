@@ -2856,52 +2856,91 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
 }
 
 async function fetchRangeChunkBytes(dlUrl, start, end, signal, onProgress) {
-  const resp = await fetch(dlUrl, {
-    headers: { Range: 'bytes=' + start + '-' + end },
-    signal: signal,
-  });
-  if (resp.status === 401) {
-    init();
-    throw new Error('Authentication required');
+  const attemptCtrl = new AbortController();
+  let timedOut = false;
+  let stallTimer = null;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      timedOut = true;
+      attemptCtrl.abort();
+    }, 9000);
+  };
+  const onParentAbort = () => attemptCtrl.abort();
+  if (signal) {
+    if (signal.aborted) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  if (!resp.ok) throw new Error('HTTP ' + resp.status);
-  const expectedLen = end - start + 1;
-  if (!resp.body || typeof resp.body.getReader !== 'function') {
-    const ab = await resp.arrayBuffer();
-    onProgress(ab.byteLength);
-    return new Uint8Array(ab);
-  }
-  const reader = resp.body.getReader();
-  const out = new Uint8Array(expectedLen);
-  let filled = 0;
-  while (true) {
-    const step = await reader.read();
-    if (step.done) break;
-    const chunk = step.value;
-    if (chunk && chunk.byteLength > 0) {
-      if (filled + chunk.byteLength <= out.length) {
-        out.set(chunk, filled);
-        filled += chunk.byteLength;
-        onProgress(chunk.byteLength);
-      } else {
-        const merged = new Uint8Array(filled + chunk.byteLength);
-        merged.set(out.subarray(0, filled), 0);
-        merged.set(chunk, filled);
-        onProgress(chunk.byteLength);
-        return merged;
+  resetStallTimer();
+  try {
+    const resp = await fetch(dlUrl, {
+      headers: { Range: 'bytes=' + start + '-' + end },
+      signal: attemptCtrl.signal,
+    });
+    resetStallTimer();
+    if (resp.status === 401) {
+      init();
+      throw new Error('Authentication required');
+    }
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const expectedLen = end - start + 1;
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      const ab = await resp.arrayBuffer();
+      if (ab.byteLength < expectedLen) throw new Error('Truncated chunk');
+      onProgress(ab.byteLength);
+      return new Uint8Array(ab);
+    }
+    const reader = resp.body.getReader();
+    const out = new Uint8Array(expectedLen);
+    let filled = 0;
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      const chunk = step.value;
+      if (chunk && chunk.byteLength > 0) {
+        resetStallTimer();
+        if (filled + chunk.byteLength <= out.length) {
+          out.set(chunk, filled);
+          filled += chunk.byteLength;
+          onProgress(chunk.byteLength);
+        } else {
+          const take = out.length - filled;
+          if (take > 0) {
+            out.set(chunk.subarray(0, take), filled);
+            filled += take;
+            onProgress(take);
+          }
+          await reader.cancel().catch(() => {});
+          break;
+        }
       }
     }
+    if (filled < expectedLen) {
+      throw new Error('Truncated chunk (' + filled + '/' + expectedLen + ')');
+    }
+    return out;
+  } catch (err) {
+    if (timedOut && (!signal || !signal.aborted)) {
+      throw new Error('Stream stalled, retrying');
+    }
+    throw err;
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
   }
-  return filled === out.length ? out : out.subarray(0, filled);
 }
 
 async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   const dlUrl = '/api/download?path=' + encodeURIComponent(item.path);
   const resolvedFallback = fallbackUrl || dlUrl;
   const total = item.size;
-  const chunkSize = total >= 512 * 1024 * 1024
-    ? 8 * 1024 * 1024
-    : (total >= 128 * 1024 * 1024 ? 4 * 1024 * 1024 : (total >= 8 * 1024 * 1024 ? 2 * 1024 * 1024 : 1024 * 1024));
+  const chunkSize = total >= 128 * 1024 * 1024
+    ? 4 * 1024 * 1024
+    : (total >= 8 * 1024 * 1024 ? 2 * 1024 * 1024 : 1024 * 1024);
   const parts = [];
   for (let off = 0; off < total; off += chunkSize) {
     parts.push({ start: off, end: Math.min(total - 1, off + chunkSize - 1) });
@@ -2927,22 +2966,65 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
 
   let nextPart = 0;
   let writable = null;
-  let writeChain = Promise.resolve();
-  let pendingWrites = 0;
+  const readyChunks = new Map();
+  let nextWriteIdx = 0;
+  let flushPromise = null;
+  let writeError = null;
+  const windowWaiters = [];
   const chunkBlobs = fileHandle ? null : new Array(parts.length);
+
+  function notifyWaiters() {
+    while (windowWaiters.length) {
+      const fn = windowWaiters.shift();
+      fn();
+    }
+  }
+  function waitWindowOpen(idx) {
+    if (idx - nextWriteIdx < 10 || tx._canceled || writeError) return Promise.resolve();
+    return new Promise(resolve => windowWaiters.push(resolve));
+  }
+  async function drainSequentialWrites() {
+    while (!tx._canceled && !writeError) {
+      const buf = readyChunks.get(nextWriteIdx);
+      if (!buf) break;
+      readyChunks.delete(nextWriteIdx);
+      await writable.write(buf);
+      nextWriteIdx++;
+      notifyWaiters();
+    }
+  }
+  function kickWriter() {
+    if (!flushPromise) {
+      flushPromise = drainSequentialWrites().catch(err => {
+        writeError = err;
+        ctrl.abort();
+      }).finally(() => {
+        flushPromise = null;
+        notifyWaiters();
+        if (!tx._canceled && !writeError && readyChunks.has(nextWriteIdx)) {
+          kickWriter();
+        }
+      });
+    }
+    return flushPromise;
+  }
 
   try {
     if (fileHandle) {
       writable = await fileHandle.createWritable();
     }
     const workers = Array.from({ length: streamCount }, async () => {
-      while (!tx._canceled) {
+      while (!tx._canceled && !writeError) {
         const idx = nextPart++;
         if (idx >= parts.length) break;
+        if (writable) {
+          await waitWindowOpen(idx);
+          if (tx._canceled || writeError) break;
+        }
         const part = parts[idx];
         let bytes = null;
         let lastErr = null;
-        for (let attempt = 0; attempt < 2 && !tx._canceled; attempt++) {
+        for (let attempt = 0; attempt < 4 && !tx._canceled && !writeError; attempt++) {
           let attemptRead = 0;
           try {
             bytes = await fetchRangeChunkBytes(dlUrl, part.start, part.end, ctrl.signal, delta => {
@@ -2956,21 +3038,20 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
               tx.loadedBytes = Math.max(0, tx.loadedBytes - attemptRead);
             }
             lastErr = err;
-            if (tx._canceled || (err && err.name === 'AbortError')) throw err;
+            if (tx._canceled || writeError || (err && err.name === 'AbortError')) throw err;
+            if (err && err.message === 'Authentication required') throw err;
+            if (attempt < 3) {
+              await new Promise(r => setTimeout(r, 150 * (attempt + 1)));
+            }
           }
         }
         if (lastErr) throw lastErr;
-        if (tx._canceled) break;
+        if (tx._canceled || writeError) break;
 
         if (writable) {
-          const bufToWrite = bytes;
-          pendingWrites++;
-          const wJob = writeChain.then(() => writable.write({ type: 'write', position: part.start, data: bufToWrite }));
-          writeChain = wJob;
-          wJob.finally(() => { pendingWrites = Math.max(0, pendingWrites - 1); });
-          if (pendingWrites >= 4) {
-            await wJob;
-          }
+          readyChunks.set(idx, bytes);
+          bytes = null;
+          kickWriter();
         } else {
           chunkBlobs[idx] = new Blob([bytes]);
           bytes = null;
@@ -2979,9 +3060,15 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     });
 
     await Promise.all(workers);
-    await writeChain;
+    if (writable) {
+      if (flushPromise) await flushPromise;
+      await kickWriter();
+      if (writeError) throw writeError;
+    }
 
     if (tx._canceled) {
+      readyChunks.clear();
+      notifyWaiters();
       if (writable) await writable.abort().catch(() => {});
       if (chunkBlobs) chunkBlobs.length = 0;
       if (!tx._finished) finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
@@ -3003,6 +3090,8 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     }
     finishTransferJob(tx, 'done', 'Completed', total);
   } catch (err) {
+    readyChunks.clear();
+    notifyWaiters();
     if (writable) await writable.abort().catch(() => {});
     if (chunkBlobs) chunkBlobs.length = 0;
     if (tx._canceled) {

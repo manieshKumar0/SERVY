@@ -104,14 +104,29 @@ class LocalHttpServer(
 
     companion object {
         private const val MAX_ACTIVE_CONNECTIONS = 96
+        private const val MAX_KEEP_ALIVE_REQUESTS = 10_000
         private const val MAX_SESSION_TOKENS = 64
         private const val MAX_AUTH_TRACKED_IPS = 512
         private const val MAX_AUTH_FAILURES = 5
         private const val AUTH_LOCKOUT_MS = 30_000L
+        private const val BUFFER_2M_SIZE = 2 * 1024 * 1024
+        private const val BUFFER_1M_SIZE = 1024 * 1024
+        private val bufferPool2M = ArrayBlockingQueue<ByteArray>(24)
+        private val bufferPool1M = ArrayBlockingQueue<ByteArray>(16)
         private const val DASHBOARD_CSP =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; " +
                 "connect-src 'self'; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+        private fun borrowBuffer2M(): ByteArray = bufferPool2M.poll() ?: ByteArray(BUFFER_2M_SIZE)
+        private fun returnBuffer2M(buf: ByteArray) {
+            if (buf.size == BUFFER_2M_SIZE) bufferPool2M.offer(buf)
+        }
+
+        private fun borrowBuffer1M(): ByteArray = bufferPool1M.poll() ?: ByteArray(BUFFER_1M_SIZE)
+        private fun returnBuffer1M(buf: ByteArray) {
+            if (buf.size == BUFFER_1M_SIZE) bufferPool1M.offer(buf)
+        }
     }
 
     val actualPort: Int
@@ -174,7 +189,7 @@ class LocalHttpServer(
             }
 
             val rawIn = rawSocket.getInputStream()
-            val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 1024 * 1024)
+            val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 512 * 1024)
             if (config.encrypted && config.tlsIdentity != null) {
                 val firstByte = rawIn.read()
                 if (firstByte == -1) return
@@ -187,10 +202,10 @@ class LocalHttpServer(
                         rawOut = rawOut,
                         initialBytes = peeked,
                     )
-                    rawSocket.soTimeout = 30_000
+                    rawSocket.soTimeout = 45_000
                     channel.handshake()
                     serveConnection(
-                        BufferedInputStream(channel.inputStream, 128 * 1024),
+                        BufferedInputStream(channel.inputStream, 64 * 1024),
                         channel.outputStream,
                         rawSocket.inetAddress?.hostAddress ?: "client",
                         isTls = true,
@@ -207,9 +222,9 @@ class LocalHttpServer(
                     )
                 }
             } else {
-                rawSocket.soTimeout = 30_000
+                rawSocket.soTimeout = 45_000
                 serveConnection(
-                    BufferedInputStream(rawIn, 128 * 1024),
+                    BufferedInputStream(rawIn, 64 * 1024),
                     rawOut,
                     rawSocket.inetAddress?.hostAddress ?: "client",
                     isTls = false,
@@ -265,7 +280,7 @@ class LocalHttpServer(
         socketChannel: SocketChannel?,
     ) {
         var requests = 0
-        while (requests < 100) {
+        while (requests < MAX_KEEP_ALIVE_REQUESTS) {
             requests++
             val requestLine = readLineCrlf(input) ?: break
             if (requestLine.isBlank()) continue
@@ -728,11 +743,10 @@ class LocalHttpServer(
                         }
                     }
 
-                    // Path 2: Pipelined async 2 MB triple-buffered read-ahead for large streams (HTTPS or SAF fallback)
-                    if (remaining > 8L * 1024L * 1024L) {
-                        val chunkSize = 2 * 1024 * 1024
+                    // Path 2: Pipelined async 2 MB triple-buffered read-ahead for large chunks (HTTPS or SAF fallback)
+                    if (remaining >= 2L * 1024L * 1024L) {
                         val freePool = ArrayBlockingQueue<ByteArray>(3).apply {
-                            repeat(3) { offer(ByteArray(chunkSize)) }
+                            repeat(3) { offer(borrowBuffer2M()) }
                         }
                         val readyQueue = ArrayBlockingQueue<ReadAheadChunk>(3)
                         val canceled = AtomicBoolean(false)
@@ -787,33 +801,44 @@ class LocalHttpServer(
                                         onBytesTransferred(batchedBytes)
                                         batchedBytes = 0L
                                     }
-                                    if (chunk.data.size == chunkSize) {
-                                        freePool.offer(chunk.data)
-                                    }
+                                }
+                                if (chunk.data.size == BUFFER_2M_SIZE) {
+                                    freePool.offer(chunk.data)
                                 }
                                 if (chunk.eof) break
                             }
                         } finally {
                             canceled.set(true)
-                            readyQueue.clear()
+                            while (true) {
+                                val orphan = readyQueue.poll() ?: break
+                                returnBuffer2M(orphan.data)
+                            }
                             producer.cancel(true)
                             runCatching { stream.close() }
+                            while (true) {
+                                val unused = freePool.poll() ?: break
+                                returnBuffer2M(unused)
+                            }
                         }
                     } else if (remaining > 0L) {
-                        val buf = ByteArray(1024 * 1024)
-                        h.openInputStream(pos).use { stream ->
-                            while (remaining > 0L) {
-                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                                val read = stream.read(buf, 0, toRead)
-                                if (read <= 0) break
-                                output.write(buf, 0, read)
-                                remaining -= read
-                                batchedBytes += read
-                                if (batchedBytes >= 2L * 1024L * 1024L) {
-                                    onBytesTransferred(batchedBytes)
-                                    batchedBytes = 0L
+                        val buf = borrowBuffer1M()
+                        try {
+                            h.openInputStream(pos).use { stream ->
+                                while (remaining > 0L) {
+                                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                    val read = stream.read(buf, 0, toRead)
+                                    if (read <= 0) break
+                                    output.write(buf, 0, read)
+                                    remaining -= read
+                                    batchedBytes += read
+                                    if (batchedBytes >= 2L * 1024L * 1024L) {
+                                        onBytesTransferred(batchedBytes)
+                                        batchedBytes = 0L
+                                    }
                                 }
                             }
+                        } finally {
+                            returnBuffer1M(buf)
                         }
                     }
                 } finally {

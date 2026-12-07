@@ -66,12 +66,19 @@ class VirtualStorage(
     private val writeLock = Any()
     private val safCacheLock = Any()
     private data class SafDirCacheEntry(val timestampMs: Long, val children: List<SafChild>)
+    private data class SafTargetCacheEntry(val timestampMs: Long, val node: ResolvedTarget.SafNode)
     private val safDirCache = object : LinkedHashMap<String, SafDirCacheEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SafDirCacheEntry>): Boolean = size > 64
     }
+    private val safTargetCache = object : LinkedHashMap<String, SafTargetCacheEntry>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SafTargetCacheEntry>): Boolean = size > 128
+    }
 
     private fun invalidateSafCache() {
-        synchronized(safCacheLock) { safDirCache.clear() }
+        synchronized(safCacheLock) {
+            safDirCache.clear()
+            safTargetCache.clear()
+        }
     }
 
     companion object {
@@ -919,6 +926,14 @@ class VirtualStorage(
         }
 
         val treeUri = mount.treeUri ?: throw IllegalStateException("Invalid mount")
+        val targetCacheKey = "${mount.id}|$treeUri|${subSegments.joinToString("/")}"
+        val nowMs = System.currentTimeMillis()
+        synchronized(safCacheLock) {
+            val cachedNode = safTargetCache[targetCacheKey]
+            if (cachedNode != null && (nowMs - cachedNode.timestampMs) <= 15_000L) {
+                return cachedNode.node
+            }
+        }
         var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
         var currentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
         var currentName = mount.name
@@ -940,7 +955,7 @@ class VirtualStorage(
             currentMime = match.mimeType
         }
 
-        return ResolvedTarget.SafNode(
+        val resolvedNode = ResolvedTarget.SafNode(
             mount = mount,
             treeUri = treeUri,
             docId = currentDocId,
@@ -951,6 +966,10 @@ class VirtualStorage(
             lastModified = currentMod,
             mimeType = currentMime,
         )
+        synchronized(safCacheLock) {
+            safTargetCache[targetCacheKey] = SafTargetCacheEntry(System.currentTimeMillis(), resolvedNode)
+        }
+        return resolvedNode
     }
 
     private data class SafChild(
@@ -969,7 +988,7 @@ class VirtualStorage(
         val now = System.currentTimeMillis()
         synchronized(safCacheLock) {
             val cached = safDirCache[cacheKey]
-            if (cached != null && (now - cached.timestampMs) <= 2_500L) {
+            if (cached != null && (now - cached.timestampMs) <= 15_000L) {
                 return cached.children
             }
         }

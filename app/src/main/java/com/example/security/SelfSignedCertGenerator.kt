@@ -68,6 +68,10 @@ object SelfSignedCertGenerator {
         }
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(kmf.keyManagers, null, SecureRandom())
+            runCatching {
+                serverSessionContext.sessionCacheSize = 64
+                serverSessionContext.sessionTimeout = 3600
+            }
         }
 
         val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
