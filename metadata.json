@@ -1,0 +1,6 @@
+{
+  "name": "Servy",
+  "description": "Fast encrypted local Wi-Fi and hotspot file server with dark/light dashboard and synchronized VLC-style media player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

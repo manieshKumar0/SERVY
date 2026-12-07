@@ -1,0 +1,79 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.092"
+        android:scaleY="0.092"
+        android:translateX="6.16"
+        android:translateY="8.87">
+
+        <!-- Mid S-ribbon segment -->
+        <path android:pathData="M408 387C470 408 540 420 600 435C650 449 691 467 691 497C691 535 650 560 588 572C560 553 500 543 420 525C370 513 338 499 321 480Q315 474 315 463C316 430 355 403 408 387Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="330"
+                    android:startY="420"
+                    android:endX="690"
+                    android:endY="540">
+                    <item android:color="#FFC3CCEC" android:offset="0" />
+                    <item android:color="#FF8E99C0" android:offset="0.3" />
+                    <item android:color="#FF656F99" android:offset="0.7" />
+                    <item android:color="#FFB4BDE0" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Top S-ribbon segment -->
+        <path android:pathData="M643 210Q651 210 651 219V288C651 318 633 337 605 343C540 357 470 370 408 387C355 403 316 430 315 463Q315 474 321 480C292 459 273 430 273 397C273 325 360 262 470 238C530 225 590 216 643 210Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="273"
+                    android:startY="420"
+                    android:endX="651"
+                    android:endY="260">
+                    <item android:color="#FFFFFFFF" android:offset="0" />
+                    <item android:color="#FFFAFBFE" android:offset="0.28" />
+                    <item android:color="#FFD5DCF5" android:offset="0.62" />
+                    <item android:color="#FFA9B3DA" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Bottom S-ribbon segment -->
+        <path android:pathData="M683 476C710 500 729 530 729 562C729 640 660 700 565 720C480 737 380 754 286 772Q272 774 272 760V695C272 655 300 628 345 620C420 604 510 588 588 572C650 560 691 535 691 497Q691 485 683 476Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="272"
+                    android:startY="720"
+                    android:endX="729"
+                    android:endY="550">
+                    <item android:color="#FF9FACD2" android:offset="0" />
+                    <item android:color="#FFCDD6F1" android:offset="0.35" />
+                    <item android:color="#FFFAFBFF" android:offset="0.75" />
+                    <item android:color="#FFFFFFFF" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Accent Dot -->
+        <path android:pathData="M671,256 A48.5,48.5 0 1,0 768,256 A48.5,48.5 0 1,0 671,256 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="695"
+                    android:startY="215"
+                    android:endX="745"
+                    android:endY="300">
+                    <item android:color="#FFFFD21A" android:offset="0" />
+                    <item android:color="#FFFA9000" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

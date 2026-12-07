@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Servy</string>
+    <string name="server_channel_name">Local File Server</string>
+    <string name="server_channel_desc">Shows when Servy is sharing files over your local network</string>
+    <string name="notif_serving_title">Servy is live</string>
+    <string name="notif_stop_action">Stop Server</string>
+    <string name="cd_toggle_server">Toggle local file server</string>
+    <string name="cd_toggle_theme">Toggle dark or light theme</string>
+    <string name="cd_copy_url">Copy server address</string>
+    <string name="cd_settings">Open server settings</string>
+    <string name="cd_add_folder">Add shared folder</string>
+    <string name="cd_remove_folder">Remove shared folder</string>
+    <string name="cd_refresh_network">Refresh network address</string>
+    <string name="cd_open_in_browser">Open in browser</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_new_folder">Create new folder</string>
+    <string name="cd_share_folder">Share folder from phone</string>
+    <string name="cd_share_file">Share file from phone</string>
+    <string name="cd_import_files">Import files</string>
+    <string name="cd_refresh_files">Refresh files</string>
+    <string name="cd_save_file">Save file to device</string>
+    <string name="cd_rename_item">Rename item</string>
+    <string name="cd_delete_item">Delete item</string>
+    <string name="cd_unshare_item">Remove from sharing</string>
+    <string name="cd_clear_activity">Clear activity log</string>
+    <string name="cd_qr_connect">QR code with current server IP address and session token</string>
+    <string name="cd_copy_token">Copy session token</string>
+    <string name="manage_files_title">Shared Files</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_settings">Settings</string>
+</resources>

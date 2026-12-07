@@ -1,0 +1,1610 @@
+package com.example
+
+import com.example.security.SelfSignedCertGenerator
+import com.example.server.ClientPlaybackCaps
+import com.example.server.ContainerInspector
+import com.example.server.Fmp4Muxer
+import com.example.server.LocalHttpServer
+import com.example.server.MediaAudioBridge
+import com.example.server.MediaAudioTrackInfo
+import com.example.server.MediaChapterInfo
+import com.example.server.MediaInspectResult
+import com.example.server.MediaSegmentEntry
+import com.example.server.MediaSegmentIndex
+import com.example.server.MediaSubtitleTrackInfo
+import com.example.server.MediaVideoTrackInfo
+import com.example.server.MkvCuePoint
+import com.example.server.PlaybackMode
+import com.example.server.PlaybackPlanner
+import com.example.server.ServerConfig
+import com.example.storage.StorageMount
+import com.example.storage.VirtualStorage
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipInputStream
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+class SteelDropServerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun trustAllSsl(): Pair<SSLContext, HostnameVerifier> {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        })
+        val ssl = SSLContext.getInstance("TLS").apply {
+            init(null, trustAll, SecureRandom())
+        }
+        return ssl to HostnameVerifier { _, _ -> true }
+    }
+
+    @Test
+    fun `tls certificate generator produces valid identity, encrypted server handles uploads downloads zip and range streaming, and blocks web rename delete`() {
+        val rootDir = tempFolder.newFolder("share")
+        val mount = StorageMount(id = "test", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val identity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+        assertTrue(identity.sha256Fingerprint.isNotBlank())
+
+        val bytesTotal = AtomicLong(0L)
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                tlsIdentity = identity,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            onBytesTransferred = { bytesTotal.addAndGet(it) },
+        )
+        server.start()
+        val port = server.actualPort
+        val (clientSsl, allHosts) = trustAllSsl()
+
+        try {
+            // 1. Plain HTTP on encrypted port redirects to HTTPS
+            val httpConn = (URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+            }
+            assertEquals(307, httpConn.responseCode)
+            assertTrue(httpConn.getHeaderField("Location").startsWith("https://"))
+            httpConn.disconnect()
+
+            // 2. Dashboard HTML loads over HTTPS
+            val htmlConn = (URL("https://127.0.0.1:$port/").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(200, htmlConn.responseCode)
+            val html = htmlConn.inputStream.bufferedReader().readText()
+            assertTrue(html.contains("Servy"))
+            assertTrue(html.contains("servy_theme"))
+            assertTrue(html.contains("themeToggleBtn"))
+            assertTrue(html.contains("webSettingsModal"))
+            assertTrue(html.contains("AudioContext"))
+            assertTrue(html.contains("AbortController"))
+            assertTrue(html.contains("showSaveFilePicker"))
+            assertTrue(html.contains("wsTransferBadge"))
+            assertTrue(html.contains("transfersView"))
+            assertTrue(html.contains("navTransfersTab"))
+            assertTrue(html.contains("dlConfirmModal"))
+            assertTrue(html.contains("servy_transfer_history"))
+            assertTrue(html.contains("transferHistoryList"))
+            assertTrue(html.contains("txSpeedTestBtn"))
+            assertTrue(html.contains("txDiagActions"))
+            assertTrue(html.contains("/api/thumb"))
+            assertTrue(html.contains("/api/download"))
+            assertTrue(html.contains("/api/zip"))
+            assertFalse(html.contains("/api/rename"))
+            assertFalse(html.contains("/api/delete"))
+            htmlConn.disconnect()
+
+            val infoConn = (URL("https://127.0.0.1:$port/api/info").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(200, infoConn.responseCode)
+            val infoBody = infoConn.inputStream.bufferedReader().readText()
+            assertTrue(infoBody.contains("\"interfaces\""))
+            assertTrue(infoBody.contains("\"clientIp\""))
+            infoConn.disconnect()
+
+            val speedConn = (URL("https://127.0.0.1:$port/api/speedtest?mb=1").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(200, speedConn.responseCode)
+            val speedBytes = speedConn.inputStream.use { it.readBytes() }
+            assertEquals(1024 * 1024, speedBytes.size)
+            speedConn.disconnect()
+
+            // 3. Upload file with special characters (+, #, &, spaces)
+            val specialName = "movie #1 + bonus (2026).mp4"
+            val encSpecial = URLEncoder.encode(specialName, "UTF-8")
+            val payload = "0123456789ABCDEF".toByteArray(Charsets.US_ASCII)
+            val upConn = (URL("https://127.0.0.1:$port/api/upload?path=%2F&name=$encSpecial").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                requestMethod = "POST"
+                doOutput = true
+                setFixedLengthStreamingMode(payload.size)
+            }
+            upConn.outputStream.use { it.write(payload) }
+            assertEquals(200, upConn.responseCode)
+            upConn.disconnect()
+
+            // 4. Chunked transfer-encoding upload
+            val chunkedConn = (URL("https://127.0.0.1:$port/api/upload?path=%2F&name=chunked.txt").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                requestMethod = "POST"
+                doOutput = true
+                setChunkedStreamingMode(4)
+            }
+            val chunkedData = "HelloChunkedUpload!".toByteArray(Charsets.UTF_8)
+            chunkedConn.outputStream.use { it.write(chunkedData) }
+            assertEquals(200, chunkedConn.responseCode)
+            chunkedConn.disconnect()
+            assertArrayEquals(chunkedData, File(rootDir, "chunked.txt").readBytes())
+
+            // 5. Multipart form-data upload
+            val boundary = "----SteelDropTestBoundary"
+            val mpBody = (
+                "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"mp.txt\"\r\n" +
+                    "Content-Type: text/plain\r\n\r\n" +
+                    "MultipartPayload" +
+                    "\r\n--$boundary--\r\n"
+                ).toByteArray(Charsets.ISO_8859_1)
+            val mpConn = (URL("https://127.0.0.1:$port/api/upload?path=%2F").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                setFixedLengthStreamingMode(mpBody.size)
+            }
+            mpConn.outputStream.use { it.write(mpBody) }
+            assertEquals(200, mpConn.responseCode)
+            mpConn.disconnect()
+            assertEquals("MultipartPayload", File(rootDir, "mp.txt").readText())
+
+            // 6. Range request (206 Partial Content) over HTTPS for special-character file
+            val encPath = URLEncoder.encode("/$specialName", "UTF-8")
+            val streamConn = (URL("https://127.0.0.1:$port/api/stream?path=$encPath").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                setRequestProperty("Range", "bytes=4-9")
+            }
+            assertEquals(206, streamConn.responseCode)
+            assertEquals("bytes 4-9/16", streamConn.getHeaderField("Content-Range"))
+            val out = ByteArrayOutputStream()
+            streamConn.inputStream.use { it.copyTo(out) }
+            assertArrayEquals("456789".toByteArray(Charsets.US_ASCII), out.toByteArray())
+            streamConn.disconnect()
+
+            // 7. Web download and zip return 200 with exact bytes; rename and delete remain forbidden
+            val dlConn = (URL("https://127.0.0.1:$port/api/download?path=$encPath").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(200, dlConn.responseCode)
+            assertTrue(dlConn.getHeaderField("Content-Disposition").orEmpty().startsWith("attachment;"))
+            val dlBytes = dlConn.inputStream.use { it.readBytes() }
+            assertArrayEquals(payload, dlBytes)
+            dlConn.disconnect()
+
+            val zipConn = (URL("https://127.0.0.1:$port/api/zip?paths=$encPath").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                setRequestProperty("Connection", "close")
+            }
+            assertEquals(200, zipConn.responseCode)
+            assertEquals("application/zip", zipConn.getHeaderField("Content-Type"))
+            ZipInputStream(zipConn.inputStream).use { zis ->
+                val ze = zis.nextEntry
+                assertNotNull(ze)
+                assertEquals(specialName, ze!!.name)
+                assertArrayEquals(payload, zis.readBytes())
+            }
+            zipConn.disconnect()
+
+            // 8. Mkdir allowed over web; rename and delete blocked over web
+            fun postJson(endpoint: String, body: String): Int {
+                val c = (URL("https://127.0.0.1:$port$endpoint").openConnection() as HttpsURLConnection).apply {
+                    sslSocketFactory = clientSsl.socketFactory
+                    hostnameVerifier = allHosts
+                    requestMethod = "POST"
+                    doOutput = true
+                }
+                c.outputStream.use { it.write(body.toByteArray()) }
+                return c.responseCode.also { c.disconnect() }
+            }
+
+            assertEquals(200, postJson("/api/mkdir", """{"parent":"/","name":"Videos"}"""))
+            assertEquals(403, postJson("/api/rename", """{"path":"/$specialName","newName":"renamed.mp4"}"""))
+            assertEquals(403, postJson("/api/delete", """{"paths":["/$specialName","/chunked.txt","/mp.txt"]}"""))
+
+            // 9. Phone-side VirtualStorage can rename, stream/export, and delete locally
+            storage.renameEntry("/$specialName", "renamed.mp4").getOrThrow()
+            assertTrue(storage.listDirectory("/").getOrThrow().any { it.name == "renamed.mp4" })
+            val exported = storage.openStream("/renamed.mp4")!!.use { h ->
+                h.openInputStream(0L).use { it.readBytes() }
+            }
+            assertArrayEquals(payload, exported)
+            storage.deleteEntry("/renamed.mp4").getOrThrow()
+            storage.deleteEntry("/chunked.txt").getOrThrow()
+            storage.deleteEntry("/mp.txt").getOrThrow()
+            assertEquals(listOf("Videos"), storage.listDirectory("/").getOrThrow().map { it.name })
+
+            // 9. Path traversal blocked
+            val traversalConn = (URL("https://127.0.0.1:$port/api/files?path=..%2F..").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(404, traversalConn.responseCode)
+            traversalConn.disconnect()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `multi-user concurrent streaming, range seeking, listing, and colliding uploads succeed cleanly`() {
+        val rootDir = tempFolder.newFolder("multishare")
+        // Seed a 3 MB deterministic media file for multi-user streaming + seeking
+        val mediaSize = 3 * 1024 * 1024
+        val mediaBytes = ByteArray(mediaSize) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+        File(rootDir, "feature.mp4").writeBytes(mediaBytes)
+
+        val mount = StorageMount(id = "multi", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val identity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                tlsIdentity = identity,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+        val (clientSsl, allHosts) = trustAllSsl()
+
+        val pool = Executors.newFixedThreadPool(10)
+        try {
+            val startGate = CountDownLatch(1)
+            val tasks = mutableListOf<Callable<Unit>>()
+
+            // 4 concurrent media streaming users performing multiple range seeks + full reads
+            for (u in 0 until 4) {
+                tasks.add(Callable {
+                    startGate.await()
+                    val ranges = listOf(
+                        0L to 131_071L,
+                        (512_000L + u * 1024L) to (1_024_000L + u * 1024L),
+                        (2_000_000L + u * 4096L) to (mediaSize - 1L),
+                    )
+                    for ((start, end) in ranges) {
+                        val conn = (URL("https://127.0.0.1:$port/api/stream?path=%2Ffeature.mp4").openConnection() as HttpsURLConnection).apply {
+                            sslSocketFactory = clientSsl.socketFactory
+                            hostnameVerifier = allHosts
+                            setRequestProperty("Range", "bytes=$start-$end")
+                        }
+                        assertEquals(206, conn.responseCode)
+                        val got = conn.inputStream.use { it.readBytes() }
+                        conn.disconnect()
+                        val expected = mediaBytes.copyOfRange(start.toInt(), end.toInt() + 1)
+                        assertArrayEquals("Mismatch for user $u range $start-$end", expected, got)
+                    }
+                })
+            }
+
+            // 4 concurrent uploaders all uploading the EXACT same filename "clip.mp4" simultaneously
+            val uploadPayloads = (0 until 4).map { idx ->
+                ByteArray(128 * 1024) { b -> ((idx * 53 + b) and 0xFF).toByte() }
+            }
+            for (u in 0 until 4) {
+                tasks.add(Callable {
+                    startGate.await()
+                    val data = uploadPayloads[u]
+                    val conn = (URL("https://127.0.0.1:$port/api/upload?path=%2F&name=clip.mp4").openConnection() as HttpsURLConnection).apply {
+                        sslSocketFactory = clientSsl.socketFactory
+                        hostnameVerifier = allHosts
+                        requestMethod = "POST"
+                        doOutput = true
+                        setFixedLengthStreamingMode(data.size)
+                    }
+                    conn.outputStream.use { it.write(data) }
+                    assertEquals(200, conn.responseCode)
+                    conn.disconnect()
+                })
+            }
+
+            // 2 concurrent directory browsers polling /api/files during active traffic
+            for (b in 0 until 2) {
+                tasks.add(Callable {
+                    startGate.await()
+                    repeat(8) {
+                        val conn = (URL("https://127.0.0.1:$port/api/files?path=%2F").openConnection() as HttpsURLConnection).apply {
+                            sslSocketFactory = clientSsl.socketFactory
+                            hostnameVerifier = allHosts
+                        }
+                        assertEquals(200, conn.responseCode)
+                        val body = conn.inputStream.bufferedReader().readText()
+                        assertTrue(body.contains("feature.mp4"))
+                        conn.disconnect()
+                    }
+                })
+            }
+
+            val futures = tasks.map { pool.submit(it) }
+            startGate.countDown()
+            futures.forEach { it.get(30, TimeUnit.SECONDS) }
+
+            // Verify all 4 colliding uploads survived with distinct names and uncorrupted bytes
+            val uploadedFiles = rootDir.listFiles()
+                ?.filter { it.name.startsWith("clip") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            assertEquals(listOf("clip (1).mp4", "clip (2).mp4", "clip (3).mp4", "clip.mp4"), uploadedFiles.map { it.name })
+            val actualByteArrays = uploadedFiles.map { it.readBytes().toList() }.toSet()
+            val expectedByteArrays = uploadPayloads.map { it.toList() }.toSet()
+            assertEquals(expectedByteArrays, actualByteArrays)
+        } finally {
+            pool.shutdownNow()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `passcode authentication gates file endpoints`() {
+        val rootDir = tempFolder.newFolder("authshare")
+        val mount = StorageMount(id = "test", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = "4242",
+                tlsIdentity = null,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            val unauth = URL("http://127.0.0.1:$port/api/files?path=%2F").openConnection() as HttpURLConnection
+            assertEquals(401, unauth.responseCode)
+            unauth.disconnect()
+
+            val badPin = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            badPin.outputStream.use { it.write("""{"pin":"0000"}""".toByteArray()) }
+            assertEquals(401, badPin.responseCode)
+            badPin.disconnect()
+
+            val goodPin = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            goodPin.outputStream.use { it.write("""{"pin":"4242"}""".toByteArray()) }
+            assertEquals(200, goodPin.responseCode)
+            val cookie = goodPin.getHeaderField("Set-Cookie").substringBefore(';')
+            goodPin.disconnect()
+
+            val authed = (URL("http://127.0.0.1:$port/api/files?path=%2F").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, authed.responseCode)
+            authed.disconnect()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `aborted video scrubbing and multi-mount virtual root maintain connection count and isolation`() {
+        val mountA = tempFolder.newFolder("mountA")
+        val mountB = tempFolder.newFolder("mountB")
+        val videoBytes = ByteArray(2 * 1024 * 1024) { (it and 0xFF).toByte() }
+        File(mountA, "report,2026.mp4").writeBytes(videoBytes)
+        File(mountB, "notes.txt").writeText("mountB")
+
+        val mounts = listOf(
+            StorageMount(id = "a", name = "Movies", rootDir = mountA, isQuickShare = false),
+            StorageMount(id = "b", name = "Docs", rootDir = mountB, isQuickShare = false),
+        )
+        val storage = VirtualStorage(contentResolver = null) { mounts }
+        val identity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+        val activeCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                tlsIdentity = identity,
+            ),
+            storage = storage,
+            canWriteProvider = { p -> p.trim('/').isNotEmpty() },
+            onActiveConnectionsChanged = { activeCount.set(it) },
+        )
+        server.start()
+        val port = server.actualPort
+        val (clientSsl, allHosts) = trustAllSsl()
+        val pool = Executors.newFixedThreadPool(4)
+
+        try {
+            // 1. Multi-mount virtual root forbids upload at / and lists both mounts
+            val rootConn = (URL("https://127.0.0.1:$port/api/files?path=%2F").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                setRequestProperty("Connection", "close")
+            }
+            assertEquals(200, rootConn.responseCode)
+            val rootJson = rootConn.inputStream.bufferedReader().readText()
+            assertTrue(rootJson.contains("\"Movies\"") && rootJson.contains("\"Docs\""))
+            assertTrue(rootJson.contains("\"canWrite\":false"))
+            rootConn.disconnect()
+
+            val badUpload = (URL("https://127.0.0.1:$port/api/upload?path=%2F&name=x.txt").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Connection", "close")
+                setFixedLengthStreamingMode(3)
+            }
+            badUpload.outputStream.use { it.write("abc".toByteArray()) }
+            assertEquals(400, badUpload.responseCode)
+            badUpload.disconnect()
+
+            // 2. Web ZIP & local ZIP stream store-mode entries cleanly while mount-root rename/delete remain protected
+            val encCommaPath = URLEncoder.encode("/Movies/report,2026.mp4", "UTF-8")
+            val zipConn = (URL("https://127.0.0.1:$port/api/zip?paths=$encCommaPath").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+                setRequestProperty("Connection", "close")
+            }
+            assertEquals(200, zipConn.responseCode)
+            ZipInputStream(zipConn.inputStream).use { zis ->
+                assertEquals("report,2026.mp4", zis.nextEntry?.name)
+            }
+            zipConn.disconnect()
+
+            val localZipBytes = ByteArrayOutputStream().also { out ->
+                storage.writeZipStream(listOf("/Movies/report,2026.mp4"), out)
+            }.toByteArray()
+            ZipInputStream(ByteArrayInputStream(localZipBytes)).use { zis ->
+                assertEquals("report,2026.mp4", zis.nextEntry?.name)
+            }
+            assertTrue(storage.renameEntry("/Movies", "Changed").isFailure)
+            assertTrue(storage.deleteEntry("/Movies").isFailure)
+
+            // 3. Simulate 4 users rapidly scrubbing video (opening Range streams and aborting mid-read)
+            val latch = CountDownLatch(1)
+            val futures = (0 until 4).map {
+                pool.submit(Callable {
+                    latch.await()
+                    repeat(6) { step ->
+                        val offset = step * 100_000
+                        val c = (URL("https://127.0.0.1:$port/api/stream?path=$encCommaPath").openConnection() as HttpsURLConnection).apply {
+                            sslSocketFactory = clientSsl.socketFactory
+                            hostnameVerifier = allHosts
+                            setRequestProperty("Range", "bytes=$offset-")
+                        }
+                        assertEquals(206, c.responseCode)
+                        val partial = ByteArray(4096)
+                        c.inputStream.read(partial)
+                        c.disconnect() // Abort mid-stream
+                    }
+                })
+            }
+            latch.countDown()
+            futures.forEach { it.get(20, TimeUnit.SECONDS) }
+
+            // Wait briefly for server threads to finish cleanup and verify 0 leaked connections
+            var waited = 0
+            while (activeCount.get() > 0 && waited < 20) {
+                Thread.sleep(50)
+                waited++
+            }
+            assertEquals(0, activeCount.get())
+        } finally {
+            pool.shutdownNow()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `media info, subtitles, and companion audio stream endpoints serve track metadata, VTT, and WAV stream`() {
+        val rootDir = tempFolder.newFolder("movies")
+        File(rootDir, "blockbuster.mkv").writeBytes(ByteArray(1024) { 1 })
+        val mount = StorageMount(id = "mov", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        var capturedTrackIndex: Int? = null
+        var capturedTrackNumber: Long? = null
+        var capturedAudioOrdinal: Int? = null
+
+        val fakeBridge = object : MediaAudioBridge {
+            override fun inspect(virtualPath: String): MediaInspectResult? {
+                if (!virtualPath.endsWith("blockbuster.mkv")) return null
+                return MediaInspectResult(
+                    durationMs = 7_200_000L,
+                    width = 1920,
+                    height = 1080,
+                    audioTracks = listOf(
+                        MediaAudioTrackInfo(
+                            index = 1,
+                            trackNumber = 2L,
+                            mimeType = "audio/ac3",
+                            codecLabel = "AC-3",
+                            channels = 6,
+                            sampleRate = 48000,
+                            language = "eng",
+                            name = "Surround 5.1",
+                            browserNative = false,
+                            serverDecodable = true,
+                        )
+                    ),
+                    subtitles = listOf(
+                        MediaSubtitleTrackInfo(
+                            id = "mkv:3",
+                            label = "English · SRT",
+                            language = "eng",
+                            format = "SRT",
+                            isExternal = false,
+                            trackNumber = 3L,
+                        )
+                    ),
+                    chapters = listOf(
+                        MediaChapterInfo(title = "Opening", startSeconds = 0.0),
+                        MediaChapterInfo(title = "Race Day", startSeconds = 300.5),
+                    ),
+                )
+            }
+
+            override fun streamAudioAsWav(
+                virtualPath: String,
+                trackIndex: Int?,
+                startSeconds: Double,
+                output: java.io.OutputStream,
+                trackNumber: Long?,
+                audioOrdinal: Int?,
+            ): Boolean {
+                capturedTrackIndex = trackIndex
+                capturedTrackNumber = trackNumber
+                capturedAudioOrdinal = audioOrdinal
+                if (!virtualPath.endsWith("blockbuster.mkv") || trackIndex != 1) return false
+                output.write("RIFF\u0000\u0000\u0000\u0000WAVE".toByteArray(Charsets.US_ASCII))
+                output.write(ByteArray(64) { 0x2A })
+                return true
+            }
+
+            override fun extractSubtitlesAsVtt(
+                virtualPath: String,
+                trackNumber: Long?,
+                externalSubPath: String?,
+            ): String? {
+                if (virtualPath.endsWith("blockbuster.mkv") && trackNumber == 3L) {
+                    return "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\nKa-chow!\n\n"
+                }
+                return null
+            }
+        }
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = false,
+                passcode = "",
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            mediaAudioBridge = fakeBridge,
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            val html = URL("http://127.0.0.1:$port/").openConnection().getInputStream().bufferedReader().readText()
+            assertTrue(html.contains("/api/playback-info"))
+            assertTrue(html.contains("MediaSource"))
+            assertTrue(html.contains("/api/audio-stream"))
+            assertTrue(html.contains("/api/subtitles"))
+            assertTrue(html.contains("vlcAudioTrackList"))
+            assertFalse(html.contains("audioTrackSel"))
+            assertFalse(html.contains("dlModeDirectBtn"))
+            assertFalse(html.contains("vlcDownloadBtn"))
+            assertFalse(html.contains("vlcPrevBtn"))
+            assertFalse(html.contains("vlcNextBtn"))
+            assertFalse(html.contains("vlcPipBtn"))
+            assertTrue(html.contains("audioBoostBtn"))
+            assertTrue(html.contains("vlcAspectChips"))
+            assertTrue(html.contains("vlcSubList"))
+
+            val infoConn = URL("http://127.0.0.1:$port/api/media-info?path=%2Fblockbuster.mkv").openConnection() as HttpURLConnection
+            assertEquals(200, infoConn.responseCode)
+            val infoJson = infoConn.inputStream.bufferedReader().readText()
+            assertTrue(infoJson.contains("\"AC-3\""))
+            assertTrue(infoJson.contains("\"width\":1920"))
+            assertTrue(infoJson.contains("\"subtitles\""))
+            assertTrue(infoJson.contains("\"chapters\""))
+            assertTrue(infoJson.contains("\"serverDecodable\":true"))
+            assertTrue(infoJson.contains("\"browserNative\":false"))
+            infoConn.disconnect()
+
+            val subConn = URL("http://127.0.0.1:$port/api/subtitles?path=%2Fblockbuster.mkv&track=3").openConnection() as HttpURLConnection
+            assertEquals(200, subConn.responseCode)
+            assertTrue(subConn.getHeaderField("Content-Type").startsWith("text/vtt"))
+            val vttText = subConn.inputStream.bufferedReader().readText()
+            assertTrue(vttText.startsWith("WEBVTT"))
+            assertTrue(vttText.contains("Ka-chow!"))
+            subConn.disconnect()
+
+            val wavConn = URL("http://127.0.0.1:$port/api/audio-stream?path=%2Fblockbuster.mkv&track=1&trackNum=2&ordinal=0&t=12.5").openConnection() as HttpURLConnection
+            assertEquals(200, wavConn.responseCode)
+            assertEquals("audio/wav", wavConn.getHeaderField("Content-Type"))
+            val wavBytes = wavConn.inputStream.use { it.readBytes() }
+            assertEquals("RIFF", String(wavBytes.copyOfRange(0, 4), Charsets.US_ASCII))
+            assertEquals("WAVE", String(wavBytes.copyOfRange(8, 12), Charsets.US_ASCII))
+            assertEquals(76, wavBytes.size)
+            assertEquals(1, capturedTrackIndex)
+            assertEquals(2L, capturedTrackNumber)
+            assertEquals(0, capturedAudioOrdinal)
+            wavConn.disconnect()
+
+            val badTrackConn = URL("http://127.0.0.1:$port/api/audio-stream?path=%2Fblockbuster.mkv&track=99&t=0").openConnection() as HttpURLConnection
+            assertEquals(415, badTrackConn.responseCode)
+            badTrackConn.disconnect()
+
+            // Verify near-fullscreen modal & VLC multi-track / video-compat / universal preview hooks in HTML
+            assertTrue(html.contains("max-width: none"))
+            assertTrue(html.contains("/api/video-compat"))
+            assertTrue(html.contains("/api/render-image"))
+            assertTrue(html.contains("/api/preview"))
+            assertTrue(html.contains("&trackNum="))
+            assertTrue(html.contains("playbackRate"))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `single-file mounts, nested folder mounts, and non-destructive exclusions work end to end`() {
+        val docsDir = tempFolder.newFolder("docs")
+        val insideFile = File(docsDir, "guide.pdf").apply { writeText("%PDF-1.4\n") }
+        val hiddenInside = File(docsDir, "secret.txt").apply { writeText("keep me on disk") }
+        val nestedDir = tempFolder.newFolder("clips")
+        val nestedClip = File(nestedDir, "trailer.mp4").apply { writeBytes(ByteArray(128) { 9 }) }
+        val singleMovie = File(tempFolder.root, "Standalone.mkv").apply { writeBytes(ByteArray(256) { 5 }) }
+
+        val excluded = mutableSetOf("/Docs/secret.txt", "/Docs/NestedClips/trailer.mp4")
+        val mounts = listOf(
+            StorageMount(id = "d", parentPath = "/", name = "Docs", rootDir = docsDir, isQuickShare = false),
+            StorageMount(id = "n", parentPath = "/Docs", name = "NestedClips", rootDir = nestedDir, isQuickShare = false),
+            StorageMount(
+                id = "s",
+                parentPath = "/Docs",
+                name = "Standalone.mkv",
+                singleFile = singleMovie,
+                fileSize = singleMovie.length(),
+                mimeType = "video/x-matroska",
+                isQuickShare = false,
+            ),
+        )
+        val storage = VirtualStorage(
+            contentResolver = null,
+            mountsProvider = { mounts },
+            excludedPathsProvider = { excluded },
+        )
+
+        val server = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, passcode = ""),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            // Root lists Docs mount
+            val rootNames = storage.listDirectory("/").getOrThrow().map { it.name }
+            assertEquals(listOf("Docs"), rootNames)
+
+            // Inside /Docs lists guide.pdf, NestedClips (nested folder mount), and Standalone.mkv (single-file mount),
+            // while excluding secret.txt
+            val docsEntries = storage.listDirectory("/Docs").getOrThrow()
+            assertEquals(listOf("NestedClips", "Standalone.mkv", "guide.pdf"), docsEntries.map { it.name }.sorted())
+            assertFalse(docsEntries.any { it.name == "secret.txt" })
+
+            // Physical files untouched despite being in excludedPaths
+            assertTrue(hiddenInside.exists())
+            assertTrue(nestedClip.exists())
+            assertTrue(insideFile.exists())
+
+            // Excluded path cannot be fetched over HTTP
+            val secretConn = URL("http://127.0.0.1:$port/api/download?path=%2FDocs%2Fsecret.txt").openConnection() as HttpURLConnection
+            assertEquals(404, secretConn.responseCode)
+            secretConn.disconnect()
+
+            // Single-file mount streams and downloads exact bytes
+            val singleConn = URL("http://127.0.0.1:$port/api/stream?path=%2FDocs%2FStandalone.mkv").openConnection() as HttpURLConnection
+            assertEquals(200, singleConn.responseCode)
+            val gotBytes = singleConn.inputStream.use { it.readBytes() }
+            assertEquals(256, gotBytes.size)
+            assertTrue(gotBytes.all { it == 5.toByte() })
+            singleConn.disconnect()
+
+            // Nested folder mount lists non-excluded items if any added
+            val anotherNested = File(nestedDir, "teaser.mp4").apply { writeBytes(ByteArray(64) { 3 }) }
+            assertEquals(listOf("teaser.mp4"), storage.listDirectory("/Docs/NestedClips").getOrThrow().map { it.name })
+            assertTrue(anotherNested.exists())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `universal document previewer serves html previews and embedded assets for pptx docx xlsx and zip`() {
+        val rootDir = tempFolder.newFolder("office")
+
+        fun writeZip(file: File, entries: List<Pair<String, ByteArray>>) {
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zos ->
+                for ((name, data) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+            }
+        }
+
+        // PPTX with 1 slide and an embedded PNG
+        val pngStub = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        writeZip(
+            File(rootDir, "deck.pptx"),
+            listOf(
+                "ppt/slides/slide1.xml" to """<p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:r="urn:r"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Hello Slide One</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>""".toByteArray(),
+                "ppt/slides/_rels/slide1.xml.rels" to """<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>""".toByteArray(),
+                "ppt/media/image1.png" to pngStub,
+            ),
+        )
+
+        // DOCX with 1 paragraph
+        writeZip(
+            File(rootDir, "spec.docx"),
+            listOf(
+                "word/document.xml" to """<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>Architecture Spec</w:t></w:r></w:p></w:body></w:document>""".toByteArray(),
+            ),
+        )
+
+        // XLSX with shared string and 1 cell
+        writeZip(
+            File(rootDir, "budget.xlsx"),
+            listOf(
+                "xl/workbook.xml" to """<workbook><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>""".toByteArray(),
+                "xl/sharedStrings.xml" to """<sst><si><t>Revenue</t></si></sst>""".toByteArray(),
+                "xl/worksheets/sheet1.xml" to """<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>4200</v></c></row></sheetData></worksheet>""".toByteArray(),
+            ),
+        )
+
+        // Plain ZIP archive
+        writeZip(
+            File(rootDir, "bundle.zip"),
+            listOf("readme.txt" to "hi".toByteArray()),
+        )
+
+        val mount = StorageMount(id = "off", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, passcode = ""),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            fun fetchText(url: String): Pair<Int, String> {
+                val c = URL(url).openConnection() as HttpURLConnection
+                val code = c.responseCode
+                val body = if (code in 200..299) c.inputStream.bufferedReader().readText() else ""
+                c.disconnect()
+                return code to body
+            }
+
+            val (pptxCode, pptxHtml) = fetchText("http://127.0.0.1:$port/api/preview?path=%2Fdeck.pptx")
+            assertEquals(200, pptxCode)
+            assertTrue(pptxHtml.contains("Hello Slide One"))
+            assertTrue(pptxHtml.contains("/api/preview-asset"))
+
+            val assetConn = URL("http://127.0.0.1:$port/api/preview-asset?path=%2Fdeck.pptx&entry=ppt%2Fmedia%2Fimage1.png").openConnection() as HttpURLConnection
+            assertEquals(200, assetConn.responseCode)
+            assertEquals("image/png", assetConn.getHeaderField("Content-Type"))
+            assertArrayEquals(pngStub, assetConn.inputStream.use { it.readBytes() })
+            assetConn.disconnect()
+
+            val (docxCode, docxHtml) = fetchText("http://127.0.0.1:$port/api/preview?path=%2Fspec.docx")
+            assertEquals(200, docxCode)
+            assertTrue(docxHtml.contains("Architecture Spec"))
+
+            val (xlsxCode, xlsxHtml) = fetchText("http://127.0.0.1:$port/api/preview?path=%2Fbudget.xlsx")
+            assertEquals(200, xlsxCode)
+            assertTrue(xlsxHtml.contains("Revenue"))
+            assertTrue(xlsxHtml.contains("4200"))
+
+            val (zipCode, zipHtml) = fetchText("http://127.0.0.1:$port/api/preview?path=%2Fbundle.zip")
+            assertEquals(200, zipCode)
+            assertTrue(zipHtml.contains("readme.txt"))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `container inspector parses mkv tracks chapters cues and converts srt and ass subtitles`() {
+        fun ebmlSizeVint(len: Int): ByteArray = when {
+            len < 127 -> byteArrayOf((0x80 or len).toByte())
+            else -> byteArrayOf((0x40 or (len ushr 8)).toByte(), (len and 0xFF).toByte())
+        }
+
+        fun el(idBytes: ByteArray, body: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(idBytes)
+            out.write(ebmlSizeVint(body.size))
+            out.write(body)
+            return out.toByteArray()
+        }
+
+        fun uintEl(idBytes: ByteArray, value: Long): ByteArray {
+            val buf = ByteArrayOutputStream()
+            var started = false
+            for (shift in 56 downTo 0 step 8) {
+                val b = ((value ushr shift) and 0xFF).toInt()
+                if (b != 0 || started || shift == 0) {
+                    buf.write(b)
+                    started = true
+                }
+            }
+            return el(idBytes, buf.toByteArray())
+        }
+
+        fun concat(vararg chunks: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            chunks.forEach { out.write(it) }
+            return out.toByteArray()
+        }
+
+        val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val durBytes = java.nio.ByteBuffer.allocate(4).putFloat(120_000f).array()
+        val info = el(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            concat(
+                uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L),
+                el(byteArrayOf(0x44, 0x89.toByte()), durBytes),
+            ),
+        )
+
+        val videoEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 1),
+                uintEl(byteArrayOf(0x83.toByte()), 1),
+                el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1920), uintEl(byteArrayOf(0xBA.toByte()), 1080))),
+            ),
+        )
+        val audioEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 2),
+                uintEl(byteArrayOf(0x83.toByte()), 2),
+                el(byteArrayOf(0x86.toByte()), "A_AAC".toByteArray()),
+                el(byteArrayOf(0x22, 0xB5.toByte(), 0x9C.toByte()), "eng".toByteArray()),
+                el(byteArrayOf(0x53, 0x6E), "English AAC".toByteArray()),
+                el(byteArrayOf(0xE1.toByte()), uintEl(byteArrayOf(0x9F.toByte()), 6)),
+            ),
+        )
+        val subEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 3),
+                uintEl(byteArrayOf(0x83.toByte()), 17),
+                el(byteArrayOf(0x86.toByte()), "S_TEXT/UTF8".toByteArray()),
+                el(byteArrayOf(0x22, 0xB5.toByte(), 0x9C.toByte()), "eng".toByteArray()),
+            ),
+        )
+        val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, audioEntry, subEntry))
+
+        val chapAtom = el(
+            byteArrayOf(0xB6.toByte()),
+            concat(
+                uintEl(byteArrayOf(0x91.toByte()), 5_000_000_000L),
+                el(byteArrayOf(0x80.toByte()), el(byteArrayOf(0x85.toByte()), "Intro".toByteArray())),
+            ),
+        )
+        val chapters = el(byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70), el(byteArrayOf(0x45, 0xB9.toByte()), chapAtom))
+
+        // Cluster with track 3 subtitle block at t = 1500ms, relTs = 0, flags = 0
+        val subPayload = concat(byteArrayOf(0x83.toByte(), 0x00, 0x00, 0x00), "Life is a highway".toByteArray())
+        val blockGroup = el(
+            byteArrayOf(0xA0.toByte()),
+            concat(
+                el(byteArrayOf(0xA1.toByte()), subPayload),
+                uintEl(byteArrayOf(0x9B.toByte()), 2500L),
+            ),
+        )
+        val cluster = el(
+            byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75),
+            concat(uintEl(byteArrayOf(0xE7.toByte()), 1500L), blockGroup),
+        )
+
+        val segment = el(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), concat(info, tracks, chapters, cluster))
+        val mkvFile = File(tempFolder.root, "sample.mkv")
+        mkvFile.writeBytes(concat(header, segment))
+
+        mkvFile.inputStream().channel.use { ch ->
+            val meta = ContainerInspector.parseMkvMeta(ch)
+            assertNotNull(meta)
+            assertEquals(120_000L, meta!!.durationMs)
+            assertEquals(3, meta.tracks.size)
+            assertEquals(1920, meta.tracks[0].width)
+            assertEquals(6, meta.tracks[1].channels)
+            assertEquals("English AAC", meta.tracks[1].name)
+            assertEquals(1, meta.chapters.size)
+            assertEquals("Intro", meta.chapters[0].title)
+            assertEquals(5.0, meta.chapters[0].startSeconds, 0.01)
+
+            val vtt = ContainerInspector.extractMkvSubtitlesAsVtt(ch, meta, 3L)
+            assertTrue(vtt.startsWith("WEBVTT"))
+            assertTrue(vtt.contains("00:00:01.500 --> 00:00:04.000"))
+            assertTrue(vtt.contains("Life is a highway"))
+        }
+
+        val srt = "1\r\n00:00:02,500 --> 00:00:05,000\r\nHello Cars\r\n"
+        val srtVtt = ContainerInspector.convertSrtOrAssToVtt(srt, "srt")
+        assertTrue(srtVtt.contains("00:00:02.500 --> 00:00:05.000"))
+        assertTrue(srtVtt.contains("Hello Cars"))
+
+        val ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:10.50,0:00:13.25,Default,,0,0,0,,{\\an8}Line1\\NLine2\n"
+        val assVtt = ContainerInspector.convertSrtOrAssToVtt(ass, "ass")
+        assertTrue(assVtt.contains("00:00:10.500 --> 00:00:13.250"))
+        assertTrue(assVtt.contains("Line1\nLine2"))
+
+        assertEquals("audio/eac3", ContainerInspector.mkvCodecToMime("A_EAC3"))
+        assertEquals("audio/ac3", ContainerInspector.mkvCodecToMime("A_AC3"))
+        assertEquals("audio/vnd.dts", ContainerInspector.mkvCodecToMime("A_DTS"))
+        assertEquals("audio/vnd.dts.hd", ContainerInspector.mkvCodecToMime("A_DTS/LOSSLESS"))
+        assertEquals("audio/true-hd", ContainerInspector.mkvCodecToMime("A_TRUEHD"))
+        assertEquals("audio/alac", ContainerInspector.mkvCodecToMime("A_ALAC"))
+        assertTrue(com.example.server.AndroidMediaAudioBridge.shouldPreferFfmpeg("audio/eac3"))
+        assertTrue(com.example.server.AndroidMediaAudioBridge.shouldPreferFfmpeg("audio/ac3"))
+        assertTrue(com.example.server.AndroidMediaAudioBridge.shouldPreferFfmpeg("audio/vnd.dts.hd"))
+        assertTrue(com.example.server.AndroidMediaAudioBridge.shouldPreferFfmpeg("audio/true-hd"))
+    }
+
+    @Test
+    fun `sample exact audio writer drops pre-seek frames, trims straddling boundary samples, and reports theme in api info`() {
+        val sampleRate = 10_000 // 10,000 Hz -> 1 frame = 100 us, 1000 frames = 100,000 us (100 ms)
+        val framesPerPacket = 1000
+        val out = ByteArrayOutputStream()
+        // Seek target = 150,000 us (150 ms)
+        val writer = com.example.server.SampleExactAudioWriter(
+            targetUs = 150_000L,
+            output = out,
+            initialFlushBytes = 256,
+            steadyFlushBytes = 512,
+        )
+
+        fun makeStereoPacket(tagValue: Short): ByteArray {
+            val bb = java.nio.ByteBuffer.allocate(framesPerPacket * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            repeat(framesPerPacket) {
+                bb.putShort(tagValue)
+                bb.putShort(tagValue)
+            }
+            return bb.array()
+        }
+
+        // Frame 0: [0, 100ms) -> completely before 150ms -> dropped
+        writer.writeStereo16Frame(0L, sampleRate, makeStereoPacket(111))
+        assertFalse(writer.hasWrittenHeader)
+        assertEquals(0, out.size())
+
+        // Frame 1: [100ms, 200ms) with missing PTS (Long.MIN_VALUE fallback) -> monotonic cursor puts it at [100ms, 200ms)
+        // First 500 frames [100ms..150ms) must be trimmed; remaining 500 frames [150ms..200ms) = 2000 bytes written!
+        writer.writeStereo16Frame(Long.MIN_VALUE, sampleRate, makeStereoPacket(222))
+        assertTrue(writer.hasWrittenHeader)
+
+        // Frame 2: [200ms, 300ms) -> written completely (4000 bytes)
+        writer.writeStereo16Frame(200_000L, sampleRate, makeStereoPacket(333))
+        writer.flush()
+
+        val bytes = out.toByteArray()
+        assertEquals("RIFF", String(bytes.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals(44 + 2000 + 4000, bytes.size)
+
+        // Verify first emitted sample comes from Frame 1 (222) and sample 500 comes from Frame 2 (333)
+        val dv = java.nio.ByteBuffer.wrap(bytes, 44, bytes.size - 44).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(222.toShort(), dv.getShort(0))
+        assertEquals(222.toShort(), dv.getShort(1996))
+        assertEquals(333.toShort(), dv.getShort(2000))
+
+        // Verify /api/info returns Servy brand name and theme setting
+        val rootDir = tempFolder.newFolder("theme_share")
+        val mount = StorageMount(id = "t", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, passcode = ""),
+            storage = storage,
+            canWriteProvider = { true },
+            defaultThemeProvider = { "dark" },
+        )
+        server.start()
+        try {
+            val c = URL("http://127.0.0.1:${server.actualPort}/api/info").openConnection() as HttpURLConnection
+            assertEquals(200, c.responseCode)
+            val infoJson = c.inputStream.bufferedReader().readText()
+            assertTrue(infoJson.contains("\"app\":\"Servy\""))
+            assertTrue(infoJson.contains("\"theme\":\"dark\""))
+            c.disconnect()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `zero copy http transfer and pipelined tls read ahead stream multi megabyte files identically`() {
+        val rootDir = tempFolder.newFolder("speed_share")
+        val payload = ByteArray(3 * 1024 * 1024 + 137) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+        File(rootDir, "large_movie.mkv").writeBytes(payload)
+
+        val mount = StorageMount(id = "spd", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        // 1. Plain HTTP zero-copy FileChannel.transferTo path (full + partial range + keep-alive reuse)
+        val plainServer = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, passcode = ""),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        plainServer.start()
+        try {
+            val c1 = URL("http://127.0.0.1:${plainServer.actualPort}/api/download?path=%2Flarge_movie.mkv").openConnection() as HttpURLConnection
+            assertEquals(200, c1.responseCode)
+            val gotPlain = c1.inputStream.readBytes()
+            assertArrayEquals(payload, gotPlain)
+            c1.disconnect()
+
+            val rStart = 1_500_000
+            val rEnd = 2_600_111
+            val c2 = (URL("http://127.0.0.1:${plainServer.actualPort}/api/download?path=%2Flarge_movie.mkv").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=$rStart-$rEnd")
+            }
+            assertEquals(206, c2.responseCode)
+            val gotRange = c2.inputStream.readBytes()
+            assertArrayEquals(payload.copyOfRange(rStart, rEnd + 1), gotRange)
+            c2.disconnect()
+        } finally {
+            plainServer.close()
+        }
+
+        // 2. HTTPS 2 MB triple-buffered async read-ahead + batched TLS output path
+        val identity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+        val tlsServer = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                tlsIdentity = identity,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        tlsServer.start()
+        val (clientSsl, allHosts) = trustAllSsl()
+        try {
+            val tc = (URL("https://127.0.0.1:${tlsServer.actualPort}/api/download?path=%2Flarge_movie.mkv").openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = clientSsl.socketFactory
+                hostnameVerifier = allHosts
+            }
+            assertEquals(200, tc.responseCode)
+            val gotTls = tc.inputStream.readBytes()
+            assertArrayEquals(payload, gotTls)
+            tc.disconnect()
+        } finally {
+            tlsServer.close()
+        }
+    }
+
+    @Test
+    fun `fmp4 muxer produces valid init and media segments with signed B-frame CTOs and valid offsets`() {
+        val sps = byteArrayOf(0x67, 0x64, 0x00, 0x28, 0xAC.toByte(), 0xD9.toByte())
+        val pps = byteArrayOf(0x68, 0xEE.toByte(), 0x3C, 0x80.toByte())
+        val annexBCsd0 = byteArrayOf(0, 0, 0, 1) + sps + byteArrayOf(0, 0, 0, 1) + pps
+        val avcC = Fmp4Muxer.buildAvcCFromAnnexB(annexBCsd0)
+        assertEquals(1, avcC[0].toInt())
+        assertEquals(0x64, avcC[1].toInt()) // High profile
+        assertEquals(0x28, avcC[3].toInt()) // Level 4.0
+
+        val annexBFrame = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x84.toByte(), 0, 0, 1, 0x06, 0x05)
+        val lpFrame = Fmp4Muxer.annexBToLengthPrefixed(annexBFrame)
+        assertEquals(3, java.nio.ByteBuffer.wrap(lpFrame, 0, 4).int)
+        assertEquals(2, java.nio.ByteBuffer.wrap(lpFrame, 7, 4).int)
+
+        val initBytes = Fmp4Muxer.buildInitSegment(
+            video = Fmp4Muxer.VideoInitConfig(
+                mimeType = "video/avc",
+                width = 1920,
+                height = 1080,
+                codecPrivate = avcC,
+            ),
+            audio = Fmp4Muxer.AudioInitConfig(
+                sampleRate = 48_000,
+                channels = 2,
+                language = "eng",
+            ),
+            durationMs = 60_000L,
+        )
+        assertTrue(initBytes.size > 200)
+        assertEquals("ftyp", String(initBytes, 4, 4, Charsets.US_ASCII))
+        val initAscii = String(initBytes, Charsets.ISO_8859_1)
+        assertTrue(initAscii.contains("moov"))
+        assertTrue(initAscii.contains("mvex"))
+        assertTrue(initAscii.contains("avc1"))
+        assertTrue(initAscii.contains("avcC"))
+        assertTrue(initAscii.contains("mp4a"))
+        assertTrue(initAscii.contains("esds"))
+
+        // Decode-order B-frame sequence: I (pts 0), P (pts 125ms), B (pts 41.667ms), B (pts 83.333ms)
+        val rawFrames = listOf(
+            Fmp4Muxer.RawVideoFrame(ptsUs = 0L, isKeyFrame = true, data = byteArrayOf(0, 0, 0, 2, 0x65, 0x01)),
+            Fmp4Muxer.RawVideoFrame(ptsUs = 125_000L, isKeyFrame = false, data = byteArrayOf(0, 0, 0, 2, 0x41, 0x02)),
+            Fmp4Muxer.RawVideoFrame(ptsUs = 41_667L, isKeyFrame = false, data = byteArrayOf(0, 0, 0, 2, 0x01, 0x03)),
+            Fmp4Muxer.RawVideoFrame(ptsUs = 83_333L, isKeyFrame = false, data = byteArrayOf(0, 0, 0, 2, 0x01, 0x04)),
+        )
+        val (baseDts, videoSamples) = Fmp4Muxer.computeVideoSamples(rawFrames)
+        assertEquals(0L, baseDts)
+        assertEquals(4, videoSamples.size)
+        // P-frame has positive CTO, subsequent B-frame has negative CTO
+        assertTrue(videoSamples[1].ctoTicks > 0)
+        assertTrue(videoSamples[2].ctoTicks < 0)
+
+        val audioSamples = listOf(
+            Fmp4Muxer.AudioSample(durationTicks = 1024L, data = ByteArray(128) { 0x11 }),
+            Fmp4Muxer.AudioSample(durationTicks = 1024L, data = ByteArray(128) { 0x22 }),
+        )
+        val segBytes = Fmp4Muxer.buildMediaSegment(
+            sequenceNumber = 2,
+            videoBaseDecodeTimeTicks = baseDts,
+            videoSamples = videoSamples,
+            audioBaseDecodeTimeTicks = 0L,
+            audioSamples = audioSamples,
+        )
+        assertEquals("styp", String(segBytes, 4, 4, Charsets.US_ASCII))
+        val segAscii = String(segBytes, Charsets.ISO_8859_1)
+        assertTrue(segAscii.contains("moof"))
+        assertTrue(segAscii.contains("mfhd"))
+        assertTrue(segAscii.contains("tfdt"))
+        assertTrue(segAscii.contains("trun"))
+        assertTrue(segAscii.contains("mdat"))
+    }
+
+    @Test
+    fun `playback planner chooses direct play, remux, or gpu transcode based on container and client caps`() {
+        val h264AvcC = byteArrayOf(0x01, 0x64, 0x00, 0x28, 0xFF.toByte())
+        val h264Track = MediaVideoTrackInfo(
+            trackNumber = 1L,
+            mimeType = "video/avc",
+            codecLabel = "H.264",
+            rfcCodec = "avc1.640028",
+            width = 1920,
+            height = 1080,
+            bitDepth = 8,
+            codecPrivate = h264AvcC,
+        )
+        val aacStereo = MediaAudioTrackInfo(
+            index = 0,
+            trackNumber = 2L,
+            mimeType = "audio/mp4a-latm",
+            codecLabel = "AAC",
+            channels = 2,
+            sampleRate = 48000,
+            language = "eng",
+            browserNative = true,
+            serverDecodable = true,
+        )
+        val ac3Surround = MediaAudioTrackInfo(
+            index = 1,
+            trackNumber = 3L,
+            mimeType = "audio/ac3",
+            codecLabel = "AC-3",
+            channels = 6,
+            sampleRate = 48000,
+            language = "spa",
+            browserNative = false,
+            serverDecodable = true,
+        )
+
+        val mp4Inspect = MediaInspectResult(
+            durationMs = 120_000L,
+            width = 1920,
+            height = 1080,
+            audioTracks = listOf(aacStereo, ac3Surround),
+            videoTrack = h264Track,
+            containerExt = "mp4",
+        )
+        // 1. MP4 H.264 + default stereo AAC -> Direct Play
+        val directPlan = PlaybackPlanner.decide(mp4Inspect, "mp4", ClientPlaybackCaps(requestedAudioOrdinal = 0))
+        assertEquals(PlaybackMode.DIRECT_PLAY, directPlan.mode)
+
+        // 2. MP4 H.264 when user switches to track 1 (AC-3) -> Remux (keeps video zero-copy + transcodes track 1 to AAC)
+        val mp4SwitchPlan = PlaybackPlanner.decide(mp4Inspect, "mp4", ClientPlaybackCaps(requestedAudioOrdinal = 1))
+        assertEquals(PlaybackMode.REMUX, mp4SwitchPlan.mode)
+        assertEquals(1, mp4SwitchPlan.selectedAudioOrdinal)
+        assertFalse(mp4SwitchPlan.copyAudioDirectly)
+
+        // 3. MKV H.264 + AAC Stereo -> Remux (copy both video + audio zero-copy)
+        val mkvInspect = mp4Inspect.copy(containerExt = "mkv")
+        val mkvRemux = PlaybackPlanner.decide(mkvInspect, "mkv", ClientPlaybackCaps())
+        assertEquals(PlaybackMode.REMUX, mkvRemux.mode)
+        assertTrue(mkvRemux.copyAudioDirectly)
+        assertTrue(mkvRemux.mimeCodec.contains("avc1.640028"))
+
+        // 4. MKV HEVC 10-bit: Remux when client supports 10-bit HEVC, Transcode when client doesn't
+        val hevc10Track = MediaVideoTrackInfo(
+            trackNumber = 1L,
+            mimeType = "video/hevc",
+            codecLabel = "HEVC",
+            rfcCodec = "hvc1.2.4.L120.B0",
+            width = 3840,
+            height = 2160,
+            bitDepth = 10,
+        )
+        val hevcInspect = mkvInspect.copy(videoTrack = hevc10Track)
+        val hevcRemux = PlaybackPlanner.decide(hevcInspect, "mkv", ClientPlaybackCaps(supportsHevc = true, supportsHevc10 = true))
+        assertEquals(PlaybackMode.REMUX, hevcRemux.mode)
+        val hevcTranscode = PlaybackPlanner.decide(hevcInspect, "mkv", ClientPlaybackCaps(supportsHevc = false, supportsHevc10 = false))
+        assertEquals(PlaybackMode.TRANSCODE, hevcTranscode.mode)
+    }
+
+    @Test
+    fun `media segment index, mp4 container inspector, and hls fmp4 http endpoints work end to end`() {
+        // Segment indexing from cues, keyframes, and HLS playlist generation
+        val cueSegments = MediaSegmentIndex.fromMkvCues(
+            cues = listOf(
+                MkvCuePoint(timeNs = 0L, clusterOffsetInSegment = 100L, trackNumber = 1L),
+                MkvCuePoint(timeNs = 1_500_000_000L, clusterOffsetInSegment = 200L, trackNumber = 1L),
+                MkvCuePoint(timeNs = 4_200_000_000L, clusterOffsetInSegment = 400L, trackNumber = 1L),
+                MkvCuePoint(timeNs = 8_600_000_000L, clusterOffsetInSegment = 800L, trackNumber = 1L),
+            ),
+            durationMs = 12_500L,
+            videoTrackNumber = 1L,
+        )
+        assertEquals(3, cueSegments.size)
+        assertEquals(0L, cueSegments[0].startUs)
+        assertEquals(4_200_000L, cueSegments[1].startUs)
+        assertEquals(8_600_000L, cueSegments[2].startUs)
+
+        val playlist = MediaSegmentIndex.buildHlsPlaylist(
+            segments = cueSegments,
+            initUrl = "/api/hls/init.mp4?path=a",
+            segUrlTemplate = { seq -> "/api/hls/seg.m4s?seq=$seq" },
+        )
+        assertTrue(playlist.contains("#EXTM3U"))
+        assertTrue(playlist.contains("#EXT-X-VERSION:7"))
+        assertTrue(playlist.contains("#EXT-X-MAP:URI=\"/api/hls/init.mp4?path=a\""))
+        assertTrue(playlist.contains("/api/hls/seg.m4s?seq=2"))
+        assertTrue(playlist.contains("#EXT-X-ENDLIST"))
+
+        // ContainerInspector MP4/MKV codec helpers
+        assertEquals("video/avc", ContainerInspector.mkvVideoCodecToMime("V_MPEG4/ISO/AVC"))
+        assertEquals("video/hevc", ContainerInspector.mp4VideoCodecToMime("hvc1"))
+        assertEquals("avc1.640028", ContainerInspector.buildRfcCodecString("video/avc", byteArrayOf(1, 0x64, 0x00, 0x28), 8))
+        assertEquals(10, ContainerInspector.detectVideoBitDepth("video/avc", byteArrayOf(1, 110, 0, 0x28), 8))
+
+        // End-to-end HTTP routes: /api/playback-info, /api/hls/playlist.m3u8, /api/hls/init.mp4, /api/hls/seg.m4s
+        val rootDir = tempFolder.newFolder("jellyfin_routes")
+        File(rootDir, "sample.mkv").writeBytes(ByteArray(512) { 0x42 })
+        val mount = StorageMount(id = "jf", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val fakeInit = Fmp4Muxer.buildInitSegment(
+            video = Fmp4Muxer.VideoInitConfig("video/avc", 1280, 720, byteArrayOf(1, 0x64, 0, 0x1F)),
+            audio = Fmp4Muxer.AudioInitConfig(sampleRate = 48000, channels = 2),
+            durationMs = 8_000L,
+        )
+        val fakeSeg = Fmp4Muxer.buildMediaSegment(
+            sequenceNumber = 1,
+            videoSamples = listOf(Fmp4Muxer.VideoSample(0L, 3750L, 0, true, byteArrayOf(0, 0, 0, 2, 0x65, 1))),
+            audioSamples = listOf(Fmp4Muxer.AudioSample(1024L, byteArrayOf(0x11, 0x22))),
+        )
+        val inspectSample = MediaInspectResult(
+            durationMs = 8_000L,
+            width = 1280,
+            height = 720,
+            audioTracks = listOf(
+                MediaAudioTrackInfo(0, 2L, "audio/ac3", "AC-3", channels = 6, sampleRate = 48000, language = "eng", browserNative = false, serverDecodable = true)
+            ),
+            videoTrack = MediaVideoTrackInfo(1L, mimeType = "video/avc", codecLabel = "H.264", rfcCodec = "avc1.64001f", width = 1280, height = 720),
+            containerExt = "mkv",
+        )
+        val fakeSegs = listOf(
+            MediaSegmentEntry(0, 0L, 4_000_000L),
+            MediaSegmentEntry(1, 4_000_000L, 8_000_000L),
+        )
+
+        val bridge = object : MediaAudioBridge {
+            override fun inspect(virtualPath: String): MediaInspectResult? = inspectSample
+            override fun streamAudioAsWav(virtualPath: String, trackIndex: Int?, startSeconds: Double, output: java.io.OutputStream, trackNumber: Long?, audioOrdinal: Int?) = true
+            override fun planPlayback(virtualPath: String, caps: ClientPlaybackCaps) =
+                inspectSample to PlaybackPlanner.decide(inspectSample, "mkv", caps)
+            override fun getSegments(virtualPath: String) = fakeSegs
+            override fun buildFmp4Init(virtualPath: String, mode: PlaybackMode, audioOrdinal: Int, copyAudioDirectly: Boolean) = fakeInit
+            override fun buildFmp4Segment(virtualPath: String, seqIndex: Int, mode: PlaybackMode, audioOrdinal: Int, copyAudioDirectly: Boolean, audioDelayMs: Int) = fakeSeg
+        }
+
+        val server = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, passcode = ""),
+            storage = storage,
+            canWriteProvider = { true },
+            mediaAudioBridge = bridge,
+        )
+        server.start()
+        try {
+            val port = server.actualPort
+            val planJson = URL("http://127.0.0.1:$port/api/playback-info?path=%2Fsample.mkv&avc=1").openConnection().getInputStream().bufferedReader().readText()
+            assertTrue(planJson.contains("\"mode\":\"Remux\""))
+            assertTrue(planJson.contains("\"segStartsSec\":[0.000,4.000]"))
+            assertTrue(planJson.contains("/api/hls/init.mp4"))
+
+            val m3u8 = URL("http://127.0.0.1:$port/api/hls/playlist.m3u8?path=%2Fsample.mkv&mode=REMUX&audioTrack=0").openConnection().getInputStream().bufferedReader().readText()
+            assertTrue(m3u8.contains("#EXT-X-MAP:URI="))
+            assertTrue(m3u8.contains("/api/hls/seg.m4s"))
+
+            val gotInit = URL("http://127.0.0.1:$port/api/hls/init.mp4?path=%2Fsample.mkv&mode=REMUX&audioTrack=0").openConnection().getInputStream().readBytes()
+            assertArrayEquals(fakeInit, gotInit)
+
+            val gotSeg = URL("http://127.0.0.1:$port/api/hls/seg.m4s?path=%2Fsample.mkv&mode=REMUX&audioTrack=0&seq=0").openConnection().getInputStream().readBytes()
+            assertArrayEquals(fakeSeg, gotSeg)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `maximum security enforces brute-force lockout, csrf origin checks, dns-rebinding host guard, security headers, and port-tls rotation`() {
+        val rootDir = tempFolder.newFolder("sec_share")
+        File(rootDir, "doc.txt").writeText("hello")
+        val mount = StorageMount(id = "sec", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = "8899",
+                tlsIdentity = null,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            // 1. Security headers on dashboard HTML
+            val dashConn = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+            assertEquals(200, dashConn.responseCode)
+            assertEquals("nosniff", dashConn.getHeaderField("X-Content-Type-Options"))
+            assertEquals("DENY", dashConn.getHeaderField("X-Frame-Options"))
+            assertEquals("same-origin", dashConn.getHeaderField("Cross-Origin-Resource-Policy"))
+            assertTrue(dashConn.getHeaderField("Content-Security-Policy").orEmpty().contains("frame-ancestors 'none'"))
+            dashConn.disconnect()
+
+            // 2. Cross-origin POST CSRF blocking (raw socket so restricted Origin header isn't stripped by JDK)
+            java.net.Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 3000
+                val payload = """{"pin":"8899"}"""
+                sock.getOutputStream().write(
+                    ("POST /api/auth HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nOrigin: http://evil.example\r\n" +
+                        "Content-Length: ${payload.length}\r\nConnection: close\r\n\r\n$payload").toByteArray(Charsets.US_ASCII)
+                )
+                sock.getOutputStream().flush()
+                val statusLine = sock.getInputStream().bufferedReader().readLine()
+                assertTrue("Expected 403 for cross-origin POST, got $statusLine", statusLine.contains("403"))
+            }
+
+            java.net.Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 3000
+                val payload = """{"pin":"8899"}"""
+                sock.getOutputStream().write(
+                    ("POST /api/auth HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nSec-Fetch-Site: cross-site\r\n" +
+                        "Content-Length: ${payload.length}\r\nConnection: close\r\n\r\n$payload").toByteArray(Charsets.US_ASCII)
+                )
+                sock.getOutputStream().flush()
+                val statusLine = sock.getInputStream().bufferedReader().readLine()
+                assertTrue("Expected 403 for Sec-Fetch-Site: cross-site, got $statusLine", statusLine.contains("403"))
+            }
+
+            // 3. Untrusted external Host header (DNS-rebinding mitigation) via raw socket
+            java.net.Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 3000
+                sock.getOutputStream().write(
+                    "GET /api/info HTTP/1.1\r\nHost: attacker.evil.com:$port\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                sock.getOutputStream().flush()
+                val statusLine = sock.getInputStream().bufferedReader().readLine()
+                assertTrue("Expected 403 for untrusted Host, got $statusLine", statusLine.contains("403"))
+            }
+
+            // 4. Brute-force lockout after 5 wrong PIN attempts
+            repeat(4) {
+                val c = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                }
+                c.outputStream.use { it.write("""{"pin":"0000"}""".toByteArray()) }
+                assertEquals(401, c.responseCode)
+                c.disconnect()
+            }
+            val fifthWrong = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            fifthWrong.outputStream.use { it.write("""{"pin":"0000"}""".toByteArray()) }
+            assertEquals(429, fifthWrong.responseCode)
+            assertNotNull(fifthWrong.getHeaderField("Retry-After"))
+            fifthWrong.disconnect()
+
+            // Correct PIN is also blocked while lockout is active
+            val lockedCorrect = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            lockedCorrect.outputStream.use { it.write("""{"pin":"8899"}""".toByteArray()) }
+            assertEquals(429, lockedCorrect.responseCode)
+            lockedCorrect.disconnect()
+        } finally {
+            server.close()
+        }
+
+        // 5. Random port & TLS identity rotation on start/stop
+        val p1 = com.example.network.NetworkUtils.findAvailableRandomPort()
+        val p2 = com.example.network.NetworkUtils.findAvailableRandomPort(excludePort = p1)
+        assertTrue(p1 in 10240..64999)
+        assertTrue(p2 in 10240..64999)
+        assertFalse(p1 == p2)
+
+        val id1 = SelfSignedCertGenerator.getOrCreateIdentity(listOf("127.0.0.1"), forceRotate = true)
+        val id2 = SelfSignedCertGenerator.getOrCreateIdentity(listOf("127.0.0.1"), forceRotate = true)
+        assertFalse(id1.sha256Fingerprint == id2.sha256Fingerprint)
+    }
+
+    @Test
+    fun `qr code generator builds compliant matrices and startup session token authenticates browser sessions`() {
+        val t1 = com.example.security.QrCodeGenerator.generateSessionToken()
+        val t2 = com.example.security.QrCodeGenerator.generateSessionToken()
+        assertEquals(32, t1.length)
+        assertEquals(32, t2.length)
+        assertFalse(t1 == t2)
+
+        val quickUrl = "https://192.168.43.1:54321/#s=$t1"
+        val qr = com.example.security.QrCodeGenerator.encode(quickUrl)
+        assertTrue(qr.size >= 33 && (qr.size - 17) % 4 == 0)
+
+        // Verify 7x7 finder corners, timing strip, and fixed dark module
+        assertTrue(qr[0, 0] && qr[6, 0] && qr[0, 6] && qr[6, 6] && qr[3, 3])
+        assertFalse(qr[1, 1] || qr[5, 5])
+        assertTrue(qr[qr.size - 7, 0] && qr[qr.size - 1, 6] && qr[qr.size - 4, 3])
+        assertTrue(qr[0, qr.size - 7] && qr[6, qr.size - 1] && qr[3, qr.size - 4])
+        assertTrue(qr[8, 6]) // Timing module
+        assertTrue(qr[8, qr.size - 8]) // Fixed dark module
+
+        // Also test a long Version 7+ payload to exercise version-info BCH placement
+        val largeQr = com.example.security.QrCodeGenerator.encode("https://192.168.43.1:54321/#s=${t1}_${t2}_${t1}")
+        assertTrue(largeQr.size >= 45 && (largeQr.size - 17) % 4 == 0)
+        assertTrue(largeQr[8, largeQr.size - 8])
+
+        // End-to-end startup session token login even when PIN is enabled
+        val rootDir = tempFolder.newFolder("qr_auth_share")
+        File(rootDir, "clip.txt").writeText("qr-ok")
+        val mount = StorageMount(id = "qr", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = "9988",
+                startupSessionToken = t1,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+        try {
+            val html = URL("http://127.0.0.1:$port/").openConnection().getInputStream().bufferedReader().readText()
+            assertTrue(html.contains("#s="))
+            assertTrue(html.contains("bootToken"))
+
+            // Invalid session token rejected
+            val badToken = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            badToken.outputStream.use { it.write("""{"token":"wrong-token"}""".toByteArray()) }
+            assertEquals(401, badToken.responseCode)
+            badToken.disconnect()
+
+            // Valid startup session token grants authenticated session cookie without PIN
+            val goodToken = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            goodToken.outputStream.use { it.write("""{"token":"$t1"}""".toByteArray()) }
+            assertEquals(200, goodToken.responseCode)
+            val setCookie = goodToken.getHeaderField("Set-Cookie")
+            assertTrue(setCookie.contains("HttpOnly"))
+            assertTrue(setCookie.contains("SameSite=Strict"))
+            val cookie = setCookie.substringBefore(';')
+            goodToken.disconnect()
+
+            val filesConn = (URL("http://127.0.0.1:$port/api/files?path=%2F").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, filesConn.responseCode)
+            assertTrue(filesConn.inputStream.bufferedReader().readText().contains("clip.txt"))
+            filesConn.disconnect()
+        } finally {
+            server.close()
+        }
+    }
+}
