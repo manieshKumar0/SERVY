@@ -44,6 +44,8 @@ class ServerService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_SERVER"
         const val ACTION_RESTART = "com.example.action.RESTART_SERVER"
         const val ACTION_REFRESH_NETWORK = "com.example.action.REFRESH_NETWORK"
+        const val ACTION_ROTATE_QR = "com.example.action.ROTATE_QR"
+        const val ACTION_REVOKE_SESSIONS = "com.example.action.REVOKE_SESSIONS"
         private const val CHANNEL_ID = "steeldrop_server"
         private const val NOTIFICATION_ID = 1042
     }
@@ -90,12 +92,28 @@ class ServerService : Service() {
                     stopSelf()
                 }
             }
+            ACTION_ROTATE_QR -> {
+                val srv = httpServer
+                if (srv != null) {
+                    srv.rotateQrToken()
+                } else {
+                    stopSelf()
+                }
+            }
+            ACTION_REVOKE_SESSIONS -> {
+                val srv = httpServer
+                if (srv != null) {
+                    srv.revokeAllSessions()
+                } else {
+                    stopSelf()
+                }
+            }
             ACTION_START, null -> {
                 startForegroundCompat("Starting server...")
                 startServer(preservePort = false)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -135,7 +153,7 @@ class ServerService : Service() {
         serverJob = serviceScope.launch {
             try {
                 val prefs = AppPreferences(applicationContext)
-                val settings = prefs.settingsFlow.first()
+                val settings = prefs.ensurePasscodeInitialized()
                 activeMounts = VirtualStorage.buildMounts(applicationContext, settings)
                 activeExcludedPaths = settings.excludedPaths
                 activeThemeMode = settings.themeMode
@@ -169,11 +187,8 @@ class ServerService : Service() {
                     null
                 }
 
-                val startupSessionToken = if (preservePort && !currentState.sessionToken.isNullOrBlank()) {
-                    currentState.sessionToken
-                } else {
-                    QrCodeGenerator.generateSessionToken()
-                }
+                val startupSessionToken = QrCodeGenerator.generateSessionToken()
+                val qrTtlMs = 5L * 60_000L
 
                 val storage = VirtualStorage(
                     contentResolver = applicationContext.contentResolver,
@@ -187,9 +202,13 @@ class ServerService : Service() {
                         port = targetPort,
                         encrypted = settings.encryptionEnabled,
                         passcodeEnabled = settings.passcodeEnabled,
-                        passcode = settings.passcode,
+                        passcodeHash = settings.passcodeHash,
+                        passcodeSalt = settings.passcodeSalt,
+                        allowRemoteWrites = !settings.readOnlyMode,
                         tlsIdentity = tlsIdentity,
                         startupSessionToken = startupSessionToken,
+                        qrTokenTtlMs = qrTtlMs,
+                        singleUseQrToken = true,
                     ),
                     storage = storage,
                     canWriteProvider = { virtualPath ->
@@ -202,6 +221,17 @@ class ServerService : Service() {
                     defaultThemeProvider = { activeThemeMode },
                     onActiveConnectionsChanged = { count ->
                         ServerStateHolder.update { it.copy(activeConnections = count) }
+                    },
+                    onActiveSessionsChanged = { count ->
+                        ServerStateHolder.update { it.copy(activeSessions = count) }
+                    },
+                    onQrTokenChanged = { nextToken ->
+                        ServerStateHolder.update {
+                            it.copy(
+                                sessionToken = nextToken,
+                                qrTokenExpiresAtMs = if (nextToken != null) System.currentTimeMillis() + qrTtlMs else 0L,
+                            )
+                        }
                     },
                     onActivity = { activity ->
                         ServerStateHolder.addActivity(activity)
@@ -226,6 +256,9 @@ class ServerService : Service() {
                         encrypted = settings.encryptionEnabled,
                         certFingerprint = tlsIdentity?.sha256Fingerprint,
                         sessionToken = startupSessionToken,
+                        qrTokenExpiresAtMs = System.currentTimeMillis() + qrTtlMs,
+                        activeSessions = 0,
+                        readOnlyMode = settings.readOnlyMode,
                         addresses = addresses,
                         selectedAddressIndex = nextIdx,
                         errorMessage = null,
@@ -241,6 +274,8 @@ class ServerService : Service() {
                     it.copy(
                         status = ServerStatus.ERROR,
                         sessionToken = null,
+                        qrTokenExpiresAtMs = 0L,
+                        activeSessions = 0,
                         errorMessage = t.message ?: "Unable to start server on port",
                     )
                 }
@@ -268,7 +303,9 @@ class ServerService : Service() {
                     lastBoundPort = lastPort,
                     certFingerprint = null,
                     sessionToken = null,
+                    qrTokenExpiresAtMs = 0L,
                     activeConnections = 0,
+                    activeSessions = 0,
                     errorMessage = null,
                 )
             }

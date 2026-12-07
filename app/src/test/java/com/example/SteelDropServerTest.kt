@@ -496,7 +496,7 @@ class SteelDropServerTest {
                 setFixedLengthStreamingMode(3)
             }
             badUpload.outputStream.use { it.write("abc".toByteArray()) }
-            assertEquals(400, badUpload.responseCode)
+            assertEquals(403, badUpload.responseCode)
             badUpload.disconnect()
 
             // 2. Web ZIP & local ZIP stream store-mode entries cleanly while mount-root rename/delete remain protected
@@ -1603,8 +1603,221 @@ class SteelDropServerTest {
             assertEquals(200, filesConn.responseCode)
             assertTrue(filesConn.inputStream.bufferedReader().readText().contains("clip.txt"))
             filesConn.disconnect()
+
+            // Single-use QR token is consumed after first login
+            val reuseToken = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            reuseToken.outputStream.use { it.write("""{"token":"$t1"}""".toByteArray()) }
+            assertEquals(401, reuseToken.responseCode)
+            reuseToken.disconnect()
         } finally {
             server.close()
+        }
+    }
+
+    @Test
+    fun `pbkdf2 pin auth, logout revocation, expired qr token, read-only lock, strict host-origin checks, sandboxed svg, and streaming multipart work end to end`() {
+        val rootDir = tempFolder.newFolder("sec_hardened")
+        File(rootDir, "xss.svg").writeText("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+        val mount = StorageMount(id = "h", name = "Quick Share", rootDir = rootDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val salt = com.example.security.PasscodeSecurity.generateSaltHex()
+        val pin = com.example.security.PasscodeSecurity.generateRandomPin(6)
+        val hash = com.example.security.PasscodeSecurity.hashPasscode(pin, salt)
+        assertTrue(com.example.security.PasscodeSecurity.verifyPasscode(pin, hash, salt))
+        assertFalse(com.example.security.PasscodeSecurity.verifyPasscode("000000", hash, salt))
+
+        // 1. Expired QR token is rejected (401)
+        val expiredQr = com.example.security.QrCodeGenerator.generateSessionToken()
+        val expServer = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcodeHash = hash,
+                passcodeSalt = salt,
+                startupSessionToken = expiredQr,
+                qrTokenTtlMs = 40L,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        expServer.start()
+        try {
+            Thread.sleep(70)
+            val expConn = (URL("http://127.0.0.1:${expServer.actualPort}/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            expConn.outputStream.use { it.write("""{"token":"$expiredQr"}""".toByteArray()) }
+            assertEquals(401, expConn.responseCode)
+            expConn.disconnect()
+        } finally {
+            expServer.close()
+        }
+
+        // 2. Read-only server blocks upload & mkdir with 403, enforces PBKDF2 PIN, rotates QR tokens, and revokes on /api/logout
+        val roServer = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcodeHash = hash,
+                passcodeSalt = salt,
+                allowRemoteWrites = false,
+                startupSessionToken = null,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        roServer.start()
+        val roPort = roServer.actualPort
+
+        try {
+            // Unauthenticated /api/info hides LAN interfaces and shows readOnly:true
+            val unauthInfo = URL("http://127.0.0.1:$roPort/api/info").openConnection() as HttpURLConnection
+            assertEquals(200, unauthInfo.responseCode)
+            val unauthBody = unauthInfo.inputStream.bufferedReader().readText()
+            assertTrue(unauthBody.contains("\"readOnly\":true"))
+            assertFalse(unauthBody.contains("\"interfaces\""))
+            unauthInfo.disconnect()
+
+            // Rotating QR token produces a valid single-use token
+            val freshQr = roServer.rotateQrToken()
+            val freshQrConn = (URL("http://127.0.0.1:$roPort/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            freshQrConn.outputStream.use { it.write("""{"token":"$freshQr"}""".toByteArray()) }
+            assertEquals(200, freshQrConn.responseCode)
+            val qrCookie = freshQrConn.getHeaderField("Set-Cookie").substringBefore(';')
+            freshQrConn.disconnect()
+
+            // PBKDF2 PIN login succeeds and issues cookie
+            val pinConn = (URL("http://127.0.0.1:$roPort/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            pinConn.outputStream.use { it.write("""{"pin":"$pin"}""".toByteArray()) }
+            assertEquals(200, pinConn.responseCode)
+            val pinCookie = pinConn.getHeaderField("Set-Cookie").substringBefore(';')
+            pinConn.disconnect()
+
+            // Read-only blocks /api/upload and /api/mkdir with 403
+            val roUp = (URL("http://127.0.0.1:$roPort/api/upload?path=%2F&name=evil.txt").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", pinCookie)
+                setFixedLengthStreamingMode(3)
+            }
+            roUp.outputStream.use { it.write("xyz".toByteArray()) }
+            assertEquals(403, roUp.responseCode)
+            roUp.disconnect()
+
+            val roMkdir = (URL("http://127.0.0.1:$roPort/api/mkdir").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", pinCookie)
+            }
+            roMkdir.outputStream.use { it.write("""{"parent":"/","name":"Blocked"}""".toByteArray()) }
+            assertEquals(403, roMkdir.responseCode)
+            roMkdir.disconnect()
+
+            // Active web stream (SVG) gets strict sandbox CSP and X-Frame-Options: DENY
+            val svgConn = (URL("http://127.0.0.1:$roPort/api/stream?path=%2Fxss.svg").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", pinCookie)
+            }
+            assertEquals(200, svgConn.responseCode)
+            assertTrue(svgConn.getHeaderField("Content-Security-Policy").orEmpty().contains("sandbox"))
+            assertEquals("DENY", svgConn.getHeaderField("X-Frame-Options"))
+            svgConn.disconnect()
+
+            // Missing Host header rejected (403) and Origin with mismatched port rejected (403)
+            java.net.Socket("127.0.0.1", roPort).use { sock ->
+                sock.soTimeout = 3000
+                sock.getOutputStream().write("GET /api/info HTTP/1.1\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                sock.getOutputStream().flush()
+                val line = sock.getInputStream().bufferedReader().readLine()
+                assertTrue("Expected 403 for missing Host, got $line", line.contains("403"))
+            }
+            java.net.Socket("127.0.0.1", roPort).use { sock ->
+                sock.soTimeout = 3000
+                val p = """{"pin":"$pin"}"""
+                sock.getOutputStream().write(
+                    ("POST /api/auth HTTP/1.1\r\nHost: 127.0.0.1:$roPort\r\nOrigin: http://127.0.0.1:9999\r\n" +
+                        "Content-Length: ${p.length}\r\nConnection: close\r\n\r\n$p").toByteArray(Charsets.US_ASCII)
+                )
+                sock.getOutputStream().flush()
+                val line = sock.getInputStream().bufferedReader().readLine()
+                assertTrue("Expected 403 for mismatched Origin port, got $line", line.contains("403"))
+            }
+
+            // /api/logout invalidates the session cookie immediately
+            val logoutConn = (URL("http://127.0.0.1:$roPort/api/logout").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Cookie", pinCookie)
+            }
+            assertEquals(200, logoutConn.responseCode)
+            logoutConn.disconnect()
+
+            val afterLogout = (URL("http://127.0.0.1:$roPort/api/files?path=%2F").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", pinCookie)
+            }
+            assertEquals(401, afterLogout.responseCode)
+            afterLogout.disconnect()
+
+            // revokeAllSessions invalidates qrCookie as well
+            roServer.revokeAllSessions()
+            val afterRevoke = (URL("http://127.0.0.1:$roPort/api/files?path=%2F").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", qrCookie)
+            }
+            assertEquals(401, afterRevoke.responseCode)
+            afterRevoke.disconnect()
+        } finally {
+            roServer.close()
+        }
+
+        // 2. Streaming multipart upload handles 256 KB binary payload crossing multiple internal read buffers cleanly
+        val rwServer = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = false,
+                allowRemoteWrites = true,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        rwServer.start()
+        val rwPort = rwServer.actualPort
+        try {
+            val binaryPayload = ByteArray(256 * 1024) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+            val boundary = "----ServyStreamBoundary99"
+            val head = ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stream_bin.dat\"\r\n" +
+                "Content-Type: application/octet-stream\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+            val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.ISO_8859_1)
+            val fullMp = ByteArrayOutputStream(head.size + binaryPayload.size + tail.size).apply {
+                write(head)
+                write(binaryPayload)
+                write(tail)
+            }.toByteArray()
+
+            val mpConn = (URL("http://127.0.0.1:$rwPort/api/upload?path=%2F").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                setFixedLengthStreamingMode(fullMp.size)
+            }
+            mpConn.outputStream.use { it.write(fullMp) }
+            assertEquals(200, mpConn.responseCode)
+            mpConn.disconnect()
+
+            assertArrayEquals(binaryPayload, File(rootDir, "stream_bin.dat").readBytes())
+        } finally {
+            rwServer.close()
         }
     }
 }

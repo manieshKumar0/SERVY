@@ -21,10 +21,15 @@ import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Pin
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -34,6 +39,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,10 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.AppSettings
+import com.example.security.PasscodeSecurity
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalServyDarkTheme
 import kotlinx.coroutines.launch
@@ -64,6 +74,7 @@ fun SettingsScreen(
         passcodeEnabled: Boolean,
         passcode: String,
         includeQuickShare: Boolean,
+        readOnlyMode: Boolean,
     ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -73,16 +84,22 @@ fun SettingsScreen(
     var rotatePortOnStart by remember(settings.rotatePortOnStart) { mutableStateOf(settings.rotatePortOnStart) }
     var encrypted by remember(settings.encryptionEnabled) { mutableStateOf(settings.encryptionEnabled) }
     var passcodeEnabled by remember(settings.passcodeEnabled) { mutableStateOf(settings.passcodeEnabled) }
-    var passcodeText by remember(settings.passcode) { mutableStateOf(settings.passcode) }
+    var passcodeInput by remember(settings.passcodeHash) { mutableStateOf("") }
+    var showCurrentPin by remember { mutableStateOf(false) }
+    var readOnlyMode by remember(settings.readOnlyMode) { mutableStateOf(settings.readOnlyMode) }
     var includeQuickShare by remember(settings.includeQuickShare) { mutableStateOf(settings.includeQuickShare) }
 
     val parsedPort = (portText.toIntOrNull() ?: settings.port).coerceIn(1024, 65535)
-    val passcodeValid = !passcodeEnabled || passcodeText.trim().length >= 4
+    val sanitizedNewPin = passcodeInput.filter { it.isDigit() || it.isLetter() }.take(32)
+    val passcodeValid = !passcodeEnabled ||
+        (settings.hasPasscode && sanitizedNewPin.isEmpty()) ||
+        sanitizedNewPin.length >= 6
     val hasChanges = parsedPort != settings.port ||
         rotatePortOnStart != settings.rotatePortOnStart ||
         encrypted != settings.encryptionEnabled ||
         passcodeEnabled != settings.passcodeEnabled ||
-        passcodeText != settings.passcode ||
+        sanitizedNewPin.isNotEmpty() ||
+        readOnlyMode != settings.readOnlyMode ||
         includeQuickShare != settings.includeQuickShare
 
     Box(
@@ -225,9 +242,17 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = "TLS encryption (turn OFF on 5 GHz hotspot for max speed)",
+                                            text = if (encrypted) {
+                                                "TLS encryption active (protects PIN, cookies & files)"
+                                            } else {
+                                                "Warning: HTTP sends cookies & files in plaintext over Wi-Fi"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (encrypted) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
                                         )
                                     }
                                 }
@@ -257,6 +282,44 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Icon(
+                                        imageVector = Icons.Outlined.Security,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Read-Only Mode",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            text = "Block browser uploads & folder creation",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = readOnlyMode,
+                                    onCheckedChange = { readOnlyMode = it },
+                                    modifier = Modifier.testTag("read_only_switch"),
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
                                         imageVector = Icons.Outlined.Pin,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -267,7 +330,7 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = "Prompt browser for a passcode",
+                                            text = "Recommended · protects files even without QR link",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -281,17 +344,93 @@ fun SettingsScreen(
                             }
 
                             if (passcodeEnabled) {
+                                val currentRevealed = settings.passcodeDisplayMasked
+                                if (currentRevealed != null && sanitizedNewPin.isEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (showCurrentPin) {
+                                                "Current PIN: $currentRevealed"
+                                            } else {
+                                                "Current PIN: ${"•".repeat(currentRevealed.length)}"
+                                            },
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { showCurrentPin = !showCurrentPin },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("toggle_reveal_pin_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showCurrentPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                    contentDescription = stringResource(R.string.cd_toggle_pin_visibility),
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    passcodeInput = PasscodeSecurity.generateRandomPin(6)
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("generate_pin_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Refresh,
+                                                    contentDescription = stringResource(R.string.cd_generate_pin),
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(" Generate")
+                                            }
+                                        }
+                                    }
+                                } else if (sanitizedNewPin.isEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                passcodeInput = PasscodeSecurity.generateRandomPin(6)
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("generate_pin_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = stringResource(R.string.cd_generate_pin),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(" Generate 6-digit PIN")
+                                        }
+                                    }
+                                }
+
                                 OutlinedTextField(
-                                    value = passcodeText,
-                                    onValueChange = { passcodeText = it.take(16) },
-                                    label = { Text("Browser PIN") },
+                                    value = passcodeInput,
+                                    onValueChange = { next ->
+                                        passcodeInput = next.filter { it.isDigit() || it.isLetter() }.take(32)
+                                    },
+                                    label = {
+                                        Text(if (settings.hasPasscode) "New Browser PIN (optional)" else "Browser PIN")
+                                    },
+                                    placeholder = {
+                                        if (settings.hasPasscode) Text("Leave blank to keep current PIN")
+                                    },
                                     isError = !passcodeValid,
                                     supportingText = {
                                         Text(
                                             if (passcodeValid) {
-                                                "Minimum 4 characters · rate-limited after 5 failed tries"
+                                                "Minimum 6 characters · salted PBKDF2 hash + brute-force lockout"
                                             } else {
-                                                "Use at least 4 digits or letters"
+                                                "Enter at least 6 digits or letters"
                                             }
                                         )
                                     },
@@ -409,9 +548,12 @@ fun SettingsScreen(
                                         rotatePortOnStart,
                                         encrypted,
                                         passcodeEnabled,
-                                        passcodeText,
+                                        sanitizedNewPin,
                                         includeQuickShare,
+                                        readOnlyMode,
                                     )
+                                    passcodeInput = ""
+                                    showCurrentPin = false
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Settings saved")
                                     }

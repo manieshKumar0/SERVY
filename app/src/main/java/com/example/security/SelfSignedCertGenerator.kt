@@ -61,7 +61,7 @@ object SelfSignedCertGenerator {
         val password = CharArray(0)
         val keyStore = KeyStore.getInstance("PKCS12").apply {
             load(null, null)
-            setKeyEntry("steeldrop", keyPair.private, password, arrayOf(cert))
+            setKeyEntry("servy", keyPair.private, password, arrayOf(cert))
         }
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
             init(keyStore, password)
@@ -105,8 +105,8 @@ object SelfSignedCertGenerator {
 
         val sigAlgId = derSequence(oidEcdsaWithSha256)
         val name = derSequence(
-            derSet(derSequence(oidOrg, derUtf8("SteelDrop"))),
-            derSet(derSequence(oidCommonName, derUtf8("SteelDrop Local Server"))),
+            derSet(derSequence(oidOrg, derUtf8("Servy"))),
+            derSet(derSequence(oidCommonName, derUtf8("Servy Local Server"))),
         )
         val validity = derSequence(derUtcTime(notBefore), derUtcTime(notAfter))
 
@@ -128,7 +128,7 @@ object SelfSignedCertGenerator {
         )
 
         val sanEntries = mutableListOf<ByteArray>()
-        sanEntries.add(derTaggedPrimitive(0x82, "steeldrop.local".toByteArray(Charsets.US_ASCII)))
+        sanEntries.add(derTaggedPrimitive(0x82, "servy.local".toByteArray(Charsets.US_ASCII)))
         sanIps.distinct().forEach { ip ->
             runCatching {
                 val addrBytes = InetAddress.getByName(ip).address

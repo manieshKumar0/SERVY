@@ -1519,6 +1519,7 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         Encrypted
       </span>
+      <span id="readOnlyBadge" class="badge hidden">Read-Only</span>
       <nav class="nav-tabs" aria-label="Primary navigation">
         <button id="navFilesTab" class="nav-tab active" type="button">Files</button>
         <button id="navTransfersTab" class="nav-tab" type="button">
@@ -1540,6 +1541,9 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
       <button id="themeToggleBtn" class="btn-icon" title="Toggle Dark / Light Mode"></button>
       <button id="webSettingsBtn" class="btn-icon" title="Web Settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+      <button id="lockSessionBtn" class="btn-icon hidden" title="Lock &amp; Sign Out">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
       </button>
       <a id="downloadZipBtn" class="btn btn-soft files-only hidden" download title="Download current folder as ZIP">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -1736,6 +1740,15 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
     <div class="settings-group">
       <div class="settings-group-row">
         <div>
+          <div class="settings-label">Private Mode</div>
+          <div class="settings-hint">Do not save transfer history on this browser</div>
+        </div>
+        <button id="wsPrivateModeSwitch" class="switch-btn" role="switch" aria-checked="false"></button>
+      </div>
+    </div>
+    <div class="settings-group">
+      <div class="settings-group-row">
+        <div>
           <div class="settings-label">Transfer Engine</div>
           <div id="wsTransferHint" class="settings-hint">Zero-copy socket streaming active</div>
         </div>
@@ -1801,6 +1814,8 @@ const state = {
   themePref: localStorage.getItem('servy_theme') || 'auto',
   phoneTheme: 'system',
   canWrite: true,
+  readOnly: false,
+  privateMode: localStorage.getItem('servy_private_mode') === 'true',
   isEncrypted: false,
   activeTab: 'files',
   previewIdx: -1,
@@ -1824,6 +1839,7 @@ const state = {
 
 function loadTransferHistory() {
   try {
+    if (localStorage.getItem('servy_private_mode') === 'true') return [];
     const raw = localStorage.getItem('servy_transfer_history');
     const arr = raw ? JSON.parse(raw) : [];
     return Array.isArray(arr) ? arr : [];
@@ -1834,6 +1850,10 @@ function loadTransferHistory() {
 
 function saveTransferHistory() {
   try {
+    if (state.privateMode) {
+      localStorage.removeItem('servy_transfer_history');
+      return;
+    }
     localStorage.setItem('servy_transfer_history', JSON.stringify(state.history.slice(0, 50)));
   } catch (_) {}
 }
@@ -1892,10 +1912,21 @@ function syncWebSettingsUi() {
   el('wsSubSizeSeg')?.querySelectorAll('[data-sub-opt]').forEach(b => {
     b.classList.toggle('active', b.dataset.subOpt === subSz);
   });
+  const privSw = el('wsPrivateModeSwitch');
+  if (privSw) {
+    privSw.classList.toggle('on', !!state.privateMode);
+    privSw.setAttribute('aria-checked', String(!!state.privateMode));
+  }
 }
 
 el('themeToggleBtn').onclick = toggleThemeQuick;
 el('lockThemeToggleBtn').onclick = toggleThemeQuick;
+el('lockSessionBtn').onclick = async () => {
+  await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+  el('appShell').classList.add('hidden');
+  el('pinInput').value = '';
+  init();
+};
 el('webSettingsBtn').onclick = () => {
   syncWebSettingsUi();
   el('webSettingsModal').classList.remove('hidden');
@@ -1937,6 +1968,18 @@ el('wsSubSizeSeg').onclick = e => {
   }
   syncWebSettingsUi();
 };
+el('wsPrivateModeSwitch').onclick = () => {
+  state.privateMode = !state.privateMode;
+  if (state.privateMode) {
+    localStorage.setItem('servy_private_mode', 'true');
+    localStorage.removeItem('servy_transfer_history');
+    state.history = [];
+    if (typeof renderTransfersPage === 'function') renderTransfersPage(true);
+  } else {
+    localStorage.removeItem('servy_private_mode');
+  }
+  syncWebSettingsUi();
+};
 
 const ICONS = {
   FOLDER: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>',
@@ -1973,13 +2016,9 @@ function escHtml(s) {
 
 async function init() {
   const hashRaw = location.hash || '';
-  const searchParams = new URLSearchParams(location.search || '');
-  const queryToken = searchParams.get('t') || '';
-  const hashToken = hashRaw.startsWith('#s=') ? decodeURIComponent(hashRaw.slice(3)) : '';
-  const bootToken = hashToken || queryToken;
+  const bootToken = hashRaw.startsWith('#s=') ? decodeURIComponent(hashRaw.slice(3)) : '';
   if (bootToken) {
-    const nextHash = hashRaw.startsWith('#s=') ? '' : hashRaw;
-    try { history.replaceState(null, '', '/' + nextHash); } catch (_) {}
+    try { history.replaceState(null, '', '/'); } catch (_) {}
     await fetch('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1990,10 +2029,13 @@ async function init() {
   const info = await res.json();
   if (info.theme) state.phoneTheme = info.theme;
   state.isEncrypted = !!info.encrypted;
+  state.readOnly = !!info.readOnly;
   if (Array.isArray(info.interfaces)) state.interfaces = info.interfaces;
   if (info.clientIp) state.clientIp = info.clientIp;
   applyWebTheme(localStorage.getItem('servy_theme') || 'auto', false);
-  if (info.encrypted) el('tlsBadge').classList.remove('hidden');
+  el('tlsBadge').classList.toggle('hidden', !info.encrypted);
+  el('readOnlyBadge').classList.toggle('hidden', !state.readOnly);
+  el('lockSessionBtn').classList.toggle('hidden', !(info.authRequired && info.authenticated));
   if (el('txEngineMode')) {
     el('txEngineMode').textContent = info.encrypted ? 'HTTPS · 6 Streams' : 'HTTP · 6 Streams';
   }
@@ -2007,6 +2049,7 @@ async function init() {
     }
   }
   if (info.authRequired && !info.authenticated) {
+    el('appShell').classList.add('hidden');
     el('lockScreen').classList.remove('hidden');
     el('pinInput').focus();
   } else {
@@ -2055,9 +2098,11 @@ async function loadDir(path, silent = false) {
 
   state.entries = nextEntries;
   state.entriesSig = nextSig;
-  state.canWrite = data.canWrite !== false;
+  state.canWrite = !state.readOnly && data.canWrite !== false;
   el('uploadBtn').disabled = !state.canWrite;
   el('newFolderBtn').disabled = !state.canWrite;
+  el('uploadBtn').classList.toggle('hidden', state.readOnly);
+  el('newFolderBtn').classList.toggle('hidden', state.readOnly);
   el('dropStrip').classList.toggle('hidden', !state.canWrite);
   renderBreadcrumbs();
   renderFiles();

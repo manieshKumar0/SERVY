@@ -191,6 +191,17 @@ class VirtualStorage(
             }
             return parts
         }
+
+        const val MAX_UPLOAD_BYTES = 16L * 1024L * 1024L * 1024L
+        private const val MIN_FREE_DISK_BYTES = 128L * 1024L * 1024L
+        private const val MAX_ZIP_DEPTH = 24
+        private const val MAX_ZIP_ENTRIES = 10_000
+
+        private fun isLocalSymlink(file: File): Boolean = runCatching {
+            val parentCanon = file.parentFile?.canonicalFile ?: return@runCatching false
+            val selfCanon = file.canonicalFile
+            selfCanon.parentFile != parentCanon
+        }.getOrDefault(false)
     }
 
     private sealed class ResolvedTarget {
@@ -245,7 +256,7 @@ class VirtualStorage(
                 val attachedNames = attached.map { it.name }.toSet()
                 val children = resolved.file.listFiles()?.toList().orEmpty()
                 val fsItems = children
-                    .filter { !it.name.startsWith(".upload_") && it.name !in attachedNames }
+                    .filter { !it.name.startsWith(".upload_") && it.name !in attachedNames && !isLocalSymlink(it) }
                     .map { child ->
                         val isDir = child.isDirectory
                         val mime = if (isDir) "inode/directory" else MimeTypes.fromFileName(child.name)
@@ -588,6 +599,9 @@ class VirtualStorage(
         onProgress: (Long) -> Unit = {},
     ): Result<EntryItem> = runCatching {
         val cleanName = sanitizeName(rawFileName)
+        if (contentLength > MAX_UPLOAD_BYTES) {
+            throw IllegalArgumentException("Upload exceeds maximum allowed file size")
+        }
         val segments = parseSegments(parentVirtualPath)
         val mounts = getMounts()
 
@@ -598,11 +612,17 @@ class VirtualStorage(
                 if (!resolved.file.exists() || !resolved.file.isDirectory) {
                     throw NoSuchElementException("Target directory not found")
                 }
+                val usable = resolved.file.usableSpace
+                if (usable in 1L until MIN_FREE_DISK_BYTES ||
+                    (contentLength > 0L && usable > 0L && usable - contentLength < MIN_FREE_DISK_BYTES)
+                ) {
+                    throw IOException("Insufficient free storage space on device")
+                }
                 val temp = File(resolved.file, ".upload_${System.nanoTime()}_$cleanName")
                 val target: File
                 try {
                     FileOutputStream(temp).use { out ->
-                        copyBounded(input, out, contentLength, onProgress)
+                        copyBounded(input, out, contentLength, onProgress, spaceCheckDir = resolved.file)
                     }
                     synchronized(writeLock) {
                         target = uniqueLocalFile(resolved.file, cleanName)
@@ -748,9 +768,11 @@ class VirtualStorage(
         val zipOut = ZipOutputStream(output)
         zipOut.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
         val buffer = ByteArray(2 * 1024 * 1024)
+        val visited = HashSet<String>()
+        val entryCount = intArrayOf(0)
         for (rawPath in virtualPaths) {
             val item = stat(rawPath) ?: continue
-            addEntryToZip(item, item.name, zipOut, buffer)
+            addEntryToZip(item, item.name, zipOut, buffer, depth = 0, visited = visited, entryCount = entryCount)
         }
         zipOut.finish()
         zipOut.flush()
@@ -761,7 +783,13 @@ class VirtualStorage(
         zipEntryPath: String,
         zipOut: ZipOutputStream,
         buffer: ByteArray,
+        depth: Int,
+        visited: MutableSet<String>,
+        entryCount: IntArray,
     ) {
+        if (depth > MAX_ZIP_DEPTH || entryCount[0] >= MAX_ZIP_ENTRIES) return
+        if (!visited.add(item.path)) return
+        entryCount[0]++
         if (item.isDirectory) {
             val children = listDirectory(item.path).getOrDefault(emptyList())
             if (children.isEmpty()) {
@@ -769,7 +797,8 @@ class VirtualStorage(
                 zipOut.closeEntry()
             } else {
                 for (child in children) {
-                    addEntryToZip(child, "$zipEntryPath/${child.name}", zipOut, buffer)
+                    if (entryCount[0] >= MAX_ZIP_ENTRIES) break
+                    addEntryToZip(child, "$zipEntryPath/${child.name}", zipOut, buffer, depth + 1, visited, entryCount)
                 }
             }
         } else {
@@ -1074,16 +1103,31 @@ class VirtualStorage(
         output: OutputStream,
         contentLength: Long,
         onProgress: (Long) -> Unit,
+        spaceCheckDir: File? = null,
     ): Long {
         val buf = ByteArray(1024 * 1024)
         var total = 0L
+        var bytesSinceSpaceCheck = 0L
         while (contentLength < 0 || total < contentLength) {
-            val maxRead = if (contentLength < 0) buf.size else minOf(buf.size.toLong(), contentLength - total).toInt()
+            val remainingToCap = MAX_UPLOAD_BYTES - total
+            if (remainingToCap <= 0L) {
+                throw IllegalArgumentException("Upload exceeds maximum allowed size")
+            }
+            val desired = if (contentLength < 0) buf.size.toLong() else minOf(buf.size.toLong(), contentLength - total)
+            val maxRead = minOf(desired, remainingToCap).toInt()
             if (maxRead <= 0) break
             val read = input.read(buf, 0, maxRead)
             if (read <= 0) break
             output.write(buf, 0, read)
             total += read
+            bytesSinceSpaceCheck += read
+            if (spaceCheckDir != null && bytesSinceSpaceCheck >= 16L * 1024L * 1024L) {
+                bytesSinceSpaceCheck = 0L
+                val usable = spaceCheckDir.usableSpace
+                if (usable in 1L until MIN_FREE_DISK_BYTES) {
+                    throw IOException("Insufficient free storage space on device")
+                }
+            }
             onProgress(total)
         }
         output.flush()

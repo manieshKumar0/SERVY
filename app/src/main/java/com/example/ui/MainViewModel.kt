@@ -141,6 +141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             server = server.copy(
                 port = if (server.status == ServerStatus.RUNNING || settings.rotatePortOnStart) server.port else settings.port,
                 encrypted = if (server.status == ServerStatus.RUNNING) server.encrypted else settings.encryptionEnabled,
+                readOnlyMode = if (server.status == ServerStatus.RUNNING) server.readOnlyMode else settings.readOnlyMode,
             ),
             folders = folders,
             browser = browser,
@@ -154,12 +155,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val s = prefs.settingsFlow.first()
+            val s = prefs.ensurePasscodeInitialized()
             latestSettings = s
             val cur = ServerStateHolder.state.value
             if (cur.status != ServerStatus.RUNNING && s.rotatePortOnStart && (cur.port == 8443 || cur.port == 8080)) {
                 val initialPort = NetworkUtils.findAvailableRandomPort(excludePort = cur.lastBoundPort)
-                ServerStateHolder.update { it.copy(port = initialPort) }
+                ServerStateHolder.update { it.copy(port = initialPort, readOnlyMode = s.readOnlyMode) }
             }
         }
         refreshStatus(userTriggered = false)
@@ -224,6 +225,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAddress(index: Int) {
         ServerStateHolder.selectAddress(index)
+    }
+
+    fun rotateQrToken() {
+        if (ServerStateHolder.state.value.status != ServerStatus.RUNNING) return
+        val intent = Intent(appContext, ServerService::class.java).apply {
+            action = ServerService.ACTION_ROTATE_QR
+        }
+        runCatching { appContext.startService(intent) }
+        _snackbarEvents.tryEmit("Generated new single-use QR token")
+    }
+
+    fun revokeSessions() {
+        if (ServerStateHolder.state.value.status != ServerStatus.RUNNING) return
+        val intent = Intent(appContext, ServerService::class.java).apply {
+            action = ServerService.ACTION_REVOKE_SESSIONS
+        }
+        runCatching { appContext.startService(intent) }
+        _snackbarEvents.tryEmit("Signed out all connected browsers")
     }
 
     fun addSafFolder(treeUri: Uri) {
@@ -342,6 +361,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setReadOnlyMode(readOnly: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setReadOnlyMode(readOnly)
+            latestSettings = prefs.settingsFlow.first()
+            restartIfRunning()
+        }
+    }
+
     fun updateSettings(
         port: Int,
         rotatePortOnStart: Boolean,
@@ -349,6 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         passcodeEnabled: Boolean,
         passcode: String,
         includeQuickShare: Boolean = latestSettings.includeQuickShare,
+        readOnlyMode: Boolean = latestSettings.readOnlyMode,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             prefs.setPort(port)
@@ -356,6 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.setEncryptionEnabled(encrypted)
             prefs.setPasscodeConfig(passcodeEnabled, passcode)
             prefs.setIncludeQuickShare(includeQuickShare)
+            prefs.setReadOnlyMode(readOnlyMode)
             latestSettings = prefs.settingsFlow.first()
             val cur = ServerStateHolder.state.value
             if (cur.status != ServerStatus.RUNNING) {
@@ -364,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     port
                 }
-                ServerStateHolder.update { it.copy(port = nextPort) }
+                ServerStateHolder.update { it.copy(port = nextPort, readOnlyMode = readOnlyMode) }
             }
             restartIfRunning()
         }

@@ -46,6 +46,8 @@ object DocumentPreviewer {
         }
     }
 
+    private const val MAX_ZIP_ENTRIES = 5_000
+
     fun extractArchiveAsset(
         entryName: String,
         openStream: () -> InputStream?,
@@ -55,8 +57,10 @@ object DocumentPreviewer {
         val stream = openStream() ?: return null
         return stream.use { input ->
             ZipInputStream(input).use { zis ->
-                while (true) {
+                var count = 0
+                while (count < MAX_ZIP_ENTRIES) {
                     val ze = zis.nextEntry ?: break
+                    count++
                     val norm = ze.name.replace('\\', '/').trimStart('/')
                     if (!ze.isDirectory && norm == cleanEntry) {
                         val bytes = readBounded(zis, 12 * 1024 * 1024)
@@ -203,7 +207,7 @@ object DocumentPreviewer {
         val sb = StringBuilder()
         sb.append("<div class='sheet-tabs'>")
         sheetPaths.forEachIndexed { idx, (name, _) ->
-            sb.append("<button class='stab${if (idx == 0) " active" else ""}' onclick='showSheet($idx, this)'>${esc(name)}</button>")
+            sb.append("<button class='stab${if (idx == 0) " active" else ""}' type='button' data-sheet-idx='$idx'>${esc(name)}</button>")
         }
         sb.append("</div>")
 
@@ -224,7 +228,7 @@ object DocumentPreviewer {
 
         val sb = StringBuilder("<div class='sheet-tabs'>")
         sheets.forEachIndexed { idx, (name, _) ->
-            sb.append("<button class='stab${if (idx == 0) " active" else ""}' onclick='showSheet($idx, this)'>${esc(name)}</button>")
+            sb.append("<button class='stab${if (idx == 0) " active" else ""}' type='button' data-sheet-idx='$idx'>${esc(name)}</button>")
         }
         sb.append("</div>")
         sheets.forEachIndexed { idx, (_, rows) ->
@@ -282,8 +286,10 @@ object DocumentPreviewer {
     private fun renderCbz(encodedPath: String, fileName: String, stream: InputStream): String {
         val pages = mutableListOf<String>()
         ZipInputStream(stream).use { zis ->
-            while (true) {
+            var count = 0
+            while (count < MAX_ZIP_ENTRIES) {
                 val ze = zis.nextEntry ?: break
+                count++
                 val norm = ze.name.replace('\\', '/').trimStart('/')
                 if (!ze.isDirectory && isRenderableImagePath(norm) && !norm.startsWith("__MACOSX")) {
                     pages.add(norm)
@@ -305,8 +311,10 @@ object DocumentPreviewer {
         val rows = mutableListOf<ZipRow>()
         var totalSize = 0L
         ZipInputStream(stream).use { zis ->
-            while (true) {
+            var count = 0
+            while (count < MAX_ZIP_ENTRIES) {
                 val ze = zis.nextEntry ?: break
+                count++
                 val sz = ze.size.coerceAtLeast(0L)
                 totalSize += sz
                 if (rows.size < 1500) {
@@ -898,8 +906,10 @@ object DocumentPreviewer {
         val map = LinkedHashMap<String, ByteArray>()
         var total = 0
         ZipInputStream(stream).use { zis ->
-            while (total < maxTotalBytes) {
+            var count = 0
+            while (total < maxTotalBytes && count < MAX_ZIP_ENTRIES) {
                 val ze = zis.nextEntry ?: break
+                count++
                 val norm = ze.name.replace('\\', '/').trimStart('/')
                 if (!ze.isDirectory && predicate(norm)) {
                     val bytes = readBounded(zis, minOf(4 * 1024 * 1024, maxTotalBytes - total))
@@ -986,6 +996,40 @@ object DocumentPreviewer {
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
             .replace("'", "&#39;")
+
+    private const val SHEET_SCRIPT_BODY = """
+document.querySelectorAll('.stab[data-sheet-idx]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const idx = Number(btn.dataset.sheetIdx);
+    document.querySelectorAll('.sheet-pane').forEach(p => p.classList.toggle('hidden', Number(p.dataset.sheet) !== idx));
+    document.querySelectorAll('.stab').forEach(b => b.classList.toggle('active', b === btn));
+  });
+});
+"""
+
+    val SCRIPT_CSP_SOURCE: String by lazy {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(SHEET_SCRIPT_BODY.toByteArray(Charsets.UTF_8))
+        "'sha256-${encodeBase64(digest)}'"
+    }
+
+    private fun encodeBase64(data: ByteArray): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((data.size + 2) / 3) * 4)
+        var i = 0
+        while (i < data.size) {
+            val b0 = data[i++].toInt() and 0xFF
+            val hasB1 = i < data.size
+            val b1 = if (hasB1) data[i++].toInt() and 0xFF else 0
+            val hasB2 = i < data.size
+            val b2 = if (hasB2) data[i++].toInt() and 0xFF else 0
+            sb.append(alphabet[b0 ushr 2])
+            sb.append(alphabet[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            sb.append(if (hasB1) alphabet[((b1 and 0x0F) shl 2) or (b2 ushr 6)] else '=')
+            sb.append(if (hasB2) alphabet[b2 and 0x3F] else '=')
+        }
+        return sb.toString()
+    }
 
     private fun wrapDocShell(title: String, bodyHtml: String): String = """
 <!DOCTYPE html>
@@ -1099,12 +1143,7 @@ object DocumentPreviewer {
 </head>
 <body>
 $bodyHtml
-<script>
-function showSheet(idx, btn) {
-  document.querySelectorAll('.sheet-pane').forEach(p => p.classList.toggle('hidden', Number(p.dataset.sheet) !== idx));
-  document.querySelectorAll('.stab').forEach(b => b.classList.toggle('active', b === btn));
-}
-</script>
+<script>$SHEET_SCRIPT_BODY</script>
 </body>
 </html>
 """.trimIndent()

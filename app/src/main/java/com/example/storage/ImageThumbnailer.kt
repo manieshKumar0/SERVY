@@ -16,7 +16,9 @@ object ImageThumbnailer {
             openStream()?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
             val w = boundsOpts.outWidth
             val h = boundsOpts.outHeight
-            if (w <= 0 || h <= 0) return@runCatching null
+            if (w <= 0 || h <= 0 || w > 24_000 || h > 24_000 || w.toLong() * h.toLong() > 150_000_000L) {
+                return@runCatching null
+            }
 
             var sampleSize = 1
             while (w / sampleSize > maxDimensionPx * 2 || h / sampleSize > maxDimensionPx * 2) {
@@ -58,7 +60,9 @@ object ImageThumbnailer {
             openStream()?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
             val w = boundsOpts.outWidth
             val h = boundsOpts.outHeight
-            if (w <= 0 || h <= 0) return@runCatching null
+            if (w <= 0 || h <= 0 || w > 24_000 || h > 24_000 || w.toLong() * h.toLong() > 150_000_000L) {
+                return@runCatching null
+            }
 
             var sampleSize = 1
             while (w / sampleSize > maxDimensionPx * 2 || h / sampleSize > maxDimensionPx * 2) {

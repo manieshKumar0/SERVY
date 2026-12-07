@@ -6,7 +6,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.security.PasscodeSecurity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,14 +35,20 @@ data class AppSettings(
     val port: Int = 8443,
     val rotatePortOnStart: Boolean = true,
     val encryptionEnabled: Boolean = true,
-    val passcodeEnabled: Boolean = false,
-    val passcode: String = "2026",
+    val passcodeEnabled: Boolean = true,
+    val passcodeHash: String = "",
+    val passcodeSalt: String = "",
+    val passcodeDisplayMasked: String? = null,
+    val readOnlyMode: Boolean = true,
     val includeQuickShare: Boolean = true,
     val themeMode: String = "system",
     val safFolders: List<SafFolderRef> = emptyList(),
     val sharedEntries: List<SharedEntryRef> = emptyList(),
     val excludedPaths: Set<String> = emptySet(),
-)
+) {
+    val hasPasscode: Boolean
+        get() = passcodeHash.isNotEmpty() && passcodeSalt.isNotEmpty()
+}
 
 class AppPreferences(private val context: Context) {
 
@@ -49,7 +57,11 @@ class AppPreferences(private val context: Context) {
         val ROTATE_PORT_ON_START = booleanPreferencesKey("rotate_port_on_start")
         val ENCRYPTION_ENABLED = booleanPreferencesKey("encryption_enabled")
         val PASSCODE_ENABLED = booleanPreferencesKey("passcode_enabled")
-        val PASSCODE = stringPreferencesKey("passcode")
+        val LEGACY_PASSCODE = stringPreferencesKey("passcode")
+        val PASSCODE_HASH = stringPreferencesKey("passcode_hash")
+        val PASSCODE_SALT = stringPreferencesKey("passcode_salt")
+        val PASSCODE_SEALED = stringPreferencesKey("passcode_sealed")
+        val READ_ONLY_MODE = booleanPreferencesKey("read_only_mode")
         val INCLUDE_QUICK_SHARE = booleanPreferencesKey("include_quick_share")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SAF_FOLDERS_JSON = stringPreferencesKey("saf_folders_json")
@@ -63,18 +75,61 @@ class AppPreferences(private val context: Context) {
             "light", "dark", "system" -> rawTheme
             else -> "system"
         }
+        val legacyPlain = prefs[Keys.LEGACY_PASSCODE]
+        var hash = prefs[Keys.PASSCODE_HASH].orEmpty()
+        var salt = prefs[Keys.PASSCODE_SALT].orEmpty()
+        var revealed = PasscodeSecurity.unsealForLocalDisplay(prefs[Keys.PASSCODE_SEALED])
+        if (hash.isEmpty() && !legacyPlain.isNullOrBlank()) {
+            salt = PasscodeSecurity.generateSaltHex()
+            hash = PasscodeSecurity.hashPasscode(legacyPlain, salt)
+            revealed = legacyPlain
+        }
         AppSettings(
             port = prefs[Keys.PORT] ?: 8443,
             rotatePortOnStart = prefs[Keys.ROTATE_PORT_ON_START] ?: true,
             encryptionEnabled = prefs[Keys.ENCRYPTION_ENABLED] ?: true,
-            passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: false,
-            passcode = prefs[Keys.PASSCODE] ?: "2026",
+            passcodeEnabled = prefs[Keys.PASSCODE_ENABLED] ?: true,
+            passcodeHash = hash,
+            passcodeSalt = salt,
+            passcodeDisplayMasked = revealed,
+            readOnlyMode = prefs[Keys.READ_ONLY_MODE] ?: true,
             includeQuickShare = prefs[Keys.INCLUDE_QUICK_SHARE] ?: true,
             themeMode = normalizedTheme,
             safFolders = decodeSafFolders(prefs[Keys.SAF_FOLDERS_JSON]),
             sharedEntries = decodeSharedEntries(prefs[Keys.SHARED_ENTRIES_JSON]),
             excludedPaths = decodeExcludedPaths(prefs[Keys.EXCLUDED_PATHS_JSON]),
         )
+    }
+
+    /**
+     * Migrates any legacy plaintext passcode to a salted PBKDF2 hash and provisions a
+     * cryptographically random 6-digit PIN if passcode protection is enabled without a hash.
+     */
+    suspend fun ensurePasscodeInitialized(): AppSettings {
+        context.dataStore.edit { prefs ->
+            val legacyPlain = prefs[Keys.LEGACY_PASSCODE]
+            val existingHash = prefs[Keys.PASSCODE_HASH]
+            val existingSalt = prefs[Keys.PASSCODE_SALT]
+            if (!legacyPlain.isNullOrBlank()) {
+                val salt = PasscodeSecurity.generateSaltHex()
+                val hash = PasscodeSecurity.hashPasscode(legacyPlain, salt)
+                prefs[Keys.PASSCODE_SALT] = salt
+                prefs[Keys.PASSCODE_HASH] = hash
+                PasscodeSecurity.sealForLocalDisplay(legacyPlain)?.let { prefs[Keys.PASSCODE_SEALED] = it }
+                prefs.remove(Keys.LEGACY_PASSCODE)
+            } else if (existingHash.isNullOrBlank() || existingSalt.isNullOrBlank()) {
+                val randomPin = PasscodeSecurity.generateRandomPin(6)
+                val salt = PasscodeSecurity.generateSaltHex()
+                val hash = PasscodeSecurity.hashPasscode(randomPin, salt)
+                prefs[Keys.PASSCODE_SALT] = salt
+                prefs[Keys.PASSCODE_HASH] = hash
+                PasscodeSecurity.sealForLocalDisplay(randomPin)?.let { prefs[Keys.PASSCODE_SEALED] = it }
+                if (prefs[Keys.PASSCODE_ENABLED] == null) {
+                    prefs[Keys.PASSCODE_ENABLED] = true
+                }
+            }
+        }
+        return settingsFlow.first()
     }
 
     suspend fun setPort(port: Int) {
@@ -96,12 +151,35 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setPasscodeConfig(enabled: Boolean, passcode: String) {
-        val sanitized = passcode.filter { it.isDigit() || it.isLetter() }.take(16).ifEmpty { "2026" }
-        context.dataStore.edit {
-            it[Keys.PASSCODE_ENABLED] = enabled
-            it[Keys.PASSCODE] = sanitized
+    suspend fun setPasscodeConfig(enabled: Boolean, newPasscode: String) {
+        val sanitized = newPasscode.filter { it.isDigit() || it.isLetter() }.take(32)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PASSCODE_ENABLED] = enabled
+            prefs.remove(Keys.LEGACY_PASSCODE)
+            if (sanitized.length >= 6) {
+                val salt = PasscodeSecurity.generateSaltHex()
+                val hash = PasscodeSecurity.hashPasscode(sanitized, salt)
+                prefs[Keys.PASSCODE_SALT] = salt
+                prefs[Keys.PASSCODE_HASH] = hash
+                val sealed = PasscodeSecurity.sealForLocalDisplay(sanitized)
+                if (sealed != null) {
+                    prefs[Keys.PASSCODE_SEALED] = sealed
+                } else {
+                    prefs.remove(Keys.PASSCODE_SEALED)
+                }
+            } else if (enabled && (prefs[Keys.PASSCODE_HASH].isNullOrBlank() || prefs[Keys.PASSCODE_SALT].isNullOrBlank())) {
+                val randomPin = PasscodeSecurity.generateRandomPin(6)
+                val salt = PasscodeSecurity.generateSaltHex()
+                val hash = PasscodeSecurity.hashPasscode(randomPin, salt)
+                prefs[Keys.PASSCODE_SALT] = salt
+                prefs[Keys.PASSCODE_HASH] = hash
+                PasscodeSecurity.sealForLocalDisplay(randomPin)?.let { prefs[Keys.PASSCODE_SEALED] = it }
+            }
         }
+    }
+
+    suspend fun setReadOnlyMode(readOnly: Boolean) {
+        context.dataStore.edit { it[Keys.READ_ONLY_MODE] = readOnly }
     }
 
     suspend fun setIncludeQuickShare(include: Boolean) {

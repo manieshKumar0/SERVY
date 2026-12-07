@@ -264,6 +264,8 @@ class MainActivity : ComponentActivity() {
                                     onToggleServer = onToggleServerAction,
                                     onRefreshNetwork = { viewModel.refreshStatus(userTriggered = true) },
                                     onSelectAddress = { viewModel.selectAddress(it) },
+                                    onRotateQr = { viewModel.rotateQrToken() },
+                                    onRevokeSessions = { viewModel.revokeSessions() },
                                     onAddFolder = {
                                         pickFolderForBrowserPath = false
                                         folderPickerLauncher.launch(null)
@@ -283,8 +285,8 @@ class MainActivity : ComponentActivity() {
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                     onClearActivity = { viewModel.clearActivities() },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
-                                    onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs ->
-                                        viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs)
+                                    onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
+                                        viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
                                     },
                                     modifier = Modifier.padding(innerPadding),
                                 )
@@ -353,6 +355,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleServer = onToggleServerAction,
                                 onRefreshNetwork = { viewModel.refreshStatus(userTriggered = true) },
                                 onSelectAddress = { viewModel.selectAddress(it) },
+                                onRotateQr = { viewModel.rotateQrToken() },
+                                onRevokeSessions = { viewModel.revokeSessions() },
                                 onAddFolder = {
                                     pickFolderForBrowserPath = false
                                     folderPickerLauncher.launch(null)
@@ -372,8 +376,8 @@ class MainActivity : ComponentActivity() {
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                 onClearActivity = { viewModel.clearActivities() },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
-                                onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs ->
-                                    viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs)
+                                onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
+                                    viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
                                 },
                                 modifier = Modifier.padding(innerPadding),
                             )
@@ -547,6 +551,8 @@ private fun TabContent(
     onToggleServer: () -> Unit,
     onRefreshNetwork: () -> Unit,
     onSelectAddress: (Int) -> Unit,
+    onRotateQr: () -> Unit,
+    onRevokeSessions: () -> Unit,
     onAddFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
@@ -560,7 +566,7 @@ private fun TabContent(
     onDismissBrowserMessage: () -> Unit,
     onClearActivity: () -> Unit,
     onThemeModeChange: (String) -> Unit,
-    onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean) -> Unit,
+    onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (uiState.selectedTab) {
@@ -570,6 +576,8 @@ private fun TabContent(
             onToggleServer = onToggleServer,
             onRefreshNetwork = onRefreshNetwork,
             onSelectAddress = onSelectAddress,
+            onRotateQr = onRotateQr,
+            onRevokeSessions = onRevokeSessions,
             onAddFolder = onAddFolder,
             onRemoveSafFolder = onRemoveSafFolder,
             onToggleQuickShare = onToggleQuickShare,

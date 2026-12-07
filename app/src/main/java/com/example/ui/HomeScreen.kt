@@ -1,10 +1,13 @@
 package com.example.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
@@ -47,8 +50,10 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -101,6 +106,8 @@ fun HomeScreen(
     onToggleServer: () -> Unit,
     onRefreshNetwork: () -> Unit,
     onSelectAddress: (Int) -> Unit,
+    onRotateQr: () -> Unit = {},
+    onRevokeSessions: () -> Unit = {},
     onAddFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
@@ -141,15 +148,17 @@ fun HomeScreen(
                     onToggleServer = onToggleServer,
                     onRefreshNetwork = onRefreshNetwork,
                     onSelectAddress = onSelectAddress,
+                    onRotateQr = onRotateQr,
+                    onRevokeSessions = onRevokeSessions,
                     onCopyUrl = { url ->
-                        copyToClipboard(context, url)
+                        copyToClipboard(context, url, sensitive = false)
                         copiedRecently = true
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar("Address copied")
                         }
                     },
                     onCopyText = { label, text ->
-                        copyToClipboard(context, text)
+                        copyToClipboard(context, text, sensitive = true)
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar("$label copied")
                         }
@@ -193,6 +202,8 @@ private fun ServerControlCard(
     onToggleServer: () -> Unit,
     onRefreshNetwork: () -> Unit,
     onSelectAddress: (Int) -> Unit,
+    onRotateQr: () -> Unit,
+    onRevokeSessions: () -> Unit,
     onCopyUrl: (String) -> Unit,
     onCopyText: (String, String) -> Unit,
     onOpenBrowser: (String) -> Unit,
@@ -451,6 +462,34 @@ private fun ServerControlCard(
 
             AnimatedVisibility(visible = isRunning) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!uiState.server.encrypted) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("http_warning_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Unencrypted HTTP is active. Only use on a trusted private Wi-Fi or Hotspot.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+
                     if (qrMatrix != null && activeAddr != null && !sessionToken.isNullOrBlank()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
@@ -481,7 +520,7 @@ private fun ServerControlCard(
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
-                                        text = "SCAN TO CONNECT",
+                                        text = "SINGLE-USE QR · 5M EXPIRY",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary,
@@ -500,10 +539,10 @@ private fun ServerControlCard(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "Token: $sessionToken",
+                                        text = "Token: ••••••${sessionToken.takeLast(4)}",
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -526,6 +565,19 @@ private fun ServerControlCard(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
+                                    IconButton(
+                                        onClick = onRotateQr,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("rotate_qr_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = stringResource(R.string.cd_rotate_qr),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "Tap QR code to enlarge",
@@ -534,15 +586,57 @@ private fun ServerControlCard(
                                 )
                             }
                         }
+                    } else if (activeAddr != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "QR code used or expired",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Generate a fresh single-use QR to pair another browser",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onRotateQr,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("rotate_qr_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCode2,
+                                    contentDescription = stringResource(R.string.cd_rotate_qr),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("New QR")
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "${uiState.server.activeConnections} active",
+                            text = "${uiState.server.activeConnections} active · " +
+                                if (uiState.server.readOnlyMode) "Read-Only" else "Uploads On",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -551,6 +645,27 @@ private fun ServerControlCard(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (uiState.settings.passcodeEnabled && uiState.server.activeSessions > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${uiState.server.activeSessions} signed-in browser${if (uiState.server.activeSessions == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(
+                                onClick = onRevokeSessions,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("revoke_sessions_button"),
+                            ) {
+                                Text("Revoke All")
+                            }
+                        }
                     }
                     uiState.server.certFingerprint?.let { fp ->
                         Text(
@@ -600,7 +715,7 @@ private fun ServerControlCard(
                                     textAlign = TextAlign.Center,
                                 )
                                 Text(
-                                    text = "Session Token: $sessionToken",
+                                    text = "Single-use token · expires in 5 min (••••${sessionToken.takeLast(4)})",
                                     fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -800,7 +915,13 @@ private fun SharedFoldersSection(
     }
 }
 
-private fun copyToClipboard(context: Context, text: String) {
+private fun copyToClipboard(context: Context, text: String, sensitive: Boolean = false) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("Servy URL", text))
+    val clip = ClipData.newPlainText(if (sensitive) "Servy Token" else "Servy URL", text)
+    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
 }

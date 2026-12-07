@@ -2,6 +2,7 @@ package com.example.server
 
 import com.example.network.NetworkAddressInfo
 import com.example.network.NetworkUtils
+import com.example.security.PasscodeSecurity
 import com.example.security.TlsIdentity
 import com.example.security.TlsStreamChannel
 import com.example.storage.ImageThumbnailer
@@ -20,6 +21,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
@@ -37,6 +39,7 @@ import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -54,9 +57,14 @@ data class ServerConfig(
     val port: Int,
     val encrypted: Boolean,
     val passcodeEnabled: Boolean,
-    val passcode: String,
+    val passcode: String = "",
+    val passcodeHash: String = "",
+    val passcodeSalt: String = "",
+    val allowRemoteWrites: Boolean = true,
     val tlsIdentity: TlsIdentity? = null,
     val startupSessionToken: String? = null,
+    val qrTokenTtlMs: Long = 5L * 60_000L,
+    val singleUseQrToken: Boolean = true,
 )
 
 class LocalHttpServer(
@@ -66,6 +74,8 @@ class LocalHttpServer(
     private val mediaAudioBridge: MediaAudioBridge? = null,
     private val defaultThemeProvider: () -> String = { "system" },
     private val onActiveConnectionsChanged: (Int) -> Unit = {},
+    private val onActiveSessionsChanged: (Int) -> Unit = {},
+    private val onQrTokenChanged: (String?) -> Unit = {},
     private val onActivity: (TransferActivity) -> Unit = {},
     private val onBytesTransferred: (Long) -> Unit = {},
     private val addressesProvider: () -> List<NetworkAddressInfo> = { NetworkUtils.getLocalAddresses() },
@@ -75,11 +85,26 @@ class LocalHttpServer(
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
     private val activeConnections = AtomicInteger(0)
+    private val connectionsPerIp = ConcurrentHashMap<String, AtomicInteger>()
     private val openClientSockets = ConcurrentHashMap.newKeySet<Socket>()
-    private val validSessionTokens: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private val validSessionTokens = LinkedHashMap<String, SessionRecord>()
     private val authFailures = ConcurrentHashMap<String, AuthAttemptState>()
+    private val globalAuthLock = Any()
+    private var globalAuthFailureWindowStartMs = 0L
+    private var globalAuthFailures = 0
+    private var globalLockedUntilMs = 0L
+    private val qrTokenLock = Any()
+    @Volatile
+    private var currentQrToken: String? = config.startupSessionToken?.takeIf { it.isNotBlank() }
+    @Volatile
+    private var qrTokenCreatedAtMs: Long = if (config.startupSessionToken.isNullOrBlank()) 0L else System.currentTimeMillis()
     private val activitySeq = AtomicInteger(0)
     private val sessionRng = SecureRandom()
+    private val transcodeVideoSemaphore = Semaphore(2, true)
+    private val audioHlsSemaphore = Semaphore(4, true)
+    private val zipSemaphore = Semaphore(3, true)
+    private val previewSemaphore = Semaphore(4, true)
+    private val speedTestSemaphore = Semaphore(8, true)
     private val readAheadExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "servy-readahead").apply { isDaemon = true }
     }
@@ -93,6 +118,13 @@ class LocalHttpServer(
     private data class AuthAttemptState(
         val failures: Int,
         val lockedUntilMs: Long,
+        val lastAttemptMs: Long,
+    )
+
+    private data class SessionRecord(
+        val createdAtMs: Long,
+        var lastSeenMs: Long,
+        val clientIp: String,
     )
 
     private class ReadAheadChunk(
@@ -104,11 +136,18 @@ class LocalHttpServer(
 
     companion object {
         private const val MAX_ACTIVE_CONNECTIONS = 96
+        private const val MAX_CONNECTIONS_PER_IP = 20
         private const val MAX_KEEP_ALIVE_REQUESTS = 10_000
+        private const val MAX_HEADERS_COUNT = 64
         private const val MAX_SESSION_TOKENS = 64
+        private const val SESSION_IDLE_TIMEOUT_MS = 30L * 60_000L
+        private const val SESSION_MAX_LIFETIME_MS = 4L * 60L * 60_000L
         private const val MAX_AUTH_TRACKED_IPS = 512
         private const val MAX_AUTH_FAILURES = 5
-        private const val AUTH_LOCKOUT_MS = 30_000L
+        private const val AUTH_LOCKOUT_BASE_MS = 30_000L
+        private const val AUTH_GLOBAL_WINDOW_MS = 120_000L
+        private const val AUTH_GLOBAL_MAX_FAILURES = 20
+        private const val AUTH_GLOBAL_LOCKOUT_MS = 60_000L
         private const val BUFFER_2M_SIZE = 2 * 1024 * 1024
         private const val BUFFER_1M_SIZE = 1024 * 1024
         private val bufferPool2M = ArrayBlockingQueue<ByteArray>(24)
@@ -117,6 +156,17 @@ class LocalHttpServer(
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; " +
                 "connect-src 'self'; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+        private val ACTIVE_WEB_EXTS = setOf(
+            "html", "htm", "xhtml", "svg", "svgz", "xml", "xsl", "xslt", "mhtml", "mht", "js", "mjs", "swf",
+        )
+
+        private fun isActiveWebContent(fileName: String, mimeType: String): Boolean {
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext in ACTIVE_WEB_EXTS) return true
+            val m = mimeType.lowercase(Locale.US)
+            return m.contains("html") || m.contains("svg") || m.contains("xml") || m.contains("javascript")
+        }
 
         private fun borrowBuffer2M(): ByteArray = bufferPool2M.poll() ?: ByteArray(BUFFER_2M_SIZE)
         private fun returnBuffer2M(buf: ByteArray) {
@@ -161,12 +211,36 @@ class LocalHttpServer(
         }
     }
 
+    fun rotateQrToken(): String {
+        val next = com.example.security.QrCodeGenerator.generateSessionToken()
+        synchronized(qrTokenLock) {
+            currentQrToken = next
+            qrTokenCreatedAtMs = System.currentTimeMillis()
+        }
+        onQrTokenChanged(next)
+        return next
+    }
+
+    fun revokeAllSessions() {
+        synchronized(validSessionTokens) {
+            validSessionTokens.clear()
+            onActiveSessionsChanged(0)
+        }
+    }
+
     override fun close() {
         runCatching { acceptJob?.cancel() }
         runCatching { serverChannel?.close() }
         openClientSockets.forEach { runCatching { it.close() } }
         openClientSockets.clear()
-        validSessionTokens.clear()
+        connectionsPerIp.clear()
+        synchronized(validSessionTokens) {
+            validSessionTokens.clear()
+        }
+        onActiveSessionsChanged(0)
+        synchronized(qrTokenLock) {
+            currentQrToken = null
+        }
         authFailures.clear()
         runCatching { readAheadExecutor.shutdownNow() }
         runCatching { scope?.cancel() }
@@ -176,12 +250,20 @@ class LocalHttpServer(
 
     private fun handleClient(clientChannel: SocketChannel) {
         val rawSocket = clientChannel.socket()
+        val clientIp = rawSocket.inetAddress?.hostAddress ?: "client"
+        val ipCounter = connectionsPerIp.getOrPut(clientIp) { AtomicInteger(0) }
+        if (ipCounter.incrementAndGet() > MAX_CONNECTIONS_PER_IP) {
+            if (ipCounter.decrementAndGet() <= 0) connectionsPerIp.remove(clientIp, ipCounter)
+            runCatching { clientChannel.close() }
+            runCatching { rawSocket.close() }
+            return
+        }
         openClientSockets.add(rawSocket)
         val count = activeConnections.incrementAndGet()
         onActiveConnectionsChanged(count)
         try {
             clientChannel.configureBlocking(true)
-            rawSocket.soTimeout = 15_000
+            rawSocket.soTimeout = 10_000
             rawSocket.tcpNoDelay = true
             runCatching {
                 rawSocket.sendBufferSize = 4 * 1024 * 1024
@@ -202,12 +284,12 @@ class LocalHttpServer(
                         rawOut = rawOut,
                         initialBytes = peeked,
                     )
-                    rawSocket.soTimeout = 45_000
+                    rawSocket.soTimeout = 35_000
                     channel.handshake()
                     serveConnection(
                         BufferedInputStream(channel.inputStream, 64 * 1024),
                         channel.outputStream,
-                        rawSocket.inetAddress?.hostAddress ?: "client",
+                        clientIp,
                         isTls = true,
                         socketChannel = null,
                     )
@@ -222,11 +304,11 @@ class LocalHttpServer(
                     )
                 }
             } else {
-                rawSocket.soTimeout = 45_000
+                rawSocket.soTimeout = 35_000
                 serveConnection(
                     BufferedInputStream(rawIn, 64 * 1024),
                     rawOut,
-                    rawSocket.inetAddress?.hostAddress ?: "client",
+                    clientIp,
                     isTls = false,
                     socketChannel = clientChannel,
                 )
@@ -235,6 +317,9 @@ class LocalHttpServer(
             // Connection closed or timed out
         } finally {
             openClientSockets.remove(rawSocket)
+            if (ipCounter.decrementAndGet() <= 0) {
+                connectionsPerIp.remove(clientIp, ipCounter)
+            }
             runCatching { clientChannel.close() }
             runCatching { rawSocket.close() }
             onActiveConnectionsChanged(activeConnections.decrementAndGet().coerceAtLeast(0))
@@ -256,8 +341,8 @@ class LocalHttpServer(
         }
         val headers = readHeaders(input)
         val rawHost = headers["host"]?.replace("\r", "")?.replace("\n", "")
-        val host = if (isValidLocalHostHeader(rawHost) && !rawHost.isNullOrBlank()) {
-            rawHost
+        val host = if (isValidLocalHostHeader(rawHost)) {
+            rawHost!!
         } else {
             "$fallbackIp:$actualPort"
         }
@@ -327,9 +412,19 @@ class LocalHttpServer(
         isTls: Boolean,
         socketChannel: SocketChannel?,
     ): Boolean {
-        val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+        val rawContentLength = headers["content-length"]?.trim()
+        val contentLength = if (rawContentLength != null) {
+            val parsed = rawContentLength.toLongOrNull()
+            if (parsed == null || parsed < 0L) {
+                writeJson(output, 400, MiniJson.obj("error" to "Invalid Content-Length"))
+                return false
+            }
+            parsed
+        } else {
+            0L
+        }
 
-        // Reject external Host headers (DNS-rebinding mitigation)
+        // Reject external or mismatched Host headers (DNS-rebinding mitigation)
         if (!isValidLocalHostHeader(headers["host"])) {
             drainBody(input, contentLength)
             writeJson(output, 403, MiniJson.obj("error" to "Untrusted Host header"))
@@ -357,13 +452,14 @@ class LocalHttpServer(
         }
 
         if (method == "GET" && path == "/api/info") {
-            val authed = isAuthenticated(headers)
+            val authed = isAuthenticated(headers, clientIp)
             val fields = mutableListOf<Pair<String, Any?>>(
                 "app" to "Servy",
                 "theme" to defaultThemeProvider(),
                 "encrypted" to isTls,
                 "authRequired" to config.passcodeEnabled,
                 "authenticated" to authed,
+                "readOnly" to !config.allowRemoteWrites,
             )
             if (authed) {
                 val ifacesJson = MiniJson.arr(
@@ -385,10 +481,12 @@ class LocalHttpServer(
 
         if (method == "POST" && path == "/api/auth") {
             val now = System.currentTimeMillis()
+            val globalLockedUntil = synchronized(globalAuthLock) { globalLockedUntilMs }
             val attemptState = authFailures[clientIp]
-            if (attemptState != null && attemptState.lockedUntilMs > now) {
+            val effectiveLockUntil = maxOf(attemptState?.lockedUntilMs ?: 0L, globalLockedUntil)
+            if (effectiveLockUntil > now) {
                 drainBody(input, contentLength)
-                val retrySec = (((attemptState.lockedUntilMs - now) + 999L) / 1000L).coerceAtLeast(1L)
+                val retrySec = (((effectiveLockUntil - now) + 999L) / 1000L).coerceAtLeast(1L)
                 writeJson(
                     output = output,
                     code = 429,
@@ -405,16 +503,28 @@ class LocalHttpServer(
             val pin = parsedBody["pin"] as? String ?: ""
             val qrToken = parsedBody["token"] as? String ?: ""
 
-            val tokenValid = !config.startupSessionToken.isNullOrEmpty() &&
-                qrToken.isNotEmpty() &&
-                verifyPinConstantTime(qrToken, config.startupSessionToken)
-            val pinValid = config.passcodeEnabled && verifyPinConstantTime(pin, config.passcode)
+            val tokenValid = if (qrToken.isNotEmpty()) {
+                synchronized(qrTokenLock) {
+                    val expected = currentQrToken
+                    val valid = expected != null &&
+                        (now - qrTokenCreatedAtMs) <= config.qrTokenTtlMs &&
+                        verifyPinConstantTime(qrToken, expected)
+                    if (valid && config.singleUseQrToken) {
+                        currentQrToken = null
+                        onQrTokenChanged(null)
+                    }
+                    valid
+                }
+            } else {
+                false
+            }
+            val pinValid = config.passcodeEnabled && verifyConfiguredPasscode(pin)
             val allowNoPasscode = !config.passcodeEnabled && qrToken.isEmpty()
 
             return if (tokenValid || pinValid || allowNoPasscode) {
                 authFailures.remove(clientIp)
                 val token = generateSessionToken()
-                registerSessionToken(token)
+                registerSessionToken(token, clientIp)
                 val cookie = "servy_auth=$token; Path=/; HttpOnly; SameSite=Strict" +
                     if (isTls) "; Secure" else ""
                 writeJson(
@@ -426,32 +536,68 @@ class LocalHttpServer(
                 true
             } else {
                 val prevFails = if (attemptState != null && attemptState.lockedUntilMs <= now && attemptState.failures >= MAX_AUTH_FAILURES) {
-                    0
+                    attemptState.failures
                 } else {
                     attemptState?.failures ?: 0
                 }
                 val nextFails = prevFails + 1
-                val lockedUntil = if (nextFails >= MAX_AUTH_FAILURES) now + AUTH_LOCKOUT_MS else 0L
-                if (authFailures.size >= MAX_AUTH_TRACKED_IPS) {
-                    authFailures.clear()
+                val backoffMs = when {
+                    nextFails >= 10 -> 5L * 60_000L
+                    nextFails >= 8 -> 2L * 60_000L
+                    nextFails >= MAX_AUTH_FAILURES -> AUTH_LOCKOUT_BASE_MS
+                    else -> 0L
                 }
-                authFailures[clientIp] = AuthAttemptState(failures = nextFails, lockedUntilMs = lockedUntil)
+                val lockedUntil = if (backoffMs > 0L) now + backoffMs else 0L
+                if (authFailures.size >= MAX_AUTH_TRACKED_IPS) {
+                    evictOldestAuthFailure(now)
+                }
+                authFailures[clientIp] = AuthAttemptState(
+                    failures = nextFails,
+                    lockedUntilMs = lockedUntil,
+                    lastAttemptMs = now,
+                )
+                synchronized(globalAuthLock) {
+                    if (now - globalAuthFailureWindowStartMs > AUTH_GLOBAL_WINDOW_MS) {
+                        globalAuthFailureWindowStartMs = now
+                        globalAuthFailures = 0
+                    }
+                    globalAuthFailures++
+                    if (globalAuthFailures >= AUTH_GLOBAL_MAX_FAILURES) {
+                        globalLockedUntilMs = now + AUTH_GLOBAL_LOCKOUT_MS
+                        globalAuthFailures = 0
+                    }
+                }
                 if (lockedUntil > 0L) {
+                    val lockSec = (backoffMs / 1000L).coerceAtLeast(1L)
                     writeJson(
                         output = output,
                         code = 429,
-                        json = MiniJson.obj("error" to "Too many incorrect PIN attempts. Locked for 30s"),
-                        extraHeaders = mapOf("Retry-After" to (AUTH_LOCKOUT_MS / 1000L).toString()),
+                        json = MiniJson.obj("error" to "Too many incorrect PIN attempts. Locked for ${lockSec}s"),
+                        extraHeaders = mapOf("Retry-After" to lockSec.toString()),
                     )
                 } else {
-                    writeJson(output, 401, MiniJson.obj("error" to "Invalid PIN"))
+                    writeJson(output, 401, MiniJson.obj("error" to "Invalid PIN or expired QR token"))
                 }
                 true
             }
         }
 
-        // Enforce passcode on all remaining endpoints
-        if (config.passcodeEnabled && !isAuthenticated(headers)) {
+        if (method == "POST" && path == "/api/logout") {
+            drainBody(input, contentLength)
+            revokeCookieFromHeaders(headers)
+            val expiredCookie = "servy_auth=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" +
+                if (isTls) "; Secure" else ""
+            writeJson(
+                output,
+                200,
+                MiniJson.obj("ok" to true),
+                extraHeaders = mapOf("Set-Cookie" to expiredCookie),
+            )
+            return true
+        }
+
+        // Enforce authentication on all remaining endpoints
+        if (config.passcodeEnabled && !isAuthenticated(headers, clientIp)) {
             drainBody(input, contentLength)
             writeJson(output, 401, MiniJson.obj("error" to "Authentication required"))
             return false
@@ -479,7 +625,7 @@ class LocalHttpServer(
                     )
                     val json = MiniJson.obj(
                         "path" to dirPath,
-                        "canWrite" to canWriteProvider(dirPath),
+                        "canWrite" to (config.allowRemoteWrites && canWriteProvider(dirPath)),
                         "entries" to MiniJson.RawJson(arrJson),
                     )
                     writeJson(output, 200, json)
@@ -517,23 +663,31 @@ class LocalHttpServer(
 
             method == "GET" && path == "/api/thumb" -> {
                 val filePath = query["path"] ?: ""
-                serveThumbnail(filePath, output)
+                withPermit(previewSemaphore, 1_500L, output) {
+                    serveThumbnail(filePath, output)
+                }
             }
 
             method == "GET" && path == "/api/render-image" -> {
                 val filePath = query["path"] ?: ""
-                serveRenderedImage(filePath, output)
+                withPermit(previewSemaphore, 3_000L, output) {
+                    serveRenderedImage(filePath, output)
+                }
             }
 
             method == "GET" && path == "/api/preview" -> {
                 val filePath = query["path"] ?: ""
-                serveDocumentPreview(filePath, output)
+                withPermit(previewSemaphore, 3_000L, output) {
+                    serveDocumentPreview(filePath, output)
+                }
             }
 
             method == "GET" && path == "/api/preview-asset" -> {
                 val filePath = query["path"] ?: ""
                 val entry = query["entry"] ?: ""
-                servePreviewAsset(filePath, entry, output)
+                withPermit(previewSemaphore, 3_000L, output) {
+                    servePreviewAsset(filePath, entry, output)
+                }
             }
 
             method == "GET" && path == "/api/media-info" -> {
@@ -547,13 +701,17 @@ class LocalHttpServer(
                 val trackNumber = query["trackNum"]?.toLongOrNull()
                 val audioOrdinal = query["ordinal"]?.toIntOrNull()
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                serveAudioStream(filePath, trackIndex, trackNumber, audioOrdinal, startSec, output)
+                withPermit(audioHlsSemaphore, 3_000L, output) {
+                    serveAudioStream(filePath, trackIndex, trackNumber, audioOrdinal, startSec, output)
+                }
             }
 
             method == "GET" && path == "/api/video-compat" -> {
                 val filePath = query["path"] ?: ""
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                serveVideoCompat(filePath, startSec, output)
+                withPermit(transcodeVideoSemaphore, 3_000L, output) {
+                    serveVideoCompat(filePath, startSec, output)
+                }
             }
 
             method == "GET" && path == "/api/subtitles" -> {
@@ -573,29 +731,47 @@ class LocalHttpServer(
             }
 
             method == "GET" && path == "/api/hls/init.mp4" -> {
-                serveHlsInit(query, output)
+                withPermit(audioHlsSemaphore, 3_000L, output) {
+                    serveHlsInit(query, output)
+                }
             }
 
             method == "GET" && path == "/api/hls/seg.m4s" -> {
-                serveHlsSegment(query, output)
+                withPermit(audioHlsSemaphore, 4_000L, output) {
+                    serveHlsSegment(query, output)
+                }
             }
 
             method == "GET" && path == "/api/zip" -> {
                 val rawPaths = query["paths"] ?: query["path"] ?: ""
                 val paths = rawPaths.split('|').filter { it.isNotBlank() }
-                serveZip(paths, output, clientIp)
+                withPermit(zipSemaphore, 3_000L, output) {
+                    serveZip(paths, output, clientIp)
+                }
             }
 
             method == "GET" && path == "/api/speedtest" -> {
-                serveSpeedTest(query, output)
+                withPermit(speedTestSemaphore, 3_000L, output) {
+                    serveSpeedTest(query, output)
+                }
             }
 
             method == "POST" && path == "/api/upload" -> {
                 val targetDir = query["path"] ?: "/"
-                val contentType = headers["content-type"].orEmpty()
                 val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+                if (!config.allowRemoteWrites || !canWriteProvider(targetDir)) {
+                    if (!isChunked) drainBody(input, contentLength)
+                    val msg = if (!config.allowRemoteWrites) {
+                        "Uploads are disabled (Read-Only mode is active)"
+                    } else {
+                        "This location is read-only"
+                    }
+                    writeJson(output, 403, MiniJson.obj("error" to msg))
+                    return !isChunked
+                }
+                val contentType = headers["content-type"].orEmpty()
                 if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
-                    handleMultipartUpload(targetDir, contentType, contentLength, input, output, clientIp)
+                    handleMultipartUpload(targetDir, contentType, contentLength, isChunked, input, output, clientIp)
                 } else {
                     val rawName = query["name"]
                         ?: headers["x-file-name"]?.let { decodeUrl(it) }
@@ -613,18 +789,32 @@ class LocalHttpServer(
                         onBytesTransferred(entry.size)
                         recordActivity("Upload", entry.name, entry.size, clientIp)
                         writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
+                        true
                     } else {
                         if (!isChunked) drainBody(input, contentLength)
                         writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Upload failed")))
+                        !isChunked
                     }
-                    true
                 }
             }
 
             method == "POST" && path == "/api/mkdir" -> {
-                val body = MiniJson.parseObject(String(readFixedBody(input, contentLength.coerceAtMost(8192)), Charsets.UTF_8))
+                val bodyBytes = readFixedBody(input, contentLength.coerceAtMost(8192))
+                if (contentLength > 8192) drainBody(input, contentLength - 8192)
+                val body = runCatching {
+                    MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+                }.getOrDefault(emptyMap())
                 val parent = body["parent"] as? String ?: "/"
                 val name = body["name"] as? String ?: ""
+                if (!config.allowRemoteWrites || !canWriteProvider(parent)) {
+                    val msg = if (!config.allowRemoteWrites) {
+                        "Folder creation is disabled (Read-Only mode is active)"
+                    } else {
+                        "This location is read-only"
+                    }
+                    writeJson(output, 403, MiniJson.obj("error" to msg))
+                    return true
+                }
                 val res = storage.createDirectory(parent, name)
                 if (res.isSuccess) {
                     recordActivity("New Folder", res.getOrThrow().name, 0L, clientIp)
@@ -649,6 +839,28 @@ class LocalHttpServer(
         }
     }
 
+    private inline fun withPermit(
+        semaphore: Semaphore,
+        timeoutMs: Long,
+        output: OutputStream,
+        block: () -> Boolean,
+    ): Boolean {
+        if (!semaphore.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)) {
+            writeJson(
+                output = output,
+                code = 429,
+                json = MiniJson.obj("error" to "Server busy, please retry shortly"),
+                extraHeaders = mapOf("Retry-After" to "2"),
+            )
+            return true
+        }
+        return try {
+            block()
+        } finally {
+            semaphore.release()
+        }
+    }
+
     private fun serveFile(
         filePath: String,
         rangeHeader: String?,
@@ -669,6 +881,7 @@ class LocalHttpServer(
             val mime = h.mimeType
             val cleanHeaderName = sanitizeHeaderFileName(h.name)
             val encodedName = URLEncoder.encode(h.name, "UTF-8").replace("+", "%20")
+            val activeWeb = !asAttachment && isActiveWebContent(h.name, mime)
             val disposition = if (asAttachment) {
                 "attachment; filename=\"$cleanHeaderName\"; filename*=UTF-8''$encodedName"
             } else {
@@ -699,8 +912,11 @@ class LocalHttpServer(
             if (parsedRange != null) {
                 sb.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(total).append("\r\n")
             }
+            if (activeWeb) {
+                sb.append("Content-Security-Policy: sandbox; default-src 'none'\r\n")
+            }
             sb.append("Cache-Control: no-cache\r\n")
-            appendSecurityHeaders(sb, frameOptions = if (asAttachment) "DENY" else "SAMEORIGIN")
+            appendSecurityHeaders(sb, frameOptions = if (asAttachment || activeWeb) "DENY" else "SAMEORIGIN")
             sb.append("\r\n")
             output.write(sb.toString().toByteArray(Charsets.US_ASCII))
 
@@ -1352,7 +1568,7 @@ class LocalHttpServer(
             html.toByteArray(Charsets.UTF_8),
             extraHeaders = mapOf(
                 "X-Frame-Options" to "SAMEORIGIN",
-                "Content-Security-Policy" to "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'",
+                "Content-Security-Policy" to "default-src 'none'; script-src ${DocumentPreviewer.SCRIPT_CSP_SOURCE}; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'",
             ),
         )
         return true
@@ -1377,7 +1593,10 @@ class LocalHttpServer(
             "OK",
             asset.mimeType,
             asset.bytes,
-            mapOf("Cache-Control" to "private, max-age=300"),
+            mapOf(
+                "Cache-Control" to "private, max-age=300",
+                "Content-Security-Policy" to "sandbox; default-src 'none'",
+            ),
         )
         return true
     }
@@ -1562,20 +1781,27 @@ class LocalHttpServer(
         }
 
         private fun readNextChunkSize(): Boolean {
-            val line = buildString {
-                while (true) {
-                    val ch = source.read()
-                    if (ch == -1) {
-                        finished = true
-                        return false
-                    }
-                    if (ch == '\n'.code) break
-                    if (ch != '\r'.code) append(ch.toChar())
+            val sb = StringBuilder(32)
+            while (true) {
+                val ch = source.read()
+                if (ch == -1) {
+                    finished = true
+                    return false
                 }
-            }.substringBefore(';').trim()
-            val size = line.toIntOrNull(16) ?: 0
-            if (size <= 0) {
-                // Consume optional trailer CRLF
+                if (ch == '\n'.code) break
+                if (ch != '\r'.code) {
+                    if (sb.length >= 1024) throw IOException("Chunk header too long")
+                    sb.append(ch.toChar())
+                }
+            }
+            val hex = sb.toString().substringBefore(';').trim()
+            if (hex.isEmpty()) throw IOException("Invalid empty chunk size")
+            val sizeLong = hex.toLongOrNull(16) ?: throw IOException("Invalid chunk size")
+            if (sizeLong < 0L || sizeLong > 64L * 1024L * 1024L) {
+                throw IOException("Chunk size out of bounds")
+            }
+            val size = sizeLong.toInt()
+            if (size == 0) {
                 consumeCrlf()
                 finished = true
                 return false
@@ -1590,10 +1816,133 @@ class LocalHttpServer(
         }
     }
 
+    private class BoundedInputStream(
+        private val source: InputStream,
+        private var remaining: Long,
+    ) : InputStream() {
+        private val single = ByteArray(1)
+
+        override fun read(): Int {
+            val n = read(single, 0, 1)
+            return if (n == -1) -1 else single[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            if (len <= 0) return 0
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = source.read(b, off, toRead)
+            if (n <= 0) {
+                remaining = 0L
+                return -1
+            }
+            remaining -= n
+            return n
+        }
+
+        fun drainRemaining() {
+            if (remaining <= 0L) return
+            val buf = ByteArray(8192)
+            while (remaining > 0L) {
+                val n = read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n <= 0) break
+            }
+        }
+    }
+
+    private class MultipartPartInputStream(
+        private val source: InputStream,
+        initialPrefix: ByteArray,
+        boundary: String,
+    ) : InputStream() {
+        private val marker = ("\r\n--$boundary").toByteArray(Charsets.ISO_8859_1)
+        private val buf = ByteArray(maxOf(64 * 1024, initialPrefix.size + marker.size + 1024))
+        private var tail = 0
+        private var eof = false
+        private var foundMarker = false
+        private val single = ByteArray(1)
+
+        init {
+            if (initialPrefix.isNotEmpty()) {
+                System.arraycopy(initialPrefix, 0, buf, 0, initialPrefix.size)
+                tail = initialPrefix.size
+                scanForMarker()
+            }
+        }
+
+        override fun read(): Int {
+            val n = read(single, 0, 1)
+            return if (n == -1) -1 else single[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len <= 0) return 0
+            while (true) {
+                if (!foundMarker && !eof) {
+                    fillBuffer()
+                    scanForMarker()
+                }
+                val safeLimit = if (foundMarker || eof) {
+                    tail
+                } else {
+                    (tail - (marker.size - 1)).coerceAtLeast(0)
+                }
+                if (safeLimit > 0) {
+                    val toCopy = minOf(len, safeLimit)
+                    System.arraycopy(buf, 0, b, off, toCopy)
+                    val remaining = tail - toCopy
+                    if (remaining > 0) {
+                        System.arraycopy(buf, toCopy, buf, 0, remaining)
+                    }
+                    tail = remaining
+                    return toCopy
+                }
+                if (foundMarker || eof) return -1
+            }
+        }
+
+        private fun fillBuffer() {
+            while (!eof && tail < buf.size) {
+                val n = source.read(buf, tail, buf.size - tail)
+                if (n <= 0) {
+                    eof = true
+                    break
+                }
+                tail += n
+                if (tail >= marker.size) break
+            }
+        }
+
+        private fun scanForMarker() {
+            val idx = indexOfBytes(buf, tail, marker)
+            if (idx >= 0) {
+                foundMarker = true
+                tail = idx
+            }
+        }
+
+        private fun indexOfBytes(haystack: ByteArray, limit: Int, needle: ByteArray): Int {
+            if (needle.isEmpty() || limit < needle.size) return -1
+            val lastStart = limit - needle.size
+            val first = needle[0]
+            var i = 0
+            while (i <= lastStart) {
+                if (haystack[i] == first) {
+                    var j = 1
+                    while (j < needle.size && haystack[i + j] == needle[j]) j++
+                    if (j == needle.size) return i
+                }
+                i++
+            }
+            return -1
+        }
+    }
+
     private fun handleMultipartUpload(
         targetDir: String,
         contentType: String,
         contentLength: Long,
+        isChunked: Boolean,
         input: BufferedInputStream,
         output: OutputStream,
         clientIp: String,
@@ -1603,38 +1952,85 @@ class LocalHttpServer(
             .firstOrNull { it.startsWith("boundary=", ignoreCase = true) }
             ?.substringAfter('=')
             ?.trim('"')
-        if (boundary.isNullOrBlank()) {
-            drainBody(input, contentLength)
+        if (boundary.isNullOrBlank() || (!isChunked && contentLength <= 0L)) {
+            if (!isChunked) drainBody(input, contentLength)
             writeJson(output, 400, MiniJson.obj("error" to "Missing multipart boundary"))
+            return !isChunked
+        }
+        if (!isChunked && contentLength > VirtualStorage.MAX_UPLOAD_BYTES) {
+            drainBody(input, contentLength)
+            writeJson(output, 400, MiniJson.obj("error" to "Upload exceeds maximum size limit"))
             return true
         }
-        val bodyBytes = readFixedBody(input, contentLength.coerceAtMost(64L * 1024 * 1024))
-        val bodyStr = String(bodyBytes, Charsets.ISO_8859_1)
-        val delimiter = "--$boundary"
-        val partStart = bodyStr.indexOf(delimiter)
-        if (partStart < 0) {
-            writeJson(output, 400, MiniJson.obj("error" to "Invalid multipart payload"))
-            return true
+
+        val bounded = if (isChunked) null else BoundedInputStream(input, contentLength)
+        val bodyStream: InputStream = if (isChunked) ChunkedInputStream(input) else bounded!!
+
+        val headerBuf = ByteArray(64 * 1024)
+        var readTotal = 0
+        var headerEnd = -1
+        val separator = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        while (readTotal < headerBuf.size) {
+            val n = bodyStream.read(headerBuf, readTotal, headerBuf.size - readTotal)
+            if (n <= 0) break
+            readTotal += n
+            val scanFrom = (readTotal - n - 3).coerceAtLeast(0)
+            for (idx in scanFrom..(readTotal - separator.size)) {
+                if (headerBuf[idx] == separator[0] &&
+                    headerBuf[idx + 1] == separator[1] &&
+                    headerBuf[idx + 2] == separator[2] &&
+                    headerBuf[idx + 3] == separator[3]
+                ) {
+                    headerEnd = idx
+                    break
+                }
+            }
+            if (headerEnd >= 0) break
         }
-        val headerEnd = bodyStr.indexOf("\r\n\r\n", partStart)
+
         if (headerEnd < 0) {
+            bounded?.drainRemaining()
             writeJson(output, 400, MiniJson.obj("error" to "Malformed multipart part"))
-            return true
+            return !isChunked
         }
-        val partHeaders = bodyStr.substring(partStart + delimiter.length, headerEnd)
+
+        val preambleAndHeaders = String(headerBuf, 0, headerEnd, Charsets.ISO_8859_1)
+        val delimiter = "--$boundary"
+        val partStart = preambleAndHeaders.indexOf(delimiter)
+        if (partStart < 0) {
+            bounded?.drainRemaining()
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid multipart payload"))
+            return !isChunked
+        }
+        val partHeaders = preambleAndHeaders.substring(partStart + delimiter.length)
         val fileNameMatch = Regex("filename=\"([^\"]+)\"").find(partHeaders)
         val fileName = fileNameMatch?.groupValues?.getOrNull(1) ?: "upload_${System.currentTimeMillis()}"
-        val dataStart = headerEnd + 4
-        val nextDelimiter = bodyStr.indexOf("\r\n$delimiter", dataStart)
-        val dataEnd = if (nextDelimiter > dataStart) nextDelimiter else bodyBytes.size
-        val fileSlice = bodyBytes.copyOfRange(dataStart, dataEnd)
+
+        val dataStart = headerEnd + separator.size
+        val initialPrefix = if (readTotal > dataStart) {
+            headerBuf.copyOfRange(dataStart, readTotal)
+        } else {
+            ByteArray(0)
+        }
+
+        val partInput = MultipartPartInputStream(
+            source = bodyStream,
+            initialPrefix = initialPrefix,
+            boundary = boundary,
+        )
 
         val res = storage.saveUploadedFile(
             parentVirtualPath = targetDir,
             rawFileName = fileName,
-            input = ByteArrayInputStream(fileSlice),
-            contentLength = fileSlice.size.toLong(),
+            input = partInput,
+            contentLength = -1L,
         )
+        // Consume any trailing epilogue so HTTP/1.1 keep-alive remains framed
+        bounded?.drainRemaining() ?: run {
+            val trash = ByteArray(4096)
+            while (bodyStream.read(trash) > 0) { /* drain chunked epilogue */ }
+        }
+
         if (res.isSuccess) {
             val entry = res.getOrThrow()
             onBytesTransferred(entry.size)
@@ -1668,6 +2064,15 @@ class LocalHttpServer(
         }
     }
 
+    private fun verifyConfiguredPasscode(candidate: String): Boolean {
+        if (candidate.isEmpty()) return false
+        return if (config.passcodeHash.isNotEmpty() && config.passcodeSalt.isNotEmpty()) {
+            PasscodeSecurity.verifyPasscode(candidate, config.passcodeHash, config.passcodeSalt)
+        } else {
+            verifyPinConstantTime(candidate, config.passcode)
+        }
+    }
+
     private fun verifyPinConstantTime(candidate: String, expected: String): Boolean {
         if (candidate.isEmpty() || expected.isEmpty()) return false
         val digest = MessageDigest.getInstance("SHA-256")
@@ -1677,26 +2082,87 @@ class LocalHttpServer(
         return MessageDigest.isEqual(a, b)
     }
 
-    private fun registerSessionToken(token: String) {
-        synchronized(validSessionTokens) {
-            while (validSessionTokens.size >= MAX_SESSION_TOKENS) {
-                val oldest = validSessionTokens.firstOrNull() ?: break
-                validSessionTokens.remove(oldest)
-            }
-            validSessionTokens.add(token)
+    private fun evictOldestAuthFailure(now: Long) {
+        val expiredKeys = authFailures.entries
+            .filter { (_, st) -> st.lockedUntilMs <= now && (now - st.lastAttemptMs) > AUTH_GLOBAL_WINDOW_MS }
+            .map { it.key }
+        if (expiredKeys.isNotEmpty()) {
+            expiredKeys.forEach { authFailures.remove(it) }
+            return
+        }
+        val oldestKey = authFailures.entries.minByOrNull { it.value.lastAttemptMs }?.key
+        if (oldestKey != null) {
+            authFailures.remove(oldestKey)
         }
     }
 
-    private fun isAuthenticated(headers: Map<String, String>): Boolean {
+    private fun pruneExpiredSessionsLocked(now: Long) {
+        val iter = validSessionTokens.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next().value
+            if ((now - entry.lastSeenMs) > SESSION_IDLE_TIMEOUT_MS ||
+                (now - entry.createdAtMs) > SESSION_MAX_LIFETIME_MS
+            ) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun registerSessionToken(token: String, clientIp: String) {
+        val now = System.currentTimeMillis()
+        val count = synchronized(validSessionTokens) {
+            pruneExpiredSessionsLocked(now)
+            while (validSessionTokens.size >= MAX_SESSION_TOKENS) {
+                val oldest = validSessionTokens.keys.firstOrNull() ?: break
+                validSessionTokens.remove(oldest)
+            }
+            validSessionTokens[token] = SessionRecord(createdAtMs = now, lastSeenMs = now, clientIp = clientIp)
+            validSessionTokens.size
+        }
+        onActiveSessionsChanged(count)
+    }
+
+    private fun revokeCookieFromHeaders(headers: Map<String, String>) {
+        val cookieHeader = headers["cookie"] ?: return
+        val authCookie = cookieHeader.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("servy_auth=") }
+            ?.substringAfter("servy_auth=")
+            ?: return
+        val count = synchronized(validSessionTokens) {
+            validSessionTokens.remove(authCookie)
+            validSessionTokens.size
+        }
+        onActiveSessionsChanged(count)
+    }
+
+    private fun isAuthenticated(headers: Map<String, String>, clientIp: String): Boolean {
         if (!config.passcodeEnabled) return true
         val cookieHeader = headers["cookie"] ?: return false
-        val tokens = cookieHeader.split(';').map { it.trim() }
-        val authCookie = tokens.firstOrNull { it.startsWith("servy_auth=") }
+        val authCookie = cookieHeader.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("servy_auth=") }
             ?.substringAfter("servy_auth=")
-            ?: tokens.firstOrNull { it.startsWith("steeldrop_auth=") }
-                ?.substringAfter("steeldrop_auth=")
             ?: return false
-        return synchronized(validSessionTokens) { authCookie in validSessionTokens }
+        val now = System.currentTimeMillis()
+        var evictedCount = -1
+        val valid = synchronized(validSessionTokens) {
+            val prevSize = validSessionTokens.size
+            pruneExpiredSessionsLocked(now)
+            val rec = validSessionTokens[authCookie]
+            val ok = rec != null
+            if (ok && rec != null) {
+                rec.lastSeenMs = now
+            }
+            if (validSessionTokens.size != prevSize) {
+                evictedCount = validSessionTokens.size
+            }
+            ok
+        }
+        if (evictedCount >= 0) {
+            onActiveSessionsChanged(evictedCount)
+        }
+        return valid
     }
 
     private fun generateSessionToken(): String {
@@ -1705,66 +2171,87 @@ class LocalHttpServer(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    private fun isValidLocalHostHeader(rawHost: String?): Boolean {
-        if (rawHost.isNullOrBlank()) return true
-        val clean = rawHost.trim().lowercase(Locale.US)
-        if (clean.contains('\r') || clean.contains('\n') || clean.contains('/') || clean.contains('@')) return false
-        val hostOnly = if (clean.startsWith("[")) {
+    private fun parseHostAndPort(rawAuthority: String): Pair<String, Int?>? {
+        val clean = rawAuthority.trim().lowercase(Locale.US)
+        if (clean.isEmpty() || clean.contains('\r') || clean.contains('\n') || clean.contains('/') || clean.contains('@')) {
+            return null
+        }
+        return if (clean.startsWith("[")) {
             val endBracket = clean.indexOf(']')
-            if (endBracket <= 1) return false
-            clean.substring(0, endBracket + 1)
+            if (endBracket <= 1) return null
+            val host = clean.substring(0, endBracket + 1)
+            val rest = clean.substring(endBracket + 1)
+            val port = when {
+                rest.isEmpty() -> null
+                rest.startsWith(":") -> rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                else -> return null
+            }
+            host to port
         } else {
             val colonCount = clean.count { it == ':' }
-            if (colonCount > 1) return false
-            clean.substringBefore(':')
-        }
-        if (hostOnly == "localhost" || hostOnly == "127.0.0.1" || hostOnly == "[::1]") return true
-        if (hostOnly.startsWith("[") && hostOnly.endsWith("]") && hostOnly.drop(1).dropLast(1).all { it in '0'..'9' || it in 'a'..'f' || it == ':' }) {
-            return true
-        }
-        if (hostOnly.endsWith(".local") && hostOnly.length > 6 && hostOnly.none { it == ' ' || it == '@' }) {
-            return true
-        }
-        val ipv4Parts = hostOnly.split('.')
-        if (ipv4Parts.size == 4 && ipv4Parts.all { part ->
-                val num = part.toIntOrNull()
-                num != null && num in 0..255 && part == num.toString()
+            if (colonCount > 1) return null
+            if (colonCount == 1) {
+                val host = clean.substringBefore(':')
+                val port = clean.substringAfter(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                if (host.isEmpty()) return null
+                host to port
+            } else {
+                clean to null
             }
-        ) {
+        }
+    }
+
+    private fun isValidLocalHostHeader(rawHost: String?): Boolean {
+        if (rawHost.isNullOrBlank()) return false
+        val (hostOnly, portPart) = parseHostAndPort(rawHost) ?: return false
+        val expectedPort = actualPort
+        if (portPart != null) {
+            if (portPart != expectedPort) return false
+        } else if (expectedPort != 80 && expectedPort != 443) {
+            return false
+        }
+        if (hostOnly == "localhost" || hostOnly == "127.0.0.1" || hostOnly == "[::1]" || hostOnly == "servy.local") {
             return true
         }
-        return false
+        val bareHost = if (hostOnly.startsWith("[") && hostOnly.endsWith("]")) {
+            hostOnly.substring(1, hostOnly.length - 1).substringBefore('%')
+        } else {
+            hostOnly
+        }
+        return addressesProvider().any { it.ip.substringBefore('%').equals(bareHost, ignoreCase = true) }
     }
 
     private fun isAllowedPostOrigin(headers: Map<String, String>, isTls: Boolean): Boolean {
         val secFetchSite = headers["sec-fetch-site"]?.trim()?.lowercase(Locale.US)
-        if (secFetchSite == "cross-site") return false
+        if (secFetchSite != null && secFetchSite != "same-origin" && secFetchSite != "none") {
+            return false
+        }
 
-        val hostHeader = headers["host"]?.trim()?.lowercase(Locale.US)
+        val hostHeader = headers["host"] ?: return false
+        val (hostOnly, hostPortRaw) = parseHostAndPort(hostHeader) ?: return false
+        val expectedScheme = if (isTls) "https" else "http"
+        val defaultPort = if (isTls) 443 else 80
+        val expectedPort = hostPortRaw ?: actualPort
+
         val rawOrigin = headers["origin"]?.trim()
         if (rawOrigin != null) {
             if (rawOrigin.equals("null", ignoreCase = true)) return false
             val originUri = runCatching { java.net.URI(rawOrigin) }.getOrNull() ?: return false
             val scheme = originUri.scheme?.lowercase(Locale.US) ?: return false
-            val expectedScheme = if (isTls) "https" else "http"
             if (scheme != expectedScheme) return false
             val originHost = originUri.host?.lowercase(Locale.US) ?: return false
-            val originAuthority = if (originUri.port > 0) "$originHost:${originUri.port}" else originHost
-            if (!hostHeader.isNullOrBlank()) {
-                val hostNoPort = hostHeader.substringBefore(':')
-                return originAuthority == hostHeader || originHost == hostNoPort
-            }
-            return isValidLocalHostHeader(originHost)
+            val originPort = if (originUri.port > 0) originUri.port else defaultPort
+            return originHost == hostOnly && originPort == expectedPort
         }
+
         val rawReferer = headers["referer"]?.trim()
         if (rawReferer != null) {
             val refUri = runCatching { java.net.URI(rawReferer) }.getOrNull() ?: return false
+            val refScheme = refUri.scheme?.lowercase(Locale.US) ?: return false
+            if (refScheme != expectedScheme) return false
             val refHost = refUri.host?.lowercase(Locale.US) ?: return false
-            if (!hostHeader.isNullOrBlank()) {
-                val hostNoPort = hostHeader.substringBefore(':')
-                return refHost == hostNoPort
-            }
-            return isValidLocalHostHeader(refHost)
+            val refPort = if (refUri.port > 0) refUri.port else defaultPort
+            return refHost == hostOnly && refPort == expectedPort
         }
         return true
     }
@@ -1867,9 +2354,14 @@ class LocalHttpServer(
 
     private fun readHeaders(input: InputStream): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
+        var count = 0
         while (true) {
             val line = readLineCrlf(input) ?: break
             if (line.isEmpty()) break
+            count++
+            if (count > MAX_HEADERS_COUNT) {
+                throw IllegalArgumentException("Too many headers")
+            }
             val colon = line.indexOf(':')
             if (colon > 0) {
                 val key = line.substring(0, colon).trim().lowercase(Locale.US)

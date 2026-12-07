@@ -25,6 +25,10 @@
     <string name="cd_clear_activity">Clear activity log</string>
     <string name="cd_qr_connect">QR code with current server IP address and session token</string>
     <string name="cd_copy_token">Copy session token</string>
+    <string name="cd_rotate_qr">Generate new QR code</string>
+    <string name="cd_revoke_sessions">Sign out all connected browsers</string>
+    <string name="cd_toggle_pin_visibility">Show or hide current PIN</string>
+    <string name="cd_generate_pin">Generate random 6-digit PIN</string>
     <string name="manage_files_title">Shared Files</string>
     <string name="nav_home">Home</string>
     <string name="nav_files">Files</string>
