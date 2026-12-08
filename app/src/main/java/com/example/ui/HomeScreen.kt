@@ -271,6 +271,21 @@ private fun ServerControlCard(
                         fontWeight = FontWeight.SemiBold,
                         color = if (isRunning) liveColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (isRunning && uiState.server.registeredDevicesCount > 0) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.testTag("device_hub_status_pill"),
+                        ) {
+                            Text(
+                                text = "${uiState.server.onlineDevicesCount}/${uiState.server.registeredDevicesCount} REMOTE LIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
 
                 val refreshAngle = if (uiState.server.isRefreshingNetwork) {

@@ -1452,6 +1452,193 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
   .dl-mode-cards { grid-template-columns: 1fr; }
   .tx-hist-row { flex-wrap: wrap; }
 }
+
+/* Multi-Device Tabs & Centered Offline Stage */
+.dev-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--s200);
+}
+.dev-tab {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px solid var(--s200);
+  background: var(--white);
+  color: var(--s700);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.dev-tab:hover { background: var(--s100); border-color: var(--s300); color: var(--s800); }
+.dev-tab.active {
+  background: var(--s800);
+  color: var(--s50);
+  border-color: var(--s800);
+}
+.dev-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--s400);
+  flex-shrink: 0;
+}
+.dev-tab-dot.online {
+  background: var(--live);
+  box-shadow: 0 0 0 3px rgba(47, 133, 90, 0.22);
+}
+.dev-tab-status {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.72;
+}
+.dev-add-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--s300);
+  background: transparent;
+  color: var(--s600);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dev-add-btn:hover { background: var(--s100); color: var(--s800); border-color: var(--s400); }
+
+.offline-stage {
+  min-height: 54vh;
+  background: var(--white);
+  border: 1px solid var(--s200);
+  border-radius: 16px;
+  padding: 36px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 16px;
+}
+.offline-big-title {
+  font-size: clamp(44px, 9vw, 80px);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: var(--s400);
+  user-select: none;
+}
+.offline-sub {
+  font-size: 14px;
+  color: var(--s500);
+  max-width: 460px;
+  line-height: 1.45;
+}
+.host-panel-card {
+  width: 100%;
+  max-width: 520px;
+  margin-top: 6px;
+  background: var(--s50);
+  border: 1px solid var(--s200);
+  border-radius: 14px;
+  padding: 16px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.host-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.host-panel-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--s800);
+}
+.host-panel-hint {
+  font-size: 12px;
+  color: var(--s500);
+  line-height: 1.4;
+}
+.host-folder-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.host-folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: var(--white);
+  border: 1px solid var(--s200);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--s800);
+}
+.host-folder-chip button {
+  color: var(--s500);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.host-folder-chip button:hover { color: var(--danger); }
+.host-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.host-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--s200);
+  flex-wrap: wrap;
+}
+.host-live-banner {
+  background: var(--white);
+  border: 1px solid rgba(47, 133, 90, 0.4);
+  border-radius: var(--radius);
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.host-live-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--s800);
+}
+.btn-danger-soft {
+  background: rgba(180, 35, 24, 0.1);
+  color: var(--danger);
+  border: 1px solid rgba(180, 35, 24, 0.25);
+}
+.btn-danger-soft:hover:not(:disabled) {
+  background: rgba(180, 35, 24, 0.18);
+}
 </style>
 </head>
 <body>
@@ -1563,26 +1750,32 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
 
   <main class="main">
     <div id="filesView">
-      <div class="subbar">
-        <nav id="breadcrumbs" class="breadcrumbs"></nav>
-        <div class="pills" id="filterPills">
-          <button class="pill active" data-kind="ALL">All</button>
-          <button class="pill" data-kind="VIDEO">Video</button>
-          <button class="pill" data-kind="AUDIO">Audio</button>
-          <button class="pill" data-kind="IMAGE">Images</button>
-          <button class="pill" data-kind="DOCUMENT">Docs</button>
+      <div id="deviceTabsBar" class="dev-tabs-bar"></div>
+      <div id="hostLiveBanner" class="host-live-banner hidden"></div>
+      <div id="remoteOfflineStage" class="offline-stage hidden"></div>
+      <div id="filesBody">
+        <div class="subbar">
+          <nav id="breadcrumbs" class="breadcrumbs"></nav>
+          <div class="pills" id="filterPills">
+            <button class="pill active" data-kind="ALL">All</button>
+            <button class="pill" data-kind="VIDEO">Video</button>
+            <button class="pill" data-kind="AUDIO">Audio</button>
+            <button class="pill" data-kind="IMAGE">Images</button>
+            <button class="pill" data-kind="DOCUMENT">Docs</button>
+          </div>
         </div>
-      </div>
 
-      <div id="dropStrip" class="drop-strip">
-        <div class="drop-strip-left">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>Drag &amp; drop files or folders anywhere to upload</span>
+        <div id="dropStrip" class="drop-strip">
+          <div class="drop-strip-left">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>Drag &amp; drop files or folders anywhere to upload</span>
+          </div>
+          <span id="itemCount" style="font-variant-numeric:tabular-nums;"></span>
         </div>
-        <span id="itemCount" style="font-variant-numeric:tabular-nums;"></span>
-      </div>
 
-      <div id="fileContainer"></div>
+        <div id="fileContainer"></div>
+      </div>
+      <input id="hostDirFallbackInput" type="file" webkitdirectory multiple class="hidden">
     </div>
 
     <section id="transfersView" class="hidden" aria-label="Transfers">
@@ -1835,7 +2028,51 @@ const state = {
   speedTestLiveMbps: 0,
   lastQueueSig: '',
   lastHistorySig: '',
+  devices: [],
+  devicesRev: 0,
+  activeDeviceId: 'phone',
+  pathByDevice: {},
+  dirLoadSeq: 0,
+  activeDirAbort: null,
+  devicePollAbort: null,
+  devicePollRunning: false,
 };
+
+function apiUrl(endpoint, devId) {
+  const id = devId || state.activeDeviceId || 'phone';
+  return (id === 'phone' ? '/api' : ('/api/d/' + encodeURIComponent(id))) + endpoint;
+}
+
+function getDeviceById(id) {
+  return (state.devices || []).find(d => d.id === id) || null;
+}
+
+function writeHashRoute(devId, path) {
+  const d = devId || 'phone';
+  const p = path || '/';
+  const nextHash = d === 'phone'
+    ? ('#' + encodeURIComponent(p))
+    : ('#d=' + encodeURIComponent(d) + '&p=' + encodeURIComponent(p));
+  if (location.hash !== nextHash) {
+    try { history.replaceState(null, '', nextHash); } catch (_) { location.hash = nextHash; }
+  }
+}
+
+function parseHashRoute() {
+  const raw = (location.hash || '').replace(/^#/, '');
+  if (!raw || raw.startsWith('s=')) return { devId: 'phone', path: '/' };
+  if (raw.startsWith('d=')) {
+    const params = new URLSearchParams(raw);
+    const devId = params.get('d') || 'phone';
+    const path = params.get('p') || '/';
+    return { devId, path };
+  }
+  try {
+    return { devId: 'phone', path: decodeURIComponent(raw) || '/' };
+  } catch (_) {
+    return { devId: 'phone', path: '/' };
+  }
+}
 
 function loadTransferHistory() {
   try {
@@ -1922,6 +2159,8 @@ function syncWebSettingsUi() {
 el('themeToggleBtn').onclick = toggleThemeQuick;
 el('lockThemeToggleBtn').onclick = toggleThemeQuick;
 el('lockSessionBtn').onclick = async () => {
+  stopHostServer();
+  stopDevicePollLoop();
   await fetch('/api/logout', { method: 'POST' }).catch(() => {});
   el('appShell').classList.add('hidden');
   el('pinInput').value = '';
@@ -2055,8 +2294,18 @@ async function init() {
   } else {
     el('lockScreen').classList.add('hidden');
     el('appShell').classList.remove('hidden');
-    const hashPath = decodeURIComponent(location.hash.replace(/^#/, '')) || '/';
-    loadDir(hashPath);
+    const route = parseHashRoute();
+    state.activeDeviceId = route.devId || 'phone';
+    await refreshDevices(false);
+    if (!getDeviceById(state.activeDeviceId)) {
+      state.activeDeviceId = 'phone';
+    }
+    if (isDeviceOwner(state.activeDeviceId)) {
+      await restoreSavedHostRoots(state.activeDeviceId);
+    }
+    renderDeviceTabsBar();
+    loadDir(route.path || '/');
+    startDevicePollLoop();
     renderTransfersPage(true);
     maybeShowDirectRouteHint();
   }
@@ -2078,39 +2327,138 @@ async function submitPin() {
   }
 }
 
+function syncHeaderActionButtons() {
+  const onFiles = state.activeTab === 'files';
+  const isRemoteDev = (state.activeDeviceId || 'phone') !== 'phone';
+  const activeDev = getDeviceById(state.activeDeviceId);
+  const isRemoteOffline = isRemoteDev && (!activeDev || !activeDev.online);
+  const allowLocalWrite = onFiles && !isRemoteDev && !state.readOnly;
+  const allowFolderDrop = allowLocalWrite && state.canWrite;
+
+  if (el('uploadBtn')) {
+    el('uploadBtn').disabled = !allowFolderDrop;
+    el('uploadBtn').classList.toggle('hidden', !allowLocalWrite);
+  }
+  if (el('newFolderBtn')) {
+    el('newFolderBtn').disabled = !allowFolderDrop;
+    el('newFolderBtn').classList.toggle('hidden', !allowLocalWrite);
+  }
+  if (el('dropStrip')) {
+    el('dropStrip').classList.toggle('hidden', !allowFolderDrop);
+  }
+  if (el('viewToggleBtn')) el('viewToggleBtn').classList.toggle('hidden', !onFiles);
+  if (el('refreshBtn')) el('refreshBtn').classList.toggle('hidden', !onFiles);
+  if (el('searchWrap')) el('searchWrap').classList.toggle('hidden', !onFiles);
+  updateZipBtnVisibility();
+  if (!onFiles || isRemoteOffline) {
+    if (el('downloadZipBtn')) el('downloadZipBtn').classList.add('hidden');
+  }
+}
+
 async function loadDir(path, silent = false) {
   const target = path || '/';
+  const devId = state.activeDeviceId || 'phone';
   const changedDir = target !== state.path;
+  const mySeq = ++state.dirLoadSeq;
+
+  if (!silent) {
+    if (state.activeDirAbort) {
+      try { state.activeDirAbort.abort(); } catch (_) {}
+      state.activeDirAbort = null;
+    }
+    state.entries = [];
+    state.entriesSig = '';
+  }
   if (!silent || changedDir) {
     state.path = target;
-    location.hash = encodeURIComponent(state.path);
+    state.pathByDevice[devId] = target;
+    writeHashRoute(devId, target);
   }
-  const res = await fetch('/api/files?path=' + encodeURIComponent(state.path));
-  if (res.status === 401) { init(); return; }
-  if (!res.ok) {
-    if (state.path !== '/') loadDir('/');
+
+  const isRemoteDev = devId !== 'phone';
+  const activeDev = getDeviceById(devId);
+  if (isRemoteDev && (!activeDev || !activeDev.online)) {
+    state.entries = [];
+    state.entriesSig = '';
+    state.canWrite = false;
+    el('filesBody').classList.add('hidden');
+    el('hostLiveBanner').classList.add('hidden');
+    el('remoteOfflineStage').classList.remove('hidden');
+    renderOfflineStage(activeDev);
+    syncHeaderActionButtons();
     return;
   }
-  const data = await res.json();
+
+  el('remoteOfflineStage').classList.add('hidden');
+  el('filesBody').classList.remove('hidden');
+  renderHostLiveBanner();
+  if (!silent) {
+    renderBreadcrumbs();
+    el('itemCount').textContent = 'Loading...';
+    el('fileContainer').className = '';
+    el('fileContainer').innerHTML = '<div class="empty"><p>Loading files...</p></div>';
+    syncHeaderActionButtons();
+  }
+
+  const ctrl = new AbortController();
+  if (!silent) state.activeDirAbort = ctrl;
+  let res;
+  try {
+    res = await fetch(apiUrl('/files?path=' + encodeURIComponent(state.path), devId), { signal: ctrl.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (mySeq === state.dirLoadSeq && !silent) {
+      el('itemCount').textContent = '0 items';
+      el('fileContainer').innerHTML = '<div class="empty"><p>Unable to reach device</p></div>';
+    }
+    return;
+  }
+  if (mySeq !== state.dirLoadSeq || state.activeDeviceId !== devId || state.path !== target) return;
+
+  if (res.status === 401) { init(); return; }
+  if (res.status === 503 && isRemoteDev) {
+    if (activeDev) activeDev.online = false;
+    state.entries = [];
+    state.entriesSig = '';
+    renderDeviceTabsBar();
+    el('filesBody').classList.add('hidden');
+    el('hostLiveBanner').classList.add('hidden');
+    el('remoteOfflineStage').classList.remove('hidden');
+    renderOfflineStage(activeDev);
+    syncHeaderActionButtons();
+    refreshDevices(false);
+    return;
+  }
+  if (!res.ok) {
+    if (target !== '/') {
+      loadDir('/', false);
+    } else if (!silent) {
+      el('itemCount').textContent = '0 items';
+      el('fileContainer').innerHTML = '<div class="empty"><p>No shared folders available</p></div>';
+    }
+    return;
+  }
+
+  const data = await res.json().catch(() => null);
+  if (!data || mySeq !== state.dirLoadSeq || state.activeDeviceId !== devId || state.path !== target) return;
+
   const nextEntries = data.entries || [];
-  const nextSig = JSON.stringify(nextEntries) + '|' + data.canWrite;
+  const nextSig = devId + '|' + target + '|' + JSON.stringify(nextEntries) + '|' + data.canWrite;
   if (silent && !changedDir && nextSig === state.entriesSig) return;
 
   state.entries = nextEntries;
   state.entriesSig = nextSig;
-  state.canWrite = !state.readOnly && data.canWrite !== false;
-  el('uploadBtn').disabled = !state.canWrite;
-  el('newFolderBtn').disabled = !state.canWrite;
-  el('uploadBtn').classList.toggle('hidden', state.readOnly);
-  el('newFolderBtn').classList.toggle('hidden', state.readOnly);
-  el('dropStrip').classList.toggle('hidden', !state.canWrite);
+  state.canWrite = !isRemoteDev && !state.readOnly && data.canWrite !== false;
+  syncHeaderActionButtons();
   renderBreadcrumbs();
   renderFiles();
 }
 
 function renderBreadcrumbs() {
   const parts = state.path.split('/').filter(Boolean);
-  let html = '<button class="crumb ' + (parts.length === 0 ? 'current' : '') + '" data-p="/">Home</button>';
+  const dev = getDeviceById(state.activeDeviceId);
+  const rootLabel = (dev && dev.id !== 'phone') ? dev.name : 'Home';
+  let html = '<button class="crumb ' + (parts.length === 0 ? 'current' : '') + '" data-p="/">' + escHtml(rootLabel) + '</button>';
   let acc = '';
   parts.forEach((p, i) => {
     acc += '/' + p;
@@ -2134,9 +2482,10 @@ function filteredEntries() {
 function updateZipBtnVisibility() {
   const zipBtn = el('downloadZipBtn');
   if (!zipBtn) return;
-  if (state.activeTab === 'files' && state.entries.length > 0) {
+  const isRemoteOffline = state.activeDeviceId !== 'phone' && !el('remoteOfflineStage').classList.contains('hidden');
+  if (state.activeTab === 'files' && !isRemoteOffline && state.entries.length > 0) {
     const zipTargets = state.path === '/' ? state.entries.map(e => e.path).join('|') : state.path;
-    zipBtn.href = '/api/zip?paths=' + encodeURIComponent(zipTargets);
+    zipBtn.href = apiUrl('/zip?paths=' + encodeURIComponent(zipTargets));
     zipBtn.classList.remove('hidden');
   } else {
     zipBtn.classList.add('hidden');
@@ -2158,12 +2507,12 @@ function renderFiles() {
   box.className = isGrid ? 'grid-view' : 'list-view';
   box.innerHTML = list.map((item, idx) => {
     const thumb = item.mediaKind === 'IMAGE'
-      ? '<img class="thumb" loading="lazy" src="/api/thumb?path=' + encodeURIComponent(item.path) + '" alt="">'
+      ? '<img class="thumb" loading="lazy" src="' + apiUrl('/thumb?path=' + encodeURIComponent(item.path)) + '" alt="">'
       : (ICONS[item.mediaKind] || ICONS.OTHER);
     const iconCls = item.isDirectory ? 'icon-box folder' : 'icon-box';
     const dlHref = item.isDirectory
-      ? ('/api/zip?paths=' + encodeURIComponent(item.path))
-      : ('/api/download?path=' + encodeURIComponent(item.path));
+      ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+      : apiUrl('/download?path=' + encodeURIComponent(item.path));
     const dlName = item.isDirectory ? (item.name + '.zip') : item.name;
     const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
 
@@ -2217,10 +2566,7 @@ function switchMainTab(tab) {
   el('navTransfersTab').classList.toggle('active', onTx);
   el('filesView').classList.toggle('hidden', onTx);
   el('transfersView').classList.toggle('hidden', !onTx);
-  document.querySelectorAll('.files-only').forEach(node => {
-    if (node.id !== 'downloadZipBtn') node.classList.toggle('hidden', onTx);
-  });
-  updateZipBtnVisibility();
+  syncHeaderActionButtons();
   if (onTx) {
     renderTransfersPage(true);
     maybeShowDirectRouteHint();
@@ -2810,8 +3156,8 @@ function requestDownloadConfirm(item, fallbackUrl, event) {
     ? (item.name + '.zip')
     : item.name;
   const resolvedFallback = fallbackUrl || (item.isDirectory
-    ? ('/api/zip?paths=' + encodeURIComponent(item.path))
-    : ('/api/download?path=' + encodeURIComponent(item.path)));
+    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+    : apiUrl('/download?path=' + encodeURIComponent(item.path)));
 
   state.pendingDl = {
     item: item,
@@ -2829,8 +3175,8 @@ function requestDownloadConfirm(item, fallbackUrl, event) {
 
 async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
   const zipUrl = fallbackUrl || (item.isDirectory
-    ? ('/api/zip?paths=' + encodeURIComponent(item.path))
-    : ('/api/download?path=' + encodeURIComponent(item.path)));
+    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+    : apiUrl('/download?path=' + encodeURIComponent(item.path)));
   const destLabel = fileHandle
     ? ('Disk: ' + chosenName)
     : 'Default Downloads Folder';
@@ -2980,7 +3326,7 @@ async function fetchRangeChunkBytes(dlUrl, start, end, signal, onProgress) {
 }
 
 async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
-  const dlUrl = '/api/download?path=' + encodeURIComponent(item.path);
+  const dlUrl = apiUrl('/download?path=' + encodeURIComponent(item.path));
   const resolvedFallback = fallbackUrl || dlUrl;
   const total = item.size;
   const chunkSize = total >= 128 * 1024 * 1024
@@ -3647,9 +3993,9 @@ function startCompanionStream(trackOrIdx, videoEl, itemPath, badgeLabel) {
   vlc.audioBaseSec = targetStart;
   vlc.lastSeekRestartAt = Date.now();
 
-  let streamUrl = '/api/audio-stream?path=' + encodeURIComponent(itemPath) +
+  let streamUrl = apiUrl('/audio-stream?path=' + encodeURIComponent(itemPath) +
     '&track=' + trackIdx +
-    '&t=' + targetStart.toFixed(3);
+    '&t=' + targetStart.toFixed(3));
   if (tr && tr.trackNumber > 0) streamUrl += '&trackNum=' + tr.trackNumber;
   if (tr && typeof tr.ordinal === 'number') streamUrl += '&ordinal=' + tr.ordinal;
 
@@ -3815,9 +4161,10 @@ function mountAudioStage(stage, item, streamUrl) {
   el('audioEl').src = '';
   el('audioBar').classList.add('hidden');
   const ext = fileExt(item.name);
-  const useTranscodeInitially = TRANSCODE_AUDIO_EXTS.has(ext);
+  const isRemoteDev = state.activeDeviceId !== 'phone';
+  const useTranscodeInitially = !isRemoteDev && TRANSCODE_AUDIO_EXTS.has(ext);
   const audioUrl = useTranscodeInitially
-    ? ('/api/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
+    ? apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
     : streamUrl;
   let boostVal = 1;
   let speedVal = 1;
@@ -3841,16 +4188,16 @@ function mountAudioStage(stage, item, streamUrl) {
     '</div>';
 
   const a = el('modalAudioEl');
-  let triedBridge = useTranscodeInitially;
+  let triedBridge = useTranscodeInitially || isRemoteDev;
   a.src = audioUrl;
   a.onerror = () => {
     if (!triedBridge) {
       triedBridge = true;
       el('modalAudioMeta').textContent = fmtBytes(item.size) + ' · ' + (ext || 'AUDIO').toUpperCase() + ' · Stereo PCM';
-      a.src = '/api/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0';
+      a.src = apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0');
       a.play().catch(() => {});
     } else {
-      el('modalAudioMeta').textContent = 'Unable to decode audio format on device';
+      el('modalAudioMeta').textContent = 'Unable to decode audio format in browser — use Download';
     }
   };
   a.onended = () => {
@@ -3885,7 +4232,7 @@ function mountAudioStage(stage, item, streamUrl) {
     state.audioList = filteredEntries().filter(e => e.mediaKind === 'AUDIO');
     state.audioIdx = state.audioList.findIndex(e => e.path === item.path);
     el('audioTitle').textContent = item.name;
-    const audioDlPath = '/api/download?path=' + encodeURIComponent(item.path);
+    const audioDlPath = apiUrl('/download?path=' + encodeURIComponent(item.path));
     el('audioDownloadBtn').href = audioDlPath;
     el('audioDownloadBtn').download = item.name;
     el('audioDownloadBtn').onclick = e => requestDownloadConfirm(item, audioDlPath, e);
@@ -3903,8 +4250,8 @@ function showPreviewAt(idx) {
   state.previewIdx = idx;
   const item = state.previewList[idx];
   const ext = fileExt(item.name);
-  const url = '/api/stream?path=' + encodeURIComponent(item.path);
-  const dlUrl = '/api/download?path=' + encodeURIComponent(item.path);
+  const url = apiUrl('/stream?path=' + encodeURIComponent(item.path));
+  const dlUrl = apiUrl('/download?path=' + encodeURIComponent(item.path));
   const stage = el('modalStage');
   stage.innerHTML = '';
 
@@ -3928,11 +4275,11 @@ function showPreviewAt(idx) {
     const img = document.createElement('img');
     img.alt = item.name;
     let triedRender = RENDER_IMAGE_EXTS.has(ext);
-    img.src = triedRender ? ('/api/render-image?path=' + encodeURIComponent(item.path)) : url;
+    img.src = triedRender ? apiUrl('/render-image?path=' + encodeURIComponent(item.path)) : url;
     img.onerror = () => {
       if (!triedRender) {
         triedRender = true;
-        img.src = '/api/render-image?path=' + encodeURIComponent(item.path);
+        img.src = apiUrl('/render-image?path=' + encodeURIComponent(item.path));
       } else {
         stage.innerHTML = '<div class="stage-fallback"><p>Cannot display this image format directly.</p>' +
           '<a id="stageFallbackDl" class="modal-btn" href="' + dlUrl + '" download="' + escHtml(item.name) + '">Download ' + escHtml(item.name) + '</a></div>';
@@ -3946,7 +4293,7 @@ function showPreviewAt(idx) {
     stage.appendChild(ifr);
   } else if (PREVIEW_ARCHIVE_EXTS.has(ext)) {
     const ifr = document.createElement('iframe');
-    ifr.src = '/api/preview?path=' + encodeURIComponent(item.path);
+    ifr.src = apiUrl('/preview?path=' + encodeURIComponent(item.path));
     stage.appendChild(ifr);
   } else if (TEXT_VIEW_EXTS.has(ext) || item.mimeType.startsWith('text/') || item.mimeType.includes('json') || item.mimeType.includes('xml')) {
     const pre = document.createElement('pre');
@@ -4827,8 +5174,8 @@ function mountVlcPlayer(item, url) {
     const sub = vlc.subtitles.find(s => s.id === subId);
     if (!sub) return;
     const q = sub.isExternal
-      ? '/api/subtitles?path=' + encodeURIComponent(item.path) + '&subPath=' + encodeURIComponent(sub.path)
-      : '/api/subtitles?path=' + encodeURIComponent(item.path) + '&track=' + sub.trackNumber;
+      ? apiUrl('/subtitles?path=' + encodeURIComponent(item.path) + '&subPath=' + encodeURIComponent(sub.path))
+      : apiUrl('/subtitles?path=' + encodeURIComponent(item.path) + '&track=' + sub.trackNumber);
     showOsd('Loading Subtitles...');
     fetch(q)
       .then(r => r.ok ? r.text() : '')
@@ -5182,9 +5529,9 @@ function mountVlcPlayer(item, url) {
     }
     const ctrl = new AbortController();
     vlc.planAbort = ctrl;
-    let q = '/api/playback-info?path=' + encodeURIComponent(item.path) + '&' + vlc.capsQuery;
+    let q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&' + vlc.capsQuery);
     if (forceTranscode) {
-      q = '/api/playback-info?path=' + encodeURIComponent(item.path) + '&mse=1&hls=0&avc=0&hevc=0&hevc10=0&vp9=0&av1=0';
+      q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&mse=1&hls=0&avc=0&hevc=0&hevc10=0&vp9=0&av1=0');
     }
     if (keepSelectedTrack && vlc.selectedAudioOrdinal >= 0) {
       q += '&audioTrack=' + vlc.selectedAudioOrdinal;
@@ -5208,17 +5555,18 @@ function mountVlcPlayer(item, url) {
 
   v.onerror = () => {
     if (vlc.gen !== myVlcGen || vlc.itemPath !== item.path) return;
-    if (vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
+    const isRemoteDev = state.activeDeviceId !== 'phone';
+    if (!isRemoteDev && vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
       showOsd('Switching to Direct Stream...');
       requestPlanAndStart(v.currentTime || 0, false, false);
       return;
     }
-    if (vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
+    if (!isRemoteDev && vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
       showOsd('Switching to Hardware Transcode...');
       requestPlanAndStart(v.currentTime || 0, true, true);
       return;
     }
-    if (!vlc.useCompatVideo) {
+    if (!isRemoteDev && !vlc.useCompatVideo) {
       stopMseEngine();
       vlc.useCompatVideo = true;
       vlc.backend = 'pcm-legacy';
@@ -5229,7 +5577,7 @@ function mountVlcPlayer(item, url) {
         el('vlcResBadge').textContent = 'Compat WebM';
         el('vlcResBadge').classList.remove('hidden');
       }
-      v.src = '/api/video-compat?path=' + encodeURIComponent(item.path) + '&t=' + startSec;
+      v.src = apiUrl('/video-compat?path=' + encodeURIComponent(item.path) + '&t=' + startSec);
       v.play().catch(() => {});
       if (vlc.tracks.length > 0 && vlc.mode === 'native') {
         const tr = vlc.tracks.find(t => t.serverDecodable && t.channels <= 2) || vlc.tracks.find(t => t.serverDecodable);
@@ -5238,8 +5586,8 @@ function mountVlcPlayer(item, url) {
       return;
     }
     resetVideoPlayer();
-    const vlcDlFallback = '/api/download?path=' + encodeURIComponent(item.path);
-    el('modalStage').innerHTML = '<div class="stage-fallback"><p>Cannot decode this video stream on device.</p>' +
+    const vlcDlFallback = apiUrl('/download?path=' + encodeURIComponent(item.path));
+    el('modalStage').innerHTML = '<div class="stage-fallback"><p>Cannot decode this video format directly in browser.</p>' +
       '<a id="stageFallbackDl" class="modal-btn" href="' + vlcDlFallback + '" download="' + escHtml(item.name) + '">Download File</a></div>';
     if (el('stageFallbackDl')) el('stageFallbackDl').onclick = e => requestDownloadConfirm(item, vlcDlFallback, e);
   };
@@ -5263,23 +5611,24 @@ function playAudioAt(idx) {
   state.audioIdx = idx;
   const item = state.audioList[idx];
   el('audioTitle').textContent = item.name;
-  const barDlUrl = '/api/download?path=' + encodeURIComponent(item.path);
+  const barDlUrl = apiUrl('/download?path=' + encodeURIComponent(item.path));
   el('audioDownloadBtn').href = barDlUrl;
   el('audioDownloadBtn').download = item.name;
   el('audioDownloadBtn').onclick = e => requestDownloadConfirm(item, barDlUrl, e);
   const audio = el('audioEl');
   const ext = fileExt(item.name);
-  let triedBridge = TRANSCODE_AUDIO_EXTS.has(ext);
+  const isRemoteDev = state.activeDeviceId !== 'phone';
+  let triedBridge = isRemoteDev || TRANSCODE_AUDIO_EXTS.has(ext);
   audio.onerror = () => {
     if (!triedBridge) {
       triedBridge = true;
-      audio.src = '/api/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0';
+      audio.src = apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0');
       audio.play().catch(() => {});
     }
   };
-  audio.src = triedBridge
-    ? ('/api/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
-    : ('/api/stream?path=' + encodeURIComponent(item.path));
+  audio.src = (!isRemoteDev && TRANSCODE_AUDIO_EXTS.has(ext))
+    ? apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
+    : apiUrl('/stream?path=' + encodeURIComponent(item.path));
   audio.play().catch(() => {});
   el('audioBar').classList.remove('hidden');
 }
@@ -5538,8 +5887,995 @@ async function uploadEntries(queue) {
 setInterval(() => {
   if (document.hidden || state.activeUploads > 0) return;
   if (el('appShell').classList.contains('hidden')) return;
+  if (state.activeTab !== 'files') return;
+  if (state.activeDeviceId !== 'phone') return;
   loadDir(state.path, true);
-}, 4000);
+}, 5000);
+
+/* ================= Multi-Device Hub & Browser WebSocket Host ================= */
+const hostState = {
+  activeDeviceId: null,
+  ws: null,
+  connected: false,
+  connecting: false,
+  heartbeatTimer: null,
+  wakeLock: null,
+  rootsByDevice: {},
+  fsaDirCache: new Map(),
+  ownedDeviceIds: new Set(),
+  lastError: '',
+};
+
+const EXT_MIME_MAP = {
+  mp4:'video/mp4', m4v:'video/mp4', mkv:'video/x-matroska', webm:'video/webm', mov:'video/quicktime', avi:'video/x-msvideo', ts:'video/mp2t',
+  mp3:'audio/mpeg', flac:'audio/flac', wav:'audio/wav', m4a:'audio/mp4', aac:'audio/aac', ogg:'audio/ogg', opus:'audio/opus',
+  jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp', gif:'image/gif', bmp:'image/bmp', svg:'image/svg+xml', avif:'image/avif',
+  pdf:'application/pdf', txt:'text/plain', md:'text/markdown', log:'text/plain', json:'application/json', csv:'text/csv', tsv:'text/tab-separated-values',
+  xml:'application/xml', html:'text/html', htm:'text/html', js:'application/javascript', css:'text/css',
+  doc:'application/msword', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ppt:'application/vnd.ms-powerpoint', pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xls:'application/vnd.ms-excel', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  odt:'application/vnd.oasis.opendocument.text', odp:'application/vnd.oasis.opendocument.presentation', ods:'application/vnd.oasis.opendocument.spreadsheet',
+  epub:'application/epub+zip', cbz:'application/vnd.comicbook+zip',
+  zip:'application/zip', rar:'application/vnd.rar', '7z':'application/x-7z-compressed', tar:'application/x-tar', gz:'application/gzip', apk:'application/vnd.android.package-archive', jar:'application/java-archive'
+};
+
+function guessHostMime(name, nativeType) {
+  if (nativeType) return nativeType;
+  const ext = fileExt(name);
+  return EXT_MIME_MAP[ext] || 'application/octet-stream';
+}
+
+function classifyHostMediaKind(mime, name) {
+  const m = String(mime || '').toLowerCase();
+  const ext = fileExt(name);
+  if (m.startsWith('video/') || ext === 'mkv' || ext === 'mp4' || ext === 'webm' || ext === 'mov' || ext === 'avi') return 'VIDEO';
+  if (m.startsWith('audio/') || ext === 'mp3' || ext === 'flac' || ext === 'wav' || ext === 'm4a' || ext === 'ogg' || ext === 'opus') return 'AUDIO';
+  if (m.startsWith('image/') || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'webp' || ext === 'gif' || ext === 'bmp' || ext === 'svg') return 'IMAGE';
+  if (m === 'application/pdf' || m.startsWith('text/') || PREVIEW_ARCHIVE_EXTS.has(ext) || TEXT_VIEW_EXTS.has(ext) || ext === 'doc' || ext === 'ppt' || ext === 'xls') return 'DOCUMENT';
+  if (ext === 'zip' || ext === 'rar' || ext === '7z' || ext === 'tar' || ext === 'gz' || ext === 'apk' || ext === 'jar') return 'ARCHIVE';
+  return 'OTHER';
+}
+
+function openHostIdb() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) { resolve(null); return; }
+    const req = indexedDB.open('servy_host_db', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('roots')) db.createObjectStore('roots', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+}
+
+async function saveHostRootsToIdb(devId) {
+  try {
+    const db = await openHostIdb();
+    if (!db) return;
+    const list = (hostState.rootsByDevice[devId] || [])
+      .filter(r => r.kind === 'fsa' && r.handle)
+      .map(r => ({ name: r.name, handle: r.handle }));
+    const tx = db.transaction('roots', 'readwrite');
+    tx.objectStore('roots').put({ id: devId, roots: list });
+  } catch (_) {}
+}
+
+async function restoreSavedHostRoots(devId) {
+  if (!devId || devId === 'phone') return;
+  if (hostState.rootsByDevice[devId] && hostState.rootsByDevice[devId].length > 0) return;
+  try {
+    const db = await openHostIdb();
+    if (!db) return;
+    const rec = await new Promise(resolve => {
+      const tx = db.transaction('roots', 'readonly');
+      const req = tx.objectStore('roots').get(devId);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    if (rec && Array.isArray(rec.roots) && rec.roots.length > 0) {
+      hostState.rootsByDevice[devId] = rec.roots.map(r => ({ name: r.name, kind: 'fsa', handle: r.handle }));
+    }
+  } catch (_) {}
+}
+
+function getHostRoots(devId) {
+  return hostState.rootsByDevice[devId] || [];
+}
+
+function makeUniqueRootName(devId, baseName) {
+  const clean = String(baseName || 'Folder').replace(/[\/\\]/g, '').trim() || 'Folder';
+  const existing = new Set(getHostRoots(devId).map(r => r.name.toLowerCase()));
+  if (!existing.has(clean.toLowerCase())) return clean;
+  let n = 2;
+  while (existing.has((clean + ' (' + n + ')').toLowerCase())) n++;
+  return clean + ' (' + n + ')';
+}
+
+function addHostRootObject(devId, rootObj) {
+  if (!hostState.rootsByDevice[devId]) hostState.rootsByDevice[devId] = [];
+  hostState.rootsByDevice[devId].push(rootObj);
+  hostState.fsaDirCache.clear();
+  hostState.lastError = '';
+  saveHostRootsToIdb(devId);
+  if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
+    try {
+      hostState.ws.send(JSON.stringify({
+        type: 'roots',
+        roots: hostState.rootsByDevice[devId].map(r => r.name),
+      }));
+    } catch (_) {}
+    renderHostLiveBanner();
+    if (state.activeDeviceId === devId && state.path === '/') {
+      loadDir('/', false);
+    }
+  } else if (state.activeDeviceId === devId) {
+    renderOfflineStage(getDeviceById(devId));
+  }
+}
+
+function removeHostRootAt(devId, idx) {
+  const list = hostState.rootsByDevice[devId];
+  if (!list || idx < 0 || idx >= list.length) return;
+  list.splice(idx, 1);
+  hostState.fsaDirCache.clear();
+  saveHostRootsToIdb(devId);
+  if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
+    try {
+      hostState.ws.send(JSON.stringify({ type: 'roots', roots: list.map(r => r.name) }));
+    } catch (_) {}
+    renderHostLiveBanner();
+    loadDir('/', false);
+  } else if (state.activeDeviceId === devId) {
+    renderOfflineStage(getDeviceById(devId));
+  }
+}
+
+async function pickHostFolders(devId) {
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      const uniqueName = makeUniqueRootName(devId, dirHandle.name);
+      addHostRootObject(devId, { name: uniqueName, kind: 'fsa', handle: dirHandle });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  const inp = el('hostDirFallbackInput');
+  inp.onchange = () => {
+    const fileList = Array.from(inp.files || []);
+    inp.value = '';
+    if (!fileList.length) return;
+    const firstRel = fileList[0].webkitRelativePath || fileList[0].name;
+    const rawRoot = firstRel.split('/')[0] || 'Shared Folder';
+    const uniqueName = makeUniqueRootName(devId, rawRoot);
+    const dirMap = new Map();
+    const dirMetaMap = new Map();
+    const filesMap = new Map();
+    dirMap.set('', new Map());
+
+    for (const file of fileList) {
+      const relParts = (file.webkitRelativePath || (rawRoot + '/' + file.name)).split('/').filter(Boolean);
+      const subParts = relParts.length > 1 ? relParts.slice(1) : [file.name];
+      if (!subParts.length) continue;
+
+      let dirAcc = '';
+      for (let i = 0; i < subParts.length - 1; i++) {
+        const seg = subParts[i];
+        const parentKey = dirAcc;
+        dirAcc = dirAcc ? (dirAcc + '/' + seg) : seg;
+        if (!dirMap.has(parentKey)) dirMap.set(parentKey, new Map());
+        const parentChildren = dirMap.get(parentKey);
+        if (!parentChildren.has(seg)) {
+          const dirMeta = {
+            name: seg,
+            path: '/' + uniqueName + '/' + dirAcc,
+            isDirectory: true,
+            size: 0,
+            lastModified: file.lastModified || 0,
+            mimeType: 'inode/directory',
+            mediaKind: 'OTHER',
+            isMountRoot: false,
+          };
+          parentChildren.set(seg, dirMeta);
+          dirMetaMap.set(dirAcc, dirMeta);
+        }
+        if (!dirMap.has(dirAcc)) dirMap.set(dirAcc, new Map());
+      }
+
+      const fileName = subParts[subParts.length - 1];
+      const fullSub = subParts.join('/');
+      const parentKey = subParts.length > 1 ? subParts.slice(0, -1).join('/') : '';
+      if (!dirMap.has(parentKey)) dirMap.set(parentKey, new Map());
+      const mime = guessHostMime(fileName, file.type);
+      const fMeta = {
+        name: fileName,
+        path: '/' + uniqueName + '/' + fullSub,
+        isDirectory: false,
+        size: file.size || 0,
+        lastModified: file.lastModified || 0,
+        mimeType: mime,
+        mediaKind: classifyHostMediaKind(mime, fileName),
+        isMountRoot: false,
+      };
+      dirMap.get(parentKey).set(fileName, fMeta);
+      filesMap.set(fullSub, file);
+    }
+
+    addHostRootObject(devId, {
+      name: uniqueName,
+      kind: 'webkit',
+      tree: dirMap,
+      dirMeta: dirMetaMap,
+      files: filesMap,
+    });
+  };
+  inp.click();
+}
+
+function parseHostVirtualPath(vp) {
+  const raw = String(vp || '/');
+  if (raw.includes('\u0000') || raw.includes('\\')) return null;
+  const segs = raw.split('/').filter(Boolean);
+  for (const s of segs) {
+    if (s === '.' || s === '..') return null;
+  }
+  return segs;
+}
+
+function sortHostEntries(arr) {
+  arr.sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+    return String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' });
+  });
+  return arr;
+}
+
+async function resolveFsaDir(devId, root, subSegs) {
+  const rootKey = devId + '|/' + root.name;
+  let cur = root.handle;
+  let acc = rootKey;
+  for (const seg of subSegs) {
+    acc += '/' + seg;
+    const cached = hostState.fsaDirCache.get(acc);
+    if (cached) {
+      cur = cached;
+    } else {
+      cur = await cur.getDirectoryHandle(seg);
+      if (hostState.fsaDirCache.size > 512) hostState.fsaDirCache.clear();
+      hostState.fsaDirCache.set(acc, cur);
+    }
+  }
+  return cur;
+}
+
+async function hostListDirectory(devId, vp) {
+  const segs = parseHostVirtualPath(vp);
+  if (!segs) return { ok: false, error: 'Invalid path' };
+  const roots = getHostRoots(devId);
+  if (segs.length === 0) {
+    return {
+      ok: true,
+      path: '/',
+      entries: roots.map(r => ({
+        name: r.name,
+        path: '/' + r.name,
+        isDirectory: true,
+        size: 0,
+        lastModified: 0,
+        mimeType: 'inode/directory',
+        mediaKind: 'OTHER',
+        isMountRoot: true,
+      })),
+    };
+  }
+  const rootName = segs[0];
+  const root = roots.find(r => r.name === rootName);
+  if (!root) return { ok: false, error: 'Folder not found' };
+  const subSegs = segs.slice(1);
+  const cleanPath = '/' + segs.join('/');
+
+  if (root.kind === 'fsa') {
+    try {
+      const dirHandle = await resolveFsaDir(devId, root, subSegs);
+      const out = [];
+      const fileHandles = [];
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (handle.kind === 'directory') {
+          const childKey = devId + '|' + cleanPath + '/' + name;
+          hostState.fsaDirCache.set(childKey, handle);
+          out.push({
+            name: name,
+            path: cleanPath + '/' + name,
+            isDirectory: true,
+            size: 0,
+            lastModified: 0,
+            mimeType: 'inode/directory',
+            mediaKind: 'OTHER',
+            isMountRoot: false,
+          });
+        } else {
+          fileHandles.push({ name: name, handle: handle });
+        }
+      }
+      const BATCH = 24;
+      for (let i = 0; i < fileHandles.length; i += BATCH) {
+        const slice = fileHandles.slice(i, i + BATCH);
+        const metas = await Promise.all(slice.map(async item => {
+          try {
+            const f = await item.handle.getFile();
+            const mime = guessHostMime(item.name, f.type);
+            return {
+              name: item.name,
+              path: cleanPath + '/' + item.name,
+              isDirectory: false,
+              size: f.size || 0,
+              lastModified: f.lastModified || 0,
+              mimeType: mime,
+              mediaKind: classifyHostMediaKind(mime, item.name),
+              isMountRoot: false,
+            };
+          } catch (_) {
+            return null;
+          }
+        }));
+        for (const m of metas) {
+          if (m) out.push(m);
+        }
+      }
+      return { ok: true, path: cleanPath, entries: sortHostEntries(out) };
+    } catch (_) {
+      return { ok: false, error: 'Unable to open folder' };
+    }
+  } else {
+    const key = subSegs.join('/');
+    const children = root.tree.get(key);
+    if (!children) return { ok: false, error: 'Folder not found' };
+    return { ok: true, path: cleanPath, entries: sortHostEntries(Array.from(children.values())) };
+  }
+}
+
+async function hostStat(devId, vp) {
+  const segs = parseHostVirtualPath(vp);
+  if (!segs || segs.length === 0) return null;
+  const roots = getHostRoots(devId);
+  const root = roots.find(r => r.name === segs[0]);
+  if (!root) return null;
+  const subSegs = segs.slice(1);
+  const cleanPath = '/' + segs.join('/');
+  if (subSegs.length === 0) {
+    return {
+      name: root.name,
+      path: '/' + root.name,
+      isDirectory: true,
+      size: 0,
+      lastModified: 0,
+      mimeType: 'inode/directory',
+      mediaKind: 'OTHER',
+      isMountRoot: true,
+    };
+  }
+  if (root.kind === 'fsa') {
+    try {
+      const parent = await resolveFsaDir(devId, root, subSegs.slice(0, -1));
+      const leaf = subSegs[subSegs.length - 1];
+      try {
+        const fh = await parent.getFileHandle(leaf);
+        const f = await fh.getFile();
+        const mime = guessHostMime(leaf, f.type);
+        return {
+          name: leaf,
+          path: cleanPath,
+          isDirectory: false,
+          size: f.size || 0,
+          lastModified: f.lastModified || 0,
+          mimeType: mime,
+          mediaKind: classifyHostMediaKind(mime, leaf),
+          isMountRoot: false,
+        };
+      } catch (_) {
+        const dh = await parent.getDirectoryHandle(leaf);
+        hostState.fsaDirCache.set(devId + '|' + cleanPath, dh);
+        return {
+          name: leaf,
+          path: cleanPath,
+          isDirectory: true,
+          size: 0,
+          lastModified: 0,
+          mimeType: 'inode/directory',
+          mediaKind: 'OTHER',
+          isMountRoot: false,
+        };
+      }
+    } catch (_) {
+      return null;
+    }
+  } else {
+    const subKey = subSegs.join('/');
+    const file = root.files.get(subKey);
+    if (file) {
+      const leaf = subSegs[subSegs.length - 1];
+      const mime = guessHostMime(leaf, file.type);
+      return {
+        name: leaf,
+        path: cleanPath,
+        isDirectory: false,
+        size: file.size || 0,
+        lastModified: file.lastModified || 0,
+        mimeType: mime,
+        mediaKind: classifyHostMediaKind(mime, leaf),
+        isMountRoot: false,
+      };
+    }
+    return root.dirMeta.get(subKey) || null;
+  }
+}
+
+async function hostReadRange(devId, vp, start, endInclusive) {
+  const segs = parseHostVirtualPath(vp);
+  if (!segs || segs.length < 2) return null;
+  const roots = getHostRoots(devId);
+  const root = roots.find(r => r.name === segs[0]);
+  if (!root) return null;
+  const subSegs = segs.slice(1);
+  let file = null;
+  if (root.kind === 'fsa') {
+    try {
+      const parent = await resolveFsaDir(devId, root, subSegs.slice(0, -1));
+      const fh = await parent.getFileHandle(subSegs[subSegs.length - 1]);
+      file = await fh.getFile();
+    } catch (_) {
+      return null;
+    }
+  } else {
+    file = root.files.get(subSegs.join('/')) || null;
+  }
+  if (!file) return null;
+  const s = Math.max(0, Number(start) || 0);
+  if (s >= file.size) return new ArrayBuffer(0);
+  const e = Math.min(file.size - 1, Math.max(s, Number(endInclusive) || s));
+  return await file.slice(s, e + 1).arrayBuffer();
+}
+
+async function ensureHostPermissions(devId) {
+  const roots = getHostRoots(devId);
+  for (const r of roots) {
+    if (r.kind === 'fsa' && r.handle && typeof r.handle.queryPermission === 'function') {
+      let perm = await r.handle.queryPermission({ mode: 'read' });
+      if (perm !== 'granted' && typeof r.handle.requestPermission === 'function') {
+        perm = await r.handle.requestPermission({ mode: 'read' });
+      }
+      if (perm !== 'granted') {
+        return 'Permission was denied for folder "' + r.name + '"';
+      }
+    }
+  }
+  return '';
+}
+
+function isDeviceOwner(devId) {
+  return !!(devId && devId !== 'phone' && hostState.ownedDeviceIds.has(devId));
+}
+
+async function syncDeviceOwnership(devices) {
+  const secrets = {};
+  let hasAny = false;
+  for (const d of (devices || [])) {
+    if (!d || d.id === 'phone') continue;
+    const sec = localStorage.getItem('servy_host_secret_' + d.id);
+    if (sec) {
+      secrets[d.id] = sec;
+      hasAny = true;
+    }
+  }
+  if (!hasAny) {
+    hostState.ownedDeviceIds.clear();
+    return;
+  }
+  try {
+    const res = await fetch('/api/devices/check-ownership', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secrets: secrets }),
+    });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const valid = new Set(Array.isArray(data.ownedIds) ? data.ownedIds : []);
+    hostState.ownedDeviceIds = valid;
+    for (const devId of Object.keys(secrets)) {
+      if (!valid.has(devId)) {
+        localStorage.removeItem('servy_host_secret_' + devId);
+      }
+    }
+  } catch (_) {}
+}
+
+async function rotateOwnDeviceSecret(devId) {
+  const existing = localStorage.getItem('servy_host_secret_' + devId) || '';
+  if (!existing) {
+    throw new Error('Only the browser that created this device can start its server.');
+  }
+  const res = await fetch('/api/devices/claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devId, hostSecret: existing }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.hostSecret) {
+    throw new Error(data.error || ('Unable to verify device ownership (' + res.status + ')'));
+  }
+  localStorage.setItem('servy_host_secret_' + devId, data.hostSecret);
+  hostState.ownedDeviceIds.add(devId);
+  return data.hostSecret;
+}
+
+async function startHostServer(devId) {
+  if (!isDeviceOwner(devId)) return;
+  if (hostState.connecting || hostState.connected) return;
+  const roots = getHostRoots(devId);
+  if (!roots.length) {
+    hostState.lastError = 'Add at least one folder before starting this device server.';
+    renderOfflineStage(getDeviceById(devId));
+    return;
+  }
+  hostState.lastError = '';
+  hostState.connecting = true;
+  renderOfflineStage(getDeviceById(devId));
+
+  try {
+    const permErr = await ensureHostPermissions(devId);
+    if (permErr) {
+      throw new Error(permErr);
+    }
+    const secret = localStorage.getItem('servy_host_secret_' + devId) || '';
+    if (!secret) {
+      throw new Error('Device creator secret missing in this browser.');
+    }
+
+    const openSocket = hostSecret => new Promise((resolve, reject) => {
+      const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const ws = new WebSocket(wsProto + location.host + '/ws/host?deviceId=' + encodeURIComponent(devId));
+      ws.binaryType = 'arraybuffer';
+      let settled = false;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'hello',
+          hostSecret: hostSecret,
+          roots: getHostRoots(devId).map(r => r.name),
+        }));
+      };
+
+      ws.onmessage = async ev => {
+        if (typeof ev.data !== 'string') return;
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (!msg) return;
+        if (msg.type === 'welcome') {
+          if (!settled) {
+            settled = true;
+            resolve(ws);
+          }
+          return;
+        }
+        if (msg.op === 'list') {
+          const r = await hostListDirectory(devId, msg.path);
+          try { ws.send(JSON.stringify(Object.assign({ reqId: msg.reqId }, r))); } catch (_) {}
+        } else if (msg.op === 'stat') {
+          const st = await hostStat(devId, msg.path);
+          try { ws.send(JSON.stringify({ reqId: msg.reqId, ok: !!st, entry: st })); } catch (_) {}
+        } else if (msg.op === 'read') {
+          const ab = await hostReadRange(devId, msg.path, msg.start, msg.end);
+          if (ab === null) {
+            const errPkt = new Uint8Array(8);
+            const dv = new DataView(errPkt.buffer);
+            dv.setInt32(0, msg.reqId, false);
+            dv.setInt32(4, 2, false);
+            try { ws.send(errPkt.buffer); } catch (_) {}
+          } else {
+            const payload = new Uint8Array(ab);
+            const pkt = new Uint8Array(8 + payload.byteLength);
+            const dv = new DataView(pkt.buffer);
+            dv.setInt32(0, msg.reqId, false);
+            dv.setInt32(4, payload.byteLength > 0 ? 0 : 1, false);
+            pkt.set(payload, 8);
+            try { ws.send(pkt.buffer); } catch (_) {}
+          }
+        }
+      };
+
+      ws.onclose = async ev => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(ev.reason || 'Connection closed (' + ev.code + ')'));
+          return;
+        }
+        if (hostState.ws === ws) {
+          cleanupHostSocketState();
+          await refreshDevices(false);
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('WebSocket connection failed'));
+        }
+      };
+    });
+
+    const activeWs = await openSocket(secret);
+    hostState.activeDeviceId = devId;
+    hostState.ws = activeWs;
+    hostState.connected = true;
+    hostState.connecting = false;
+    if (hostState.heartbeatTimer) clearInterval(hostState.heartbeatTimer);
+    hostState.heartbeatTimer = setInterval(() => {
+      if (hostState.ws && hostState.ws.readyState === 1) {
+        try { hostState.ws.send('{"type":"heartbeat"}'); } catch (_) {}
+      }
+    }, 4000);
+    if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+      navigator.wakeLock.request('screen').then(wl => { hostState.wakeLock = wl; }).catch(() => {});
+    }
+    await refreshDevices(false);
+    if (state.activeDeviceId === devId && !el('remoteOfflineStage').classList.contains('hidden')) {
+      loadDir(state.pathByDevice[devId] || '/', false);
+    }
+  } catch (err) {
+    cleanupHostSocketState();
+    hostState.lastError = (err && err.message) ? err.message : 'Unable to start device server';
+    renderOfflineStage(getDeviceById(devId));
+  }
+}
+
+function cleanupHostSocketState() {
+  if (hostState.heartbeatTimer) {
+    clearInterval(hostState.heartbeatTimer);
+    hostState.heartbeatTimer = null;
+  }
+  if (hostState.wakeLock) {
+    try { hostState.wakeLock.release(); } catch (_) {}
+    hostState.wakeLock = null;
+  }
+  hostState.fsaDirCache.clear();
+  hostState.ws = null;
+  hostState.connected = false;
+  hostState.connecting = false;
+  hostState.activeDeviceId = null;
+}
+
+function stopHostServer() {
+  const ws = hostState.ws;
+  cleanupHostSocketState();
+  if (ws) {
+    try { ws.close(1000, 'Stopped by host'); } catch (_) {}
+  }
+  renderHostLiveBanner();
+}
+
+async function addNewDeviceTab() {
+  const name = await openPrompt('Device name (e.g., Windows Laptop)', 'Windows Laptop');
+  if (!name) return;
+  const res = await fetch('/api/devices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name, kind: 'browser' }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.device) {
+    alert(data.error || 'Unable to add device tab');
+    return;
+  }
+  if (data.hostSecret) {
+    localStorage.setItem('servy_host_secret_' + data.device.id, data.hostSecret);
+    hostState.ownedDeviceIds.add(data.device.id);
+  }
+  await refreshDevices(false);
+  selectDeviceTab(data.device.id);
+}
+
+async function renameCurrentDevice(dev) {
+  if (!dev || dev.id === 'phone' || !isDeviceOwner(dev.id)) return;
+  const next = await openPrompt('Rename device tab', dev.name);
+  if (!next || next === dev.name) return;
+  const secret = localStorage.getItem('servy_host_secret_' + dev.id) || '';
+  const res = await fetch('/api/devices/rename', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev.id, name: next, hostSecret: secret }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || 'Unable to rename device');
+    return;
+  }
+  await refreshDevices(false);
+}
+
+async function removeCurrentDevice(dev) {
+  if (!dev || dev.id === 'phone' || !isDeviceOwner(dev.id)) return;
+  if (hostState.activeDeviceId === dev.id) stopHostServer();
+  const secret = localStorage.getItem('servy_host_secret_' + dev.id) || '';
+  const res = await fetch('/api/devices/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev.id, hostSecret: secret }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || 'Unable to remove device');
+    return;
+  }
+  localStorage.removeItem('servy_host_secret_' + dev.id);
+  hostState.ownedDeviceIds.delete(dev.id);
+  delete hostState.rootsByDevice[dev.id];
+  state.activeDeviceId = 'phone';
+  await refreshDevices(false);
+  loadDir(state.pathByDevice.phone || '/');
+}
+
+async function selectDeviceTab(devId) {
+  const targetId = devId || 'phone';
+  if (targetId !== state.activeDeviceId) {
+    state.pathByDevice[state.activeDeviceId] = state.path;
+    state.activeDeviceId = targetId;
+    state.entries = [];
+    state.entriesSig = '';
+    state.search = '';
+    state.filter = 'ALL';
+    if (el('searchInput')) el('searchInput').value = '';
+    if (el('filterPills')) {
+      el('filterPills').querySelectorAll('.pill').forEach(p => p.classList.toggle('active', p.dataset.kind === 'ALL'));
+    }
+    if (isDeviceOwner(targetId)) {
+      await restoreSavedHostRoots(targetId);
+    }
+  }
+  renderDeviceTabsBar();
+  const nextPath = state.pathByDevice[targetId] || '/';
+  loadDir(nextPath, false);
+}
+
+function renderDeviceTabsBar() {
+  const bar = el('deviceTabsBar');
+  if (!bar) return;
+  const devs = state.devices && state.devices.length ? state.devices : [{ id: 'phone', name: 'This Phone', kind: 'phone', online: true }];
+  let html = devs.map(d => {
+    const active = d.id === state.activeDeviceId ? ' active' : '';
+    const dotCls = d.online ? 'dev-tab-dot online' : 'dev-tab-dot';
+    const iconSvg = d.id === 'phone'
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+    const statusTxt = d.online ? 'Live' : 'Offline';
+    return '<button type="button" class="dev-tab' + active + '" data-dev-id="' + escHtml(d.id) + '">' +
+      '<span class="' + dotCls + '"></span>' +
+      iconSvg +
+      '<span>' + escHtml(d.name) + '</span>' +
+      '<span class="dev-tab-status">&middot; ' + statusTxt + '</span>' +
+    '</button>';
+  }).join('');
+  html += '<button type="button" id="addDeviceTabBtn" class="dev-add-btn">+ Add Device</button>';
+  bar.innerHTML = html;
+  bar.querySelectorAll('[data-dev-id]').forEach(btn => {
+    btn.onclick = () => selectDeviceTab(btn.dataset.devId);
+  });
+  const addBtn = el('addDeviceTabBtn');
+  if (addBtn) addBtn.onclick = addNewDeviceTab;
+}
+
+function renderOfflineStage(dev) {
+  const stage = el('remoteOfflineStage');
+  if (!stage) return;
+  const devName = dev ? dev.name : 'Device';
+  const devId = dev ? dev.id : state.activeDeviceId;
+  const owner = isDeviceOwner(devId);
+
+  if (!owner) {
+    stage.innerHTML =
+      '<div class="offline-big-title">OFFLINE</div>' +
+      '<div class="offline-sub"><strong>' + escHtml(devName) + '</strong> is offline. Waiting for <strong>' + escHtml(devName) + '</strong> to start its server.</div>';
+    return;
+  }
+
+  const roots = getHostRoots(devId);
+  const hasFsa = typeof window.showDirectoryPicker === 'function';
+  const folderHint = hasFsa
+    ? 'Live folders stay synced automatically while this browser stays open.'
+    : 'Using HTTP folder selection (enable HTTPS in Servy phone Settings for live File System Access handles).';
+  const chipsHtml = roots.length
+    ? roots.map((r, idx) =>
+        '<span class="host-folder-chip">' +
+          escHtml(r.name) +
+          '<button type="button" class="host-rm-root" data-idx="' + idx + '" title="Remove folder">&times;</button>' +
+        '</span>'
+      ).join('')
+    : '<span class="host-panel-hint">No folders added yet.</span>';
+
+  const errHtml = hostState.lastError
+    ? '<div style="font-size:12px;color:var(--danger);font-weight:600;">' + escHtml(hostState.lastError) + '</div>'
+    : '';
+
+  const anotherLiveElsewhere = hostState.connected && hostState.activeDeviceId && hostState.activeDeviceId !== devId;
+  const startLabel = hostState.connecting ? 'Starting...' : 'Start Server';
+  const startDisabled = hostState.connecting || anotherLiveElsewhere;
+
+  stage.innerHTML =
+    '<div class="offline-big-title">OFFLINE</div>' +
+    '<div class="offline-sub"><strong>' + escHtml(devName) + '</strong> is not sharing right now. Select folders and press <strong>Start Server</strong> on this device.</div>' +
+    '<div class="host-panel-card">' +
+      '<div class="host-panel-head">' +
+        '<span class="host-panel-title">Your device controls (' + escHtml(devName) + ')</span>' +
+      '</div>' +
+      '<div class="host-panel-hint">' + escHtml(folderHint) + '</div>' +
+      '<div class="host-folder-list">' + chipsHtml + '</div>' +
+      errHtml +
+      '<div class="host-actions-row">' +
+        '<button type="button" id="hostAddFolderBtn" class="btn btn-soft">+ Select Folder</button>' +
+        '<button type="button" id="hostStartBtn" class="btn btn-primary"' + (startDisabled ? ' disabled' : '') + '>' + startLabel + '</button>' +
+      '</div>' +
+      (anotherLiveElsewhere ? '<div class="host-panel-hint" style="color:var(--vlc);">This browser tab is already hosting another device. Stop it first to host here.</div>' : '') +
+      '<div class="host-manage-row">' +
+        '<span class="host-panel-hint">Only this browser can start, rename, or remove this device</span>' +
+        '<div style="display:flex;gap:8px;">' +
+          '<button type="button" id="hostRenameTabBtn" class="btn btn-soft" style="height:30px;padding:0 10px;font-size:12px;">Rename</button>' +
+          '<button type="button" id="hostRemoveTabBtn" class="btn btn-danger-soft" style="height:30px;padding:0 10px;font-size:12px;">Remove Tab</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  stage.querySelectorAll('.host-rm-root').forEach(b => {
+    b.onclick = () => removeHostRootAt(devId, Number(b.dataset.idx));
+  });
+  el('hostAddFolderBtn').onclick = () => pickHostFolders(devId);
+  el('hostStartBtn').onclick = () => startHostServer(devId);
+  el('hostRenameTabBtn').onclick = () => renameCurrentDevice(dev);
+  el('hostRemoveTabBtn').onclick = () => removeCurrentDevice(dev);
+}
+
+function renderHostLiveBanner() {
+  const banner = el('hostLiveBanner');
+  if (!banner) return;
+  const hostedId = hostState.activeDeviceId;
+  if (!hostState.connected || !hostedId || !isDeviceOwner(hostedId)) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const viewingHosted = state.activeDeviceId === hostedId;
+  if (!viewingHosted) {
+    const hostedDev = getDeviceById(hostedId);
+    const hostedName = hostedDev ? hostedDev.name : 'Your Device';
+    banner.innerHTML =
+      '<div class="host-live-left">' +
+        '<span class="dev-tab-dot online"></span>' +
+        '<span>Sharing <strong>' + escHtml(hostedName) + '</strong> live in the background</span>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<button type="button" id="hostLiveSwitchBtn" class="btn btn-soft" style="height:32px;font-size:12px;">Open Tab</button>' +
+        '<button type="button" id="hostStopBtn" class="btn btn-danger-soft" style="height:32px;font-size:12px;">Stop Server</button>' +
+      '</div>';
+    banner.classList.remove('hidden');
+    el('hostLiveSwitchBtn').onclick = () => selectDeviceTab(hostedId);
+    el('hostStopBtn').onclick = () => {
+      stopHostServer();
+      refreshDevices(false);
+    };
+    return;
+  }
+
+  const roots = getHostRoots(hostedId);
+  const chipsHtml = roots.map((r, idx) =>
+    '<span class="host-folder-chip">' +
+      escHtml(r.name) +
+      '<button type="button" class="host-live-rm" data-idx="' + idx + '" title="Unshare folder">&times;</button>' +
+    '</span>'
+  ).join('');
+  banner.innerHTML =
+    '<div class="host-live-left">' +
+      '<span class="dev-tab-dot online"></span>' +
+      '<span>Sharing Live from this browser</span>' +
+      '<div class="host-folder-list">' + chipsHtml + '</div>' +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+      '<button type="button" id="hostLiveAddBtn" class="btn btn-soft" style="height:32px;font-size:12px;">+ Add Folder</button>' +
+      '<button type="button" id="hostStopBtn" class="btn btn-danger-soft" style="height:32px;font-size:12px;">Stop Server</button>' +
+    '</div>';
+  banner.classList.remove('hidden');
+  banner.querySelectorAll('.host-live-rm').forEach(b => {
+    b.onclick = () => removeHostRootAt(hostedId, Number(b.dataset.idx));
+  });
+  el('hostLiveAddBtn').onclick = () => pickHostFolders(hostedId);
+  el('hostStopBtn').onclick = () => {
+    stopHostServer();
+    refreshDevices(false);
+  };
+}
+
+async function refreshDevices(fromLongPoll) {
+  try {
+    const prevDev = getDeviceById(state.activeDeviceId);
+    const wasOnline = prevDev ? !!prevDev.online : true;
+    const prevRootsSig = prevDev ? JSON.stringify(prevDev.roots || []) : '';
+
+    let res;
+    if (fromLongPoll && state.devicesRev > 0) {
+      const ctrl = new AbortController();
+      state.devicePollAbort = ctrl;
+      res = await fetch('/api/devices?waitRev=' + state.devicesRev + '&timeoutMs=12000', { signal: ctrl.signal });
+    } else {
+      res = await fetch('/api/devices');
+    }
+    if (res.status === 401) {
+      stopDevicePollLoop();
+      init();
+      return false;
+    }
+    if (!res.ok) return true;
+    const data = await res.json();
+    const nextDevices = Array.isArray(data.devices) ? data.devices : [];
+    state.devices = nextDevices;
+    state.devicesRev = Number(data.revision || 0);
+    await syncDeviceOwnership(nextDevices);
+
+    if (!getDeviceById(state.activeDeviceId)) {
+      state.activeDeviceId = 'phone';
+      state.path = state.pathByDevice.phone || '/';
+      renderDeviceTabsBar();
+      loadDir(state.path, false);
+      return true;
+    }
+    renderDeviceTabsBar();
+    renderHostLiveBanner();
+
+    const curDev = getDeviceById(state.activeDeviceId);
+    const nowOnline = curDev ? !!curDev.online : false;
+    const nowRootsSig = curDev ? JSON.stringify(curDev.roots || []) : '';
+    if (state.activeDeviceId !== 'phone') {
+      if (wasOnline !== nowOnline) {
+        if (nowOnline) loadDir(state.pathByDevice[state.activeDeviceId] || '/', false);
+        else loadDir('/', false);
+      } else if (!nowOnline && !hostState.connecting) {
+        renderOfflineStage(curDev);
+      } else if (nowOnline && prevRootsSig !== nowRootsSig && state.path === '/') {
+        loadDir('/', true);
+      }
+    }
+    return true;
+  } catch (err) {
+    if (err && err.name === 'AbortError') return false;
+    return true;
+  }
+}
+
+async function startDevicePollLoop() {
+  if (state.devicePollRunning) return;
+  state.devicePollRunning = true;
+  try {
+    while (state.devicePollRunning) {
+      if (el('appShell').classList.contains('hidden')) break;
+      const keepGoing = await refreshDevices(true);
+      if (!keepGoing) break;
+      await new Promise(r => setTimeout(r, 300));
+    }
+  } finally {
+    state.devicePollRunning = false;
+  }
+}
+
+function stopDevicePollLoop() {
+  state.devicePollRunning = false;
+  if (state.devicePollAbort) {
+    try { state.devicePollAbort.abort(); } catch (_) {}
+    state.devicePollAbort = null;
+  }
+}
+
+window.addEventListener('beforeunload', () => {
+  stopHostServer();
+  stopDevicePollLoop();
+});
 
 applyWebTheme(state.themePref, false);
 init();

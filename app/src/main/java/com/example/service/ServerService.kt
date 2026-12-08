@@ -23,10 +23,12 @@ import com.example.data.AppPreferences
 import com.example.network.NetworkUtils
 import com.example.security.QrCodeGenerator
 import com.example.security.SelfSignedCertGenerator
+import com.example.server.DeviceHubRegistry
 import com.example.server.LocalHttpServer
 import com.example.server.ServerConfig
 import com.example.storage.StorageMount
 import com.example.storage.VirtualStorage
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +59,7 @@ class ServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var deviceRegistry: DeviceHubRegistry? = null
 
     @Volatile
     private var activeMounts: List<StorageMount> = emptyList()
@@ -197,6 +200,22 @@ class ServerService : Service() {
                 )
                 val audioBridge = com.example.server.AndroidMediaAudioBridge(storage)
 
+                val registry = DeviceHubRegistry(
+                    persistFile = File(applicationContext.filesDir, "servy_devices.json"),
+                    phoneNameProvider = { Build.MODEL?.takeIf { it.isNotBlank() } ?: "This Phone" },
+                    onStateChanged = { total, online ->
+                        ServerStateHolder.update {
+                            it.copy(registeredDevicesCount = total, onlineDevicesCount = online)
+                        }
+                    },
+                ).also { deviceRegistry = it }
+
+                val initialSnapshots = registry.listSnapshots(emptyList(), System.currentTimeMillis())
+                val initialCustomCount = (initialSnapshots.size - 1).coerceAtLeast(0)
+                ServerStateHolder.update {
+                    it.copy(registeredDevicesCount = initialCustomCount, onlineDevicesCount = 0)
+                }
+
                 val server = LocalHttpServer(
                     config = ServerConfig(
                         port = targetPort,
@@ -240,6 +259,7 @@ class ServerService : Service() {
                         ServerStateHolder.addBytes(delta)
                     },
                     addressesProvider = { NetworkUtils.getLocalAddresses(applicationContext) },
+                    deviceRegistry = registry,
                 )
 
                 server.start()
@@ -306,6 +326,7 @@ class ServerService : Service() {
                     qrTokenExpiresAtMs = 0L,
                     activeConnections = 0,
                     activeSessions = 0,
+                    onlineDevicesCount = 0,
                     errorMessage = null,
                 )
             }
@@ -317,6 +338,8 @@ class ServerService : Service() {
     private fun stopServerInternal() {
         netMonitorJob?.cancel()
         netMonitorJob = null
+        runCatching { deviceRegistry?.closeAllSessions() }
+        deviceRegistry = null
         runCatching { httpServer?.close() }
         httpServer = null
         releaseLocks()

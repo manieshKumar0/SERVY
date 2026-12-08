@@ -28,6 +28,8 @@ data class ServerRuntimeState(
     val selectedAddressIndex: Int = 0,
     val activeConnections: Int = 0,
     val activeSessions: Int = 0,
+    val registeredDevicesCount: Int = 0,
+    val onlineDevicesCount: Int = 0,
     val readOnlyMode: Boolean = true,
     val bytesTransferred: Long = 0L,
     val recentActivities: List<TransferActivity> = emptyList(),

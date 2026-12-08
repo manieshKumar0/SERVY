@@ -3,8 +3,10 @@ package com.example
 import com.example.security.SelfSignedCertGenerator
 import com.example.server.ClientPlaybackCaps
 import com.example.server.ContainerInspector
+import com.example.server.DeviceHubRegistry
 import com.example.server.Fmp4Muxer
 import com.example.server.LocalHttpServer
+import com.example.server.MiniJson
 import com.example.server.MediaAudioBridge
 import com.example.server.MediaAudioTrackInfo
 import com.example.server.MediaChapterInfo
@@ -120,9 +122,14 @@ class SteelDropServerTest {
             assertTrue(html.contains("transferHistoryList"))
             assertTrue(html.contains("txSpeedTestBtn"))
             assertTrue(html.contains("txDiagActions"))
-            assertTrue(html.contains("/api/thumb"))
-            assertTrue(html.contains("/api/download"))
-            assertTrue(html.contains("/api/zip"))
+            assertTrue(html.contains("apiUrl('/thumb"))
+            assertTrue(html.contains("apiUrl('/download"))
+            assertTrue(html.contains("apiUrl('/zip"))
+            assertTrue(html.contains("deviceTabsBar"))
+            assertTrue(html.contains("remoteOfflineStage"))
+            assertTrue(html.contains("isDeviceOwner"))
+            assertTrue(html.contains("syncHeaderActionButtons"))
+            assertTrue(html.contains("/api/devices/check-ownership"))
             assertFalse(html.contains("/api/rename"))
             assertFalse(html.contains("/api/delete"))
             htmlConn.disconnect()
@@ -650,10 +657,10 @@ class SteelDropServerTest {
 
         try {
             val html = URL("http://127.0.0.1:$port/").openConnection().getInputStream().bufferedReader().readText()
-            assertTrue(html.contains("/api/playback-info"))
+            assertTrue(html.contains("apiUrl('/playback-info"))
             assertTrue(html.contains("MediaSource"))
-            assertTrue(html.contains("/api/audio-stream"))
-            assertTrue(html.contains("/api/subtitles"))
+            assertTrue(html.contains("apiUrl('/audio-stream"))
+            assertTrue(html.contains("apiUrl('/subtitles"))
             assertTrue(html.contains("vlcAudioTrackList"))
             assertFalse(html.contains("audioTrackSel"))
             assertFalse(html.contains("dlModeDirectBtn"))
@@ -702,9 +709,9 @@ class SteelDropServerTest {
 
             // Verify near-fullscreen modal & VLC multi-track / video-compat / universal preview hooks in HTML
             assertTrue(html.contains("max-width: none"))
-            assertTrue(html.contains("/api/video-compat"))
-            assertTrue(html.contains("/api/render-image"))
-            assertTrue(html.contains("/api/preview"))
+            assertTrue(html.contains("apiUrl('/video-compat"))
+            assertTrue(html.contains("apiUrl('/render-image"))
+            assertTrue(html.contains("apiUrl('/preview"))
             assertTrue(html.contains("&trackNum="))
             assertTrue(html.contains("playbackRate"))
         } finally {
@@ -1818,6 +1825,566 @@ class SteelDropServerTest {
             assertArrayEquals(binaryPayload, File(rootDir, "stream_bin.dat").readBytes())
         } finally {
             rwServer.close()
+        }
+    }
+
+    private fun readHttpHeadersFromStream(input: java.io.InputStream): Pair<String, Map<String, String>> {
+        val buf = ByteArrayOutputStream()
+        var state = 0
+        while (true) {
+            val b = input.read()
+            if (b == -1) break
+            buf.write(b)
+            state = when {
+                state == 0 && b == '\r'.code -> 1
+                state == 1 && b == '\n'.code -> 2
+                state == 2 && b == '\r'.code -> 3
+                state == 3 && b == '\n'.code -> 4
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (state == 4) break
+        }
+        val raw = String(buf.toByteArray(), Charsets.US_ASCII)
+        val lines = raw.split("\r\n").filter { it.isNotEmpty() }
+        val statusLine = lines.firstOrNull().orEmpty()
+        val headers = linkedMapOf<String, String>()
+        for (i in 1 until lines.size) {
+            val idx = lines[i].indexOf(':')
+            if (idx > 0) {
+                headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
+            }
+        }
+        return statusLine to headers
+    }
+
+    private fun sendMaskedWsFrame(out: java.io.OutputStream, opcode: Int, payload: ByteArray) {
+        synchronized(out) {
+            out.write(0x80 or (opcode and 0x0F))
+            val len = payload.size
+            when {
+                len < 126 -> out.write(0x80 or len)
+                len <= 65535 -> {
+                    out.write(0x80 or 126)
+                    out.write((len ushr 8) and 0xFF)
+                    out.write(len and 0xFF)
+                }
+                else -> {
+                    out.write(0x80 or 127)
+                    val lenL = len.toLong()
+                    for (shift in 56 downTo 0 step 8) {
+                        out.write(((lenL ushr shift) and 0xFFL).toInt())
+                    }
+                }
+            }
+            val mask = byteArrayOf(0x37, 0x5A.toByte(), 0x19, 0x7E)
+            out.write(mask)
+            if (len > 0) {
+                val masked = ByteArray(len) { i -> (payload[i].toInt() xor mask[i and 3].toInt()).toByte() }
+                out.write(masked)
+            }
+            out.flush()
+        }
+    }
+
+    private fun readServerWsFrame(input: java.io.InputStream): Pair<Int, ByteArray>? {
+        val b1 = input.read()
+        if (b1 == -1) return null
+        val b2 = input.read()
+        if (b2 == -1) return null
+        val opcode = b1 and 0x0F
+        val masked = (b2 and 0x80) != 0
+        var len = (b2 and 0x7F).toLong()
+        if (len == 126L) {
+            val hi = input.read()
+            val lo = input.read()
+            if (hi == -1 || lo == -1) return null
+            len = ((hi shl 8) or lo).toLong()
+        } else if (len == 127L) {
+            var acc = 0L
+            for (i in 0 until 8) {
+                val b = input.read()
+                if (b == -1) return null
+                acc = (acc shl 8) or (b.toLong() and 0xFFL)
+            }
+            len = acc
+        }
+        val mask = if (masked) ByteArray(4).also { m ->
+            var off = 0
+            while (off < 4) {
+                val r = input.read(m, off, 4 - off)
+                if (r <= 0) return null
+                off += r
+            }
+        } else null
+        val size = len.toInt()
+        val payload = ByteArray(size)
+        var off = 0
+        while (off < size) {
+            val r = input.read(payload, off, size - off)
+            if (r <= 0) return null
+            off += r
+        }
+        if (mask != null) {
+            for (i in 0 until size) {
+                payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+            }
+        }
+        return opcode to payload
+    }
+
+    @Test
+    fun `multi-device hub routes, websocket reverse tunnel, remote streaming, read-only enforcement, and registry persistence work end to end`() {
+        val phoneRoot = tempFolder.newFolder("phone_share")
+        val mount = StorageMount(id = "p", name = "Quick Share", rootDir = phoneRoot, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val persistFile = File(tempFolder.root, "servy_devices.json")
+        val registry = DeviceHubRegistry(persistFile = persistFile)
+
+        val salt = com.example.security.PasscodeSecurity.generateSaltHex()
+        val pin = com.example.security.PasscodeSecurity.generateRandomPin(6)
+        val hash = com.example.security.PasscodeSecurity.hashPasscode(pin, salt)
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcodeHash = hash,
+                passcodeSalt = salt,
+                allowRemoteWrites = true,
+                startupSessionToken = null,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            deviceRegistry = registry,
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            // 1. Unauthenticated /api/devices returns 401
+            val unauthDev = URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection
+            assertEquals(401, unauthDev.responseCode)
+            unauthDev.disconnect()
+
+            // Sign in with PIN
+            val authConn = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            authConn.outputStream.use { it.write("""{"pin":"$pin"}""".toByteArray()) }
+            assertEquals(200, authConn.responseCode)
+            val cookie = authConn.getHeaderField("Set-Cookie").substringBefore(';')
+            authConn.disconnect()
+
+            // 2. GET /api/devices includes built-in "phone" tab (online: true)
+            val listConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, listConn.responseCode)
+            val initialDevicesJson = MiniJson.parseObject(listConn.inputStream.bufferedReader().readText())
+            listConn.disconnect()
+            val initialRev = (initialDevicesJson["revision"] as Number).toLong()
+            val initialDevices = (initialDevicesJson["devices"] as List<*>).map { it as Map<*, *> }
+            assertEquals(1, initialDevices.size)
+            assertEquals("phone", initialDevices[0]["id"])
+            assertEquals(true, initialDevices[0]["online"])
+
+            // 3. POST /api/devices registers "Windows Laptop" offline + returns hostSecret
+            val regConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            regConn.outputStream.use { it.write("""{"name":"Windows Laptop","kind":"desktop"}""".toByteArray()) }
+            assertEquals(200, regConn.responseCode)
+            val regJson = MiniJson.parseObject(regConn.inputStream.bufferedReader().readText())
+            regConn.disconnect()
+            val laptopObj = regJson["device"] as Map<*, *>
+            val laptopId = laptopObj["id"] as String
+            val hostSecret = regJson["hostSecret"] as String
+            assertEquals("Windows Laptop", laptopObj["name"])
+            assertEquals(false, laptopObj["online"])
+            assertTrue(hostSecret.length >= 32)
+
+            // 4. Remote routes return 503 offline before host starts
+            val offlineFiles = (URL("http://127.0.0.1:$port/api/d/$laptopId/files?path=%2F").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(503, offlineFiles.responseCode)
+            val offlineBody = offlineFiles.errorStream.bufferedReader().readText()
+            assertTrue(offlineBody.contains("\"offline\":true"))
+            offlineFiles.disconnect()
+
+            // 5. Cross-origin /ws/host upgrade blocked (403)
+            java.net.Socket("127.0.0.1", port).use { badOriginSock ->
+                badOriginSock.soTimeout = 3000
+                badOriginSock.getOutputStream().write(
+                    (
+                        "GET /ws/host?deviceId=$laptopId HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$port\r\n" +
+                            "Origin: http://evil.example:9999\r\n" +
+                            "Cookie: $cookie\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                            "Sec-WebSocket-Version: 13\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                )
+                badOriginSock.getOutputStream().flush()
+                val (statusLine, _) = readHttpHeadersFromStream(badOriginSock.getInputStream())
+                assertTrue("Expected 403 for bad origin WS upgrade, got $statusLine", statusLine.contains("403"))
+            }
+
+            // 6. Wrong hostSecret closes WebSocket with 4003
+            java.net.Socket("127.0.0.1", port).use { badSecretSock ->
+                badSecretSock.soTimeout = 4000
+                val out = badSecretSock.getOutputStream()
+                val inp = badSecretSock.getInputStream()
+                out.write(
+                    (
+                        "GET /ws/host?deviceId=$laptopId HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$port\r\n" +
+                            "Origin: http://127.0.0.1:$port\r\n" +
+                            "Cookie: $cookie\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                            "Sec-WebSocket-Version: 13\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                )
+                out.flush()
+                val (status, wsHeaders) = readHttpHeadersFromStream(inp)
+                assertTrue("Expected 101 Switching Protocols, got $status", status.contains("101"))
+                assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", wsHeaders["sec-websocket-accept"])
+                sendMaskedWsFrame(
+                    out,
+                    0x1,
+                    """{"type":"hello","hostSecret":"wrong-secret","roots":["Work"]}""".toByteArray(Charsets.UTF_8),
+                )
+                val closeFrame = readServerWsFrame(inp)
+                assertNotNull(closeFrame)
+                assertEquals(0x8, closeFrame!!.first)
+                val closeCode = ((closeFrame.second[0].toInt() and 0xFF) shl 8) or (closeFrame.second[1].toInt() and 0xFF)
+                assertEquals(4003, closeCode)
+            }
+
+            // 7. Start long-poll BEFORE valid host connects to verify immediate wake-up on revision change
+            val revAfterReg = registry.revision
+            val pollExec = Executors.newSingleThreadExecutor()
+            val pollFuture = pollExec.submit(
+                Callable<Pair<Int, String>> {
+                    val c = (URL("http://127.0.0.1:$port/api/devices?waitRev=$revAfterReg&timeoutMs=5000").openConnection() as HttpURLConnection).apply {
+                        setRequestProperty("Cookie", cookie)
+                        readTimeout = 6000
+                    }
+                    val code = c.responseCode
+                    val body = c.inputStream.bufferedReader().readText()
+                    c.disconnect()
+                    code to body
+                }
+            )
+            Thread.sleep(60)
+
+            // Prepare deterministic remote test files (2.5 MB multi-slab binary + active SVG)
+            val movieBytes = ByteArray(2600 * 1024) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+            val svgBytes = "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".toByteArray(Charsets.UTF_8)
+
+            // 8. Connect real WS tunnel with valid hostSecret + run mock browser host RPC responder
+            val wsSock = java.net.Socket("127.0.0.1", port)
+            wsSock.soTimeout = 10000
+            val wsOut = wsSock.getOutputStream()
+            val wsIn = wsSock.getInputStream()
+            wsOut.write(
+                (
+                    "GET /ws/host?deviceId=$laptopId HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$port\r\n" +
+                        "Origin: http://127.0.0.1:$port\r\n" +
+                        "Cookie: $cookie\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    ).toByteArray(Charsets.US_ASCII)
+            )
+            wsOut.flush()
+            val (wsStatus, _) = readHttpHeadersFromStream(wsIn)
+            assertTrue(wsStatus.contains("101"))
+
+            sendMaskedWsFrame(
+                wsOut,
+                0x1,
+                MiniJson.obj(
+                    "type" to "hello",
+                    "hostSecret" to hostSecret,
+                    "roots" to MiniJson.RawJson("""["Work"]"""),
+                ).toByteArray(Charsets.UTF_8),
+            )
+            val welcomeFrame = readServerWsFrame(wsIn)
+            assertNotNull(welcomeFrame)
+            assertEquals(0x1, welcomeFrame!!.first)
+            val welcomeJson = MiniJson.parseObject(String(welcomeFrame.second, Charsets.UTF_8))
+            assertEquals("welcome", welcomeJson["type"])
+            assertEquals(laptopId, welcomeJson["deviceId"])
+
+            // Background responder loop handling list, stat, read, ping
+            val responderThread = Thread {
+                try {
+                    while (!wsSock.isClosed) {
+                        val frame = readServerWsFrame(wsIn) ?: break
+                        when (frame.first) {
+                            0x9 -> sendMaskedWsFrame(wsOut, 0xA, frame.second)
+                            0x8 -> {
+                                sendMaskedWsFrame(wsOut, 0x8, ByteArray(0))
+                                break
+                            }
+                            0x1 -> {
+                                val req = MiniJson.parseObject(String(frame.second, Charsets.UTF_8))
+                                val reqId = (req["reqId"] as? Number)?.toInt() ?: continue
+                                val op = req["op"] as? String ?: continue
+                                val reqPath = req["path"] as? String ?: "/"
+                                when (op) {
+                                    "list" -> {
+                                        val entriesJson = when (reqPath) {
+                                            "/Work" -> """[
+                                                {"name":"movie.bin","path":"/Work/movie.bin","isDirectory":false,"size":${movieBytes.size},"lastModified":1700000000000,"mimeType":"application/octet-stream","mediaKind":"OTHER","isMountRoot":false},
+                                                {"name":"evil.svg","path":"/Work/evil.svg","isDirectory":false,"size":${svgBytes.size},"lastModified":1700000000000,"mimeType":"image/svg+xml","mediaKind":"IMAGE","isMountRoot":false}
+                                            ]"""
+                                            "/" -> """[{"name":"Work","path":"/Work","isDirectory":true,"size":0,"lastModified":1700000000000,"mimeType":"inode/directory","mediaKind":"OTHER","isMountRoot":true}]"""
+                                            else -> null
+                                        }
+                                        val reply = if (entriesJson != null) {
+                                            MiniJson.obj("reqId" to reqId, "ok" to true, "path" to reqPath, "entries" to MiniJson.RawJson(entriesJson))
+                                        } else {
+                                            MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Not found")
+                                        }
+                                        sendMaskedWsFrame(wsOut, 0x1, reply.toByteArray(Charsets.UTF_8))
+                                    }
+                                    "stat" -> {
+                                        val entryJson = when (reqPath) {
+                                            "/Work/movie.bin" -> """{"name":"movie.bin","path":"/Work/movie.bin","isDirectory":false,"size":${movieBytes.size},"lastModified":1700000000000,"mimeType":"application/octet-stream","mediaKind":"OTHER","isMountRoot":false}"""
+                                            "/Work/evil.svg" -> """{"name":"evil.svg","path":"/Work/evil.svg","isDirectory":false,"size":${svgBytes.size},"lastModified":1700000000000,"mimeType":"image/svg+xml","mediaKind":"IMAGE","isMountRoot":false}"""
+                                            else -> null
+                                        }
+                                        val reply = if (entryJson != null) {
+                                            MiniJson.obj("reqId" to reqId, "ok" to true, "entry" to MiniJson.RawJson(entryJson))
+                                        } else {
+                                            MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Not found")
+                                        }
+                                        sendMaskedWsFrame(wsOut, 0x1, reply.toByteArray(Charsets.UTF_8))
+                                    }
+                                    "read" -> {
+                                        val start = (req["start"] as Number).toInt()
+                                        val end = (req["end"] as Number).toInt()
+                                        val src = when (reqPath) {
+                                            "/Work/movie.bin" -> movieBytes
+                                            "/Work/evil.svg" -> svgBytes
+                                            else -> null
+                                        }
+                                        if (src == null || start < 0 || start >= src.size) {
+                                            val errHdr = ByteArray(8)
+                                            errHdr[0] = ((reqId ushr 24) and 0xFF).toByte()
+                                            errHdr[1] = ((reqId ushr 16) and 0xFF).toByte()
+                                            errHdr[2] = ((reqId ushr 8) and 0xFF).toByte()
+                                            errHdr[3] = (reqId and 0xFF).toByte()
+                                            errHdr[7] = 2 // ERR
+                                            sendMaskedWsFrame(wsOut, 0x2, errHdr)
+                                        } else {
+                                            val clampedEnd = minOf(end, src.size - 1)
+                                            val sliceLen = clampedEnd - start + 1
+                                            val packet = ByteArray(8 + sliceLen)
+                                            packet[0] = ((reqId ushr 24) and 0xFF).toByte()
+                                            packet[1] = ((reqId ushr 16) and 0xFF).toByte()
+                                            packet[2] = ((reqId ushr 8) and 0xFF).toByte()
+                                            packet[3] = (reqId and 0xFF).toByte()
+                                            // statusCode = 0 (OK)
+                                            System.arraycopy(src, start, packet, 8, sliceLen)
+                                            sendMaskedWsFrame(wsOut, 0x2, packet)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            // Long-poll wakes up and sees laptop online: true
+            val (pollCode, pollBody) = pollFuture.get(3, TimeUnit.SECONDS)
+            pollExec.shutdownNow()
+            assertEquals(200, pollCode)
+            assertTrue("Long-poll should observe online:true, got $pollBody", pollBody.contains("\"online\":true"))
+            assertTrue((MiniJson.parseObject(pollBody)["revision"] as Number).toLong() > initialRev)
+
+            // 9. Creator-only ownership checks & non-owner blocking (403 on claim/rename/remove without secret)
+            val ownCheckConn = (URL("http://127.0.0.1:$port/api/devices/check-ownership").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            ownCheckConn.outputStream.use {
+                it.write("""{"secrets":{"$laptopId":"$hostSecret","fakeid":"wrong"}}""".toByteArray())
+            }
+            assertEquals(200, ownCheckConn.responseCode)
+            val ownCheckJson = MiniJson.parseObject(ownCheckConn.inputStream.bufferedReader().readText())
+            ownCheckConn.disconnect()
+            val ownedList = (ownCheckJson["ownedIds"] as List<*>).map { it as String }
+            assertEquals(listOf(laptopId), ownedList)
+
+            val nonOwnerClaim = (URL("http://127.0.0.1:$port/api/devices/claim").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            nonOwnerClaim.outputStream.use { it.write("""{"deviceId":"$laptopId"}""".toByteArray()) }
+            assertEquals(403, nonOwnerClaim.responseCode)
+            nonOwnerClaim.disconnect()
+
+            val nonOwnerRename = (URL("http://127.0.0.1:$port/api/devices/rename").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            nonOwnerRename.outputStream.use { it.write("""{"deviceId":"$laptopId","name":"Hijacked"}""".toByteArray()) }
+            assertEquals(403, nonOwnerRename.responseCode)
+            nonOwnerRename.disconnect()
+
+            val nonOwnerRemove = (URL("http://127.0.0.1:$port/api/devices/remove").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            nonOwnerRemove.outputStream.use { it.write("""{"deviceId":"$laptopId","hostSecret":"wrong"}""".toByteArray()) }
+            assertEquals(403, nonOwnerRemove.responseCode)
+            nonOwnerRemove.disconnect()
+
+            // Owner claim while device is live returns 409 Conflict
+            val claimOnlineConn = (URL("http://127.0.0.1:$port/api/devices/claim").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            claimOnlineConn.outputStream.use { it.write("""{"deviceId":"$laptopId","hostSecret":"$hostSecret"}""".toByteArray()) }
+            assertEquals(409, claimOnlineConn.responseCode)
+            claimOnlineConn.disconnect()
+
+            // Owner rename succeeds (200)
+            val ownerRenameConn = (URL("http://127.0.0.1:$port/api/devices/rename").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            ownerRenameConn.outputStream.use {
+                it.write("""{"deviceId":"$laptopId","name":"Workstation PC","hostSecret":"$hostSecret"}""".toByteArray())
+            }
+            assertEquals(200, ownerRenameConn.responseCode)
+            ownerRenameConn.disconnect()
+
+            // 10. Remote /files returns canWrite: false, readOnly: true, and directory entries
+            val remoteFiles = (URL("http://127.0.0.1:$port/api/d/$laptopId/files?path=%2FWork").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, remoteFiles.responseCode)
+            val rfBody = remoteFiles.inputStream.bufferedReader().readText()
+            remoteFiles.disconnect()
+            assertTrue(rfBody.contains("\"canWrite\":false"))
+            assertTrue(rfBody.contains("\"readOnly\":true"))
+            assertTrue(rfBody.contains("movie.bin"))
+
+            // 11. Multi-slab (>2 MB) pipelined download + Range stream on /api/d/{id}/stream return exact bytes
+            val fullDlConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/download?path=%2FWork%2Fmovie.bin").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, fullDlConn.responseCode)
+            val gotFull = fullDlConn.inputStream.use { it.readBytes() }
+            fullDlConn.disconnect()
+            assertArrayEquals(movieBytes, gotFull)
+
+            val rangeConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/stream?path=%2FWork%2Fmovie.bin").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+                setRequestProperty("Range", "bytes=100-599")
+            }
+            assertEquals(206, rangeConn.responseCode)
+            assertEquals("bytes 100-599/${movieBytes.size}", rangeConn.getHeaderField("Content-Range"))
+            val gotRange = rangeConn.inputStream.readBytes()
+            rangeConn.disconnect()
+            assertArrayEquals(movieBytes.copyOfRange(100, 600), gotRange)
+
+            // 12. Path traversal blocked (400), SVG sandboxed with CSP + X-Frame-Options: DENY, POST write blocked (403)
+            val travConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/stream?path=%2FWork%2F..%2Fsecret").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(400, travConn.responseCode)
+            travConn.disconnect()
+
+            val remoteSvgConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/stream?path=%2FWork%2Fevil.svg").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, remoteSvgConn.responseCode)
+            assertTrue(remoteSvgConn.getHeaderField("Content-Security-Policy").orEmpty().contains("sandbox"))
+            assertEquals("DENY", remoteSvgConn.getHeaderField("X-Frame-Options"))
+            remoteSvgConn.disconnect()
+
+            val remoteMkdirConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/mkdir").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            remoteMkdirConn.outputStream.use { it.write("""{"parent":"/Work","name":"Hack"}""".toByteArray()) }
+            assertEquals(403, remoteMkdirConn.responseCode)
+            remoteMkdirConn.disconnect()
+
+            // 13. Closing WS transitions device offline and remote /files returns 503
+            wsSock.close()
+            responderThread.join(2000)
+            var wentOffline = false
+            for (attempt in 0 until 20) {
+                if (registry.getSnapshot(laptopId)?.online == false) {
+                    wentOffline = true
+                    break
+                }
+                Thread.sleep(50)
+            }
+            assertTrue("Device should return offline after WS disconnect", wentOffline)
+
+            val afterClose = (URL("http://127.0.0.1:$port/api/d/$laptopId/files?path=%2FWork").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(503, afterClose.responseCode)
+            afterClose.disconnect()
+
+            // 14. Persistence: reloading registry from disk preserves renamed tab & rotates secret only when valid owner secret is supplied
+            val reloadedRegistry = DeviceHubRegistry(persistFile = persistFile)
+            val reloadedSnap = reloadedRegistry.getSnapshot(laptopId)
+            assertNotNull(reloadedSnap)
+            assertEquals("Workstation PC", reloadedSnap!!.name)
+            assertEquals(false, reloadedSnap.online)
+            assertTrue(reloadedRegistry.claimOfflineDevice(laptopId, "wrong") is DeviceHubRegistry.ClaimResult.Err)
+            val claimOffline = reloadedRegistry.claimOfflineDevice(laptopId, hostSecret)
+            assertTrue(claimOffline is DeviceHubRegistry.ClaimResult.Ok)
+            val newSecret = (claimOffline as DeviceHubRegistry.ClaimResult.Ok).hostSecret
+            assertTrue(newSecret != hostSecret)
+            val oldSecretAttach = reloadedRegistry.attachHostSession(
+                laptopId,
+                hostSecret,
+                listOf("Work"),
+                object : com.example.server.RemoteHostSession {
+                    override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+                    override fun stat(virtualPath: String) = null
+                    override fun readRange(virtualPath: String, start: Long, endInclusive: Long) = null
+                    override fun ping() = false
+                    override fun close() {}
+                },
+            )
+            assertTrue(oldSecretAttach is DeviceHubRegistry.AttachResult.Err)
+        } finally {
+            server.close()
         }
     }
 }

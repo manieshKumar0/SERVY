@@ -26,20 +26,21 @@ object DocumentPreviewer {
         virtualPath: String,
         fileName: String,
         openStream: () -> InputStream?,
+        assetBaseUrl: String = "/api/preview-asset",
     ): String? {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
         val encodedPath = URLEncoder.encode(virtualPath, "UTF-8")
 
         return when (ext) {
-            "pptx" -> openStream()?.use { renderPptx(encodedPath, fileName, it) }
-            "odp" -> openStream()?.use { renderOdp(encodedPath, fileName, it) }
-            "docx" -> openStream()?.use { renderDocx(encodedPath, fileName, it) }
-            "odt" -> openStream()?.use { renderOdt(encodedPath, fileName, it) }
+            "pptx" -> openStream()?.use { renderPptx(encodedPath, fileName, it, assetBaseUrl) }
+            "odp" -> openStream()?.use { renderOdp(encodedPath, fileName, it, assetBaseUrl) }
+            "docx" -> openStream()?.use { renderDocx(encodedPath, fileName, it, assetBaseUrl) }
+            "odt" -> openStream()?.use { renderOdt(encodedPath, fileName, it, assetBaseUrl) }
             "xlsx" -> openStream()?.use { renderXlsx(fileName, it) }
             "ods" -> openStream()?.use { renderOds(fileName, it) }
             "csv", "tsv" -> openStream()?.use { renderDelimited(fileName, it, if (ext == "tsv") '\t' else ',') }
             "epub" -> openStream()?.use { renderEpub(encodedPath, fileName, it) }
-            "cbz" -> openStream()?.use { renderCbz(encodedPath, fileName, it) }
+            "cbz" -> openStream()?.use { renderCbz(encodedPath, fileName, it, assetBaseUrl) }
             "zip", "apk", "jar" -> openStream()?.use { renderArchiveIndex(fileName, it) }
             in TEXT_BINARY_EXTENSIONS -> openStream()?.use { renderLegacyOffice(fileName, ext, it) }
             else -> null
@@ -73,7 +74,7 @@ object DocumentPreviewer {
         }
     }
 
-    private fun renderPptx(encodedPath: String, fileName: String, stream: InputStream): String {
+    private fun renderPptx(encodedPath: String, fileName: String, stream: InputStream, assetBaseUrl: String): String {
         val entries = readZipEntries(stream, 24 * 1024 * 1024) { name ->
             name.startsWith("ppt/slides/slide") ||
                 name.startsWith("ppt/slides/_rels/slide") ||
@@ -113,7 +114,7 @@ object DocumentPreviewer {
                 parsed.imageRelIds.forEach { rId ->
                     val target = relMap[rId]
                     if (target != null && isRenderableImagePath(target)) {
-                        val imgUrl = "/api/preview-asset?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
+                        val imgUrl = "$assetBaseUrl?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
                         body.append("<img class='slide-img' src='$imgUrl' loading='lazy' alt=''>")
                     }
                 }
@@ -130,7 +131,7 @@ object DocumentPreviewer {
         return wrapDocShell(fileName, body.toString())
     }
 
-    private fun renderOdp(encodedPath: String, fileName: String, stream: InputStream): String {
+    private fun renderOdp(encodedPath: String, fileName: String, stream: InputStream, assetBaseUrl: String): String {
         val entries = readZipEntries(stream, 16 * 1024 * 1024) { it == "content.xml" }
         val xml = entries["content.xml"] ?: return wrapDocShell(fileName, "<p class='muted'>Empty presentation.</p>")
         val slides = parseOpenDocumentPages(xml)
@@ -144,7 +145,7 @@ object DocumentPreviewer {
                 body.append("<div class='media-row'>")
                 slide.images.forEach { target ->
                     if (isRenderableImagePath(target)) {
-                        val imgUrl = "/api/preview-asset?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
+                        val imgUrl = "$assetBaseUrl?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
                         body.append("<img class='slide-img' src='$imgUrl' loading='lazy' alt=''>")
                     }
                 }
@@ -155,18 +156,18 @@ object DocumentPreviewer {
         return wrapDocShell(fileName, body.toString())
     }
 
-    private fun renderDocx(encodedPath: String, fileName: String, stream: InputStream): String {
+    private fun renderDocx(encodedPath: String, fileName: String, stream: InputStream, assetBaseUrl: String): String {
         val entries = readZipEntries(stream, 20 * 1024 * 1024) {
             it == "word/document.xml" || it == "word/_rels/document.xml.rels"
         }
         val docXml = entries["word/document.xml"]
             ?: return wrapDocShell(fileName, "<div class='paper'><p class='muted'>Unable to parse Word document.</p></div>")
         val relMap = entries["word/_rels/document.xml.rels"]?.let { parseRelationships(it, "word") }.orEmpty()
-        val html = parseDocxXmlToHtml(docXml, relMap, encodedPath)
+        val html = parseDocxXmlToHtml(docXml, relMap, encodedPath, assetBaseUrl)
         return wrapDocShell(fileName, "<article class='paper'>$html</article>")
     }
 
-    private fun renderOdt(encodedPath: String, fileName: String, stream: InputStream): String {
+    private fun renderOdt(encodedPath: String, fileName: String, stream: InputStream, assetBaseUrl: String): String {
         val entries = readZipEntries(stream, 16 * 1024 * 1024) { it == "content.xml" }
         val xml = entries["content.xml"] ?: return wrapDocShell(fileName, "<article class='paper'><p class='muted'>Empty document.</p></article>")
         val pages = parseOpenDocumentPages(xml)
@@ -175,7 +176,7 @@ object DocumentPreviewer {
             p.lines.forEach { sb.append("<p>${esc(it)}</p>") }
             p.images.forEach { img ->
                 if (isRenderableImagePath(img)) {
-                    val imgUrl = "/api/preview-asset?path=$encodedPath&entry=${URLEncoder.encode(img, "UTF-8")}"
+                    val imgUrl = "$assetBaseUrl?path=$encodedPath&entry=${URLEncoder.encode(img, "UTF-8")}"
                     sb.append("<img class='doc-img' src='$imgUrl' loading='lazy' alt=''>")
                 }
             }
@@ -283,7 +284,7 @@ object DocumentPreviewer {
         return wrapDocShell(fileName, sb.toString())
     }
 
-    private fun renderCbz(encodedPath: String, fileName: String, stream: InputStream): String {
+    private fun renderCbz(encodedPath: String, fileName: String, stream: InputStream, assetBaseUrl: String): String {
         val pages = mutableListOf<String>()
         ZipInputStream(stream).use { zis ->
             var count = 0
@@ -299,7 +300,7 @@ object DocumentPreviewer {
         pages.sort()
         val sb = StringBuilder("<div class='deck-meta'>${esc(fileName)} · ${pages.size} pages</div><div class='comic-col'>")
         pages.take(250).forEach { p ->
-            val src = "/api/preview-asset?path=$encodedPath&entry=${URLEncoder.encode(p, "UTF-8")}"
+            val src = "$assetBaseUrl?path=$encodedPath&entry=${URLEncoder.encode(p, "UTF-8")}"
             sb.append("<img class='comic-img' src='$src' loading='lazy' alt='${esc(p)}'>")
         }
         sb.append("</div>")
@@ -412,7 +413,7 @@ object DocumentPreviewer {
         return ParsedSlide(paragraphs, relIds.distinct())
     }
 
-    private fun parseDocxXmlToHtml(xmlBytes: ByteArray, relMap: Map<String, String>, encodedPath: String): String {
+    private fun parseDocxXmlToHtml(xmlBytes: ByteArray, relMap: Map<String, String>, encodedPath: String, assetBaseUrl: String): String {
         val sb = StringBuilder()
         var inTable = false
         var inRow = false
@@ -458,7 +459,7 @@ object DocumentPreviewer {
                         val imgHtml = paraImgs.mapNotNull { rId ->
                             val target = relMap[rId]
                             if (target != null && isRenderableImagePath(target)) {
-                                val src = "/api/preview-asset?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
+                                val src = "$assetBaseUrl?path=$encodedPath&entry=${URLEncoder.encode(target, "UTF-8")}"
                                 "<img class='doc-img' src='$src' loading='lazy' alt=''>"
                             } else null
                         }.joinToString("")

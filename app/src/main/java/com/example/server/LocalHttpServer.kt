@@ -79,6 +79,8 @@ class LocalHttpServer(
     private val onActivity: (TransferActivity) -> Unit = {},
     private val onBytesTransferred: (Long) -> Unit = {},
     private val addressesProvider: () -> List<NetworkAddressInfo> = { NetworkUtils.getLocalAddresses() },
+    private val deviceRegistry: DeviceHubRegistry = DeviceHubRegistry(),
+    private val phoneStartedAtMs: Long = System.currentTimeMillis(),
 ) : Closeable {
 
     private var serverChannel: ServerSocketChannel? = null
@@ -103,7 +105,7 @@ class LocalHttpServer(
     private val transcodeVideoSemaphore = Semaphore(2, true)
     private val audioHlsSemaphore = Semaphore(4, true)
     private val zipSemaphore = Semaphore(3, true)
-    private val previewSemaphore = Semaphore(4, true)
+    private val previewSemaphore = Semaphore(6, true)
     private val speedTestSemaphore = Semaphore(8, true)
     private val readAheadExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "servy-readahead").apply { isDaemon = true }
@@ -135,8 +137,8 @@ class LocalHttpServer(
     )
 
     companion object {
-        private const val MAX_ACTIVE_CONNECTIONS = 96
-        private const val MAX_CONNECTIONS_PER_IP = 20
+        private const val MAX_ACTIVE_CONNECTIONS = 128
+        private const val MAX_CONNECTIONS_PER_IP = 40
         private const val MAX_KEEP_ALIVE_REQUESTS = 10_000
         private const val MAX_HEADERS_COUNT = 64
         private const val MAX_SESSION_TOKENS = 64
@@ -155,7 +157,7 @@ class LocalHttpServer(
         private const val DASHBOARD_CSP =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; " +
-                "connect-src 'self'; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+                "connect-src 'self' ws: wss:; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 
         private val ACTIVE_WEB_EXTS = setOf(
             "html", "htm", "xhtml", "svg", "svgz", "xml", "xsl", "xslt", "mhtml", "mht", "js", "mjs", "swf",
@@ -231,6 +233,7 @@ class LocalHttpServer(
     override fun close() {
         runCatching { acceptJob?.cancel() }
         runCatching { serverChannel?.close() }
+        runCatching { deviceRegistry.closeAllSessions() }
         openClientSockets.forEach { runCatching { it.close() } }
         openClientSockets.clear()
         connectionsPerIp.clear()
@@ -286,12 +289,14 @@ class LocalHttpServer(
                     )
                     rawSocket.soTimeout = 35_000
                     channel.handshake()
+                    val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                     serveConnection(
                         BufferedInputStream(channel.inputStream, 64 * 1024),
                         channel.outputStream,
                         clientIp,
                         isTls = true,
                         socketChannel = null,
+                        setSocketTimeoutMs = timeoutUpdater,
                     )
                     channel.outputStream.close()
                 } else {
@@ -305,12 +310,14 @@ class LocalHttpServer(
                 }
             } else {
                 rawSocket.soTimeout = 35_000
+                val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                 serveConnection(
                     BufferedInputStream(rawIn, 64 * 1024),
                     rawOut,
                     clientIp,
                     isTls = false,
                     socketChannel = clientChannel,
+                    setSocketTimeoutMs = timeoutUpdater,
                 )
             }
         } catch (_: Exception) {
@@ -363,6 +370,7 @@ class LocalHttpServer(
         clientIp: String,
         isTls: Boolean,
         socketChannel: SocketChannel?,
+        setSocketTimeoutMs: (Int) -> Unit,
     ) {
         var requests = 0
         while (requests < MAX_KEEP_ALIVE_REQUESTS) {
@@ -394,6 +402,7 @@ class LocalHttpServer(
                 clientIp = clientIp,
                 isTls = isTls,
                 socketChannel = socketChannel,
+                setSocketTimeoutMs = setSocketTimeoutMs,
             )
             output.flush()
             if (wantClose || !keepAliveAllowed) break
@@ -411,6 +420,7 @@ class LocalHttpServer(
         clientIp: String,
         isTls: Boolean,
         socketChannel: SocketChannel?,
+        setSocketTimeoutMs: (Int) -> Unit,
     ): Boolean {
         val rawContentLength = headers["content-length"]?.trim()
         val contentLength = if (rawContentLength != null) {
@@ -829,6 +839,39 @@ class LocalHttpServer(
                 drainBody(input, contentLength)
                 writeJson(output, 403, MiniJson.obj("error" to "File edits and deletes are restricted to the sharing device"))
                 true
+            }
+
+            method == "GET" && path == "/api/devices" -> {
+                handleGetDevices(query, output)
+            }
+
+            method == "POST" && path == "/api/devices" -> {
+                handleRegisterDevice(input, contentLength, output)
+            }
+
+            method == "POST" && path == "/api/devices/check-ownership" -> {
+                handleCheckDeviceOwnership(input, contentLength, output)
+            }
+
+            method == "POST" && path == "/api/devices/claim" -> {
+                handleClaimDevice(input, contentLength, output)
+            }
+
+            method == "POST" && path == "/api/devices/rename" -> {
+                handleRenameDevice(input, contentLength, output)
+            }
+
+            method == "POST" && path == "/api/devices/remove" -> {
+                handleRemoveDevice(input, contentLength, output)
+            }
+
+            method == "GET" && path == "/ws/host" -> {
+                handleWebSocketHostUpgrade(query, headers, isTls, input, output, setSocketTimeoutMs)
+            }
+
+            path.startsWith("/api/d/") -> {
+                if (contentLength > 0L) drainBody(input, contentLength)
+                dispatchRemoteDevice(method, path, query, headers, output, clientIp)
             }
 
             else -> {
@@ -1751,6 +1794,817 @@ class LocalHttpServer(
         }
     }
 
+    private fun readJsonObjectBody(input: BufferedInputStream, contentLength: Long, maxBytes: Long = 4096L): Map<String, Any?> {
+        val toRead = contentLength.coerceAtMost(maxBytes)
+        val bodyBytes = readFixedBody(input, toRead)
+        if (contentLength > toRead) {
+            drainBody(input, contentLength - toRead)
+        }
+        return runCatching {
+            MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun deviceSnapshotJson(d: DeviceTabSnapshot): String = MiniJson.obj(
+        "id" to d.id,
+        "name" to d.name,
+        "kind" to d.kind,
+        "online" to d.online,
+        "roots" to MiniJson.RawJson(MiniJson.arr(d.roots.map { "\"${MiniJson.escape(it)}\"" })),
+        "createdAtMs" to d.createdAtMs,
+        "lastSeenAtMs" to d.lastSeenAtMs,
+    )
+
+    private fun handleGetDevices(query: Map<String, String>, output: OutputStream): Boolean {
+        val waitRev = query["waitRev"]?.toLongOrNull()
+        if (waitRev != null && waitRev > 0L) {
+            val timeoutMs = (query["timeoutMs"]?.toLongOrNull() ?: 12_000L).coerceIn(0L, 15_000L)
+            deviceRegistry.waitForRevisionChange(waitRev, timeoutMs)
+        }
+        val phoneRoots = storage.listDirectory("/").getOrNull()?.map { it.name } ?: emptyList()
+        val rev = deviceRegistry.revision
+        val tabs = deviceRegistry.listSnapshots(phoneRoots, phoneStartedAtMs)
+        val devicesJson = MiniJson.arr(tabs.map { deviceSnapshotJson(it) })
+        writeJson(
+            output,
+            200,
+            MiniJson.obj(
+                "revision" to rev,
+                "devices" to MiniJson.RawJson(devicesJson),
+            ),
+        )
+        return true
+    }
+
+    private fun handleRegisterDevice(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength)
+        val name = body["name"] as? String ?: ""
+        val kind = body["kind"] as? String ?: "browser"
+        when (val res = deviceRegistry.registerDevice(name, kind)) {
+            is DeviceHubRegistry.RegisterResult.Ok -> {
+                writeJson(
+                    output,
+                    200,
+                    MiniJson.obj(
+                        "device" to MiniJson.RawJson(deviceSnapshotJson(res.snapshot)),
+                        "hostSecret" to res.hostSecret,
+                    ),
+                )
+            }
+            is DeviceHubRegistry.RegisterResult.Err -> {
+                writeJson(output, res.code, MiniJson.obj("error" to res.message))
+            }
+        }
+        return true
+    }
+
+    private fun handleCheckDeviceOwnership(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength, maxBytes = 16_384)
+        val rawMap = body["secrets"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val secrets = LinkedHashMap<String, String>()
+        var count = 0
+        for ((k, v) in rawMap) {
+            if (count >= 24) break
+            val devId = k as? String ?: continue
+            val sec = v as? String ?: continue
+            secrets[devId] = sec
+            count++
+        }
+        val ownedIds = deviceRegistry.filterOwnedDeviceIds(secrets)
+        val ownedJson = MiniJson.arr(ownedIds.map { "\"${MiniJson.escape(it)}\"" })
+        writeJson(output, 200, MiniJson.obj("ownedIds" to MiniJson.RawJson(ownedJson)))
+        return true
+    }
+
+    private fun handleClaimDevice(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength)
+        val deviceId = body["deviceId"] as? String ?: ""
+        val hostSecret = body["hostSecret"] as? String ?: ""
+        when (val res = deviceRegistry.claimOfflineDevice(deviceId, hostSecret)) {
+            is DeviceHubRegistry.ClaimResult.Ok -> {
+                writeJson(
+                    output,
+                    200,
+                    MiniJson.obj(
+                        "device" to MiniJson.RawJson(deviceSnapshotJson(res.snapshot)),
+                        "hostSecret" to res.hostSecret,
+                    ),
+                )
+            }
+            is DeviceHubRegistry.ClaimResult.Err -> {
+                writeJson(output, res.code, MiniJson.obj("error" to res.message))
+            }
+        }
+        return true
+    }
+
+    private fun handleRenameDevice(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength)
+        val deviceId = body["deviceId"] as? String ?: ""
+        val name = body["name"] as? String ?: ""
+        val hostSecret = body["hostSecret"] as? String ?: ""
+        when (val res = deviceRegistry.renameDevice(deviceId, name, hostSecret)) {
+            is DeviceHubRegistry.RegisterResult.Ok -> {
+                writeJson(output, 200, MiniJson.obj("ok" to true, "device" to MiniJson.RawJson(deviceSnapshotJson(res.snapshot))))
+            }
+            is DeviceHubRegistry.RegisterResult.Err -> {
+                writeJson(output, res.code, MiniJson.obj("error" to res.message))
+            }
+        }
+        return true
+    }
+
+    private fun handleRemoveDevice(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength)
+        val deviceId = body["deviceId"] as? String ?: ""
+        val hostSecret = body["hostSecret"] as? String ?: ""
+        when (val res = deviceRegistry.removeDevice(deviceId, hostSecret)) {
+            is DeviceHubRegistry.RegisterResult.Ok -> {
+                writeJson(output, 200, MiniJson.obj("ok" to true))
+            }
+            is DeviceHubRegistry.RegisterResult.Err -> {
+                writeJson(output, res.code, MiniJson.obj("error" to res.message))
+            }
+        }
+        return true
+    }
+
+    private fun handleWebSocketHostUpgrade(
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        isTls: Boolean,
+        input: BufferedInputStream,
+        output: OutputStream,
+        setSocketTimeoutMs: (Int) -> Unit,
+    ): Boolean {
+        if (!isAllowedPostOrigin(headers, isTls)) {
+            writeJson(output, 403, MiniJson.obj("error" to "Cross-origin WebSocket upgrade blocked"))
+            return false
+        }
+        val upgradeHdr = headers["upgrade"]?.trim()
+        val wsKey = headers["sec-websocket-key"]?.trim()
+        if (!"websocket".equals(upgradeHdr, ignoreCase = true) || wsKey.isNullOrBlank()) {
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid WebSocket upgrade headers"))
+            return false
+        }
+        val deviceId = query["deviceId"] ?: ""
+        if (!DeviceHubRegistry.isValidDeviceId(deviceId) ||
+            deviceId == DeviceHubRegistry.PHONE_DEVICE_ID ||
+            deviceRegistry.getSnapshot(deviceId) == null
+        ) {
+            writeJson(output, 404, MiniJson.obj("error" to "Device tab not found"))
+            return false
+        }
+
+        val acceptKey = WebSocketCodec.computeAcceptKey(wsKey)
+        val resp = "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: $acceptKey\r\n" +
+            "Cache-Control: no-store\r\n\r\n"
+        output.write(resp.toByteArray(Charsets.US_ASCII))
+        output.flush()
+
+        val wsSession = WebSocketHostSession(
+            deviceId = deviceId,
+            input = input,
+            output = output,
+            registry = deviceRegistry,
+            setSocketTimeoutMs = setSocketTimeoutMs,
+        )
+        wsSession.runLoop()
+        return false
+    }
+
+    private fun normalizeAndValidateRemotePath(raw: String): String? {
+        if (raw.contains('\u0000') || raw.contains('\\')) return null
+        val segments = raw.split('/').filter { it.isNotEmpty() }
+        for (seg in segments) {
+            if (seg == "." || seg == "..") return null
+        }
+        return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
+    }
+
+    private fun dispatchRemoteDevice(
+        method: String,
+        path: String,
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        output: OutputStream,
+        clientIp: String,
+    ): Boolean {
+        val rest = path.removePrefix("/api/d/")
+        val slashIdx = rest.indexOf('/')
+        if (slashIdx <= 0) {
+            writeJson(output, 404, MiniJson.obj("error" to "Not found"))
+            return true
+        }
+        val deviceId = rest.substring(0, slashIdx)
+        val subRoute = rest.substring(slashIdx)
+        if (!DeviceHubRegistry.isValidDeviceId(deviceId) || deviceId == DeviceHubRegistry.PHONE_DEVICE_ID) {
+            writeJson(output, 404, MiniJson.obj("error" to "Unknown device"))
+            return true
+        }
+        if (method == "POST") {
+            writeJson(output, 403, MiniJson.obj("error" to "Remote devices are read-only"))
+            return true
+        }
+        if (method != "GET" && method != "HEAD") {
+            writeJson(output, 400, MiniJson.obj("error" to "Unsupported method"))
+            return true
+        }
+        val session = deviceRegistry.getActiveSession(deviceId)
+        if (session == null) {
+            writeJson(output, 503, MiniJson.obj("error" to "Device is offline", "offline" to true))
+            return true
+        }
+
+        return when {
+            (method == "GET" || method == "HEAD") && subRoute == "/files" -> {
+                val dirPath = normalizeAndValidateRemotePath(query["path"] ?: "/")
+                if (dirPath == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid path"))
+                    return true
+                }
+                val result = session.listDirectory(dirPath)
+                if (result.isSuccess) {
+                    val listRes = result.getOrThrow()
+                    val arrJson = MiniJson.arr(
+                        listRes.entries.map { entry ->
+                            MiniJson.obj(
+                                "name" to entry.name,
+                                "path" to entry.path,
+                                "isDirectory" to entry.isDirectory,
+                                "size" to entry.size,
+                                "lastModified" to entry.lastModified,
+                                "mimeType" to entry.mimeType,
+                                "mediaKind" to entry.mediaKind,
+                                "isMountRoot" to entry.isMountRoot,
+                            )
+                        }
+                    )
+                    writeJson(
+                        output,
+                        200,
+                        MiniJson.obj(
+                            "path" to listRes.path,
+                            "canWrite" to false,
+                            "readOnly" to true,
+                            "entries" to MiniJson.RawJson(arrJson),
+                        ),
+                    )
+                } else if (deviceRegistry.getActiveSession(deviceId) == null) {
+                    writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                } else {
+                    writeJson(output, 404, MiniJson.obj("error" to (result.exceptionOrNull()?.message ?: "Not found")))
+                }
+                true
+            }
+
+            (method == "GET" || method == "HEAD") && (subRoute == "/stream" || subRoute == "/download") -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                serveRemoteFile(
+                    deviceId = deviceId,
+                    session = session,
+                    filePath = filePath,
+                    rangeHeader = headers["range"],
+                    headOnly = method == "HEAD",
+                    asAttachment = subRoute == "/download",
+                    output = output,
+                    clientIp = clientIp,
+                )
+            }
+
+            method == "GET" && subRoute == "/thumb" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                withPermit(previewSemaphore, 1_500L, output) {
+                    serveRemoteThumbnail(deviceId, session, filePath, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/render-image" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                withPermit(previewSemaphore, 3_000L, output) {
+                    serveRemoteRenderedImage(deviceId, session, filePath, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/preview" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                withPermit(previewSemaphore, 3_000L, output) {
+                    serveRemoteDocumentPreview(deviceId, session, filePath, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/preview-asset" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                val entry = query["entry"] ?: ""
+                if (filePath == null || filePath == "/" || entry.isBlank()) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid parameters"))
+                    return true
+                }
+                withPermit(previewSemaphore, 3_000L, output) {
+                    serveRemotePreviewAsset(deviceId, session, filePath, entry, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/playback-info" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                serveRemotePlaybackInfo(deviceId, session, filePath, output)
+            }
+
+            method == "GET" && subRoute == "/zip" -> {
+                val rawPaths = query["paths"] ?: query["path"] ?: ""
+                val split = rawPaths.split('|').filter { it.isNotBlank() }
+                val validPaths = split.mapNotNull { p ->
+                    normalizeAndValidateRemotePath(p)?.takeIf { it != "/" }
+                }
+                if (split.isEmpty() || validPaths.size != split.size) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid ZIP paths"))
+                    return true
+                }
+                withPermit(zipSemaphore, 3_000L, output) {
+                    serveRemoteZip(deviceId, session, validPaths, output, clientIp)
+                }
+            }
+
+            else -> {
+                writeJson(output, 404, MiniJson.obj("error" to "Not found"))
+                true
+            }
+        }
+    }
+
+    private fun respondRemoteNotFoundOrOffline(deviceId: String, output: OutputStream, msg: String = "File not found"): Boolean {
+        if (deviceRegistry.getActiveSession(deviceId) == null) {
+            writeJson(output, 503, MiniJson.obj("error" to "Device is offline", "offline" to true))
+        } else {
+            writeJson(output, 404, MiniJson.obj("error" to msg))
+        }
+        return true
+    }
+
+    private class RemoteRangeInputStream(
+        private val session: RemoteHostSession,
+        private val filePath: String,
+        private val totalLength: Long,
+        startOffset: Long = 0L,
+    ) : InputStream() {
+        private var pos = startOffset.coerceAtLeast(0L)
+        private var buf: ByteArray? = null
+        private var bufOffset = 0
+        private var firstSlab = true
+        private val single = ByteArray(1)
+
+        override fun read(): Int {
+            val n = read(single, 0, 1)
+            return if (n == -1) -1 else single[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (pos >= totalLength) return -1
+            var active = buf
+            if (active == null || bufOffset >= active.size) {
+                val remaining = totalLength - pos
+                val slabCap = if (firstSlab) 256L * 1024L else 1024L * 1024L
+                firstSlab = false
+                val toFetch = minOf(remaining, slabCap)
+                val fetched = session.readRange(filePath, pos, pos + toFetch - 1L)
+                    ?: throw IOException("Remote device went offline")
+                if (fetched.isEmpty()) return -1
+                active = fetched
+                buf = fetched
+                bufOffset = 0
+            }
+            val avail = active.size - bufOffset
+            val toCopy = minOf(len, avail)
+            System.arraycopy(active, bufOffset, b, off, toCopy)
+            bufOffset += toCopy
+            pos += toCopy
+            return toCopy
+        }
+
+        override fun skip(n: Long): Long {
+            if (n <= 0L || pos >= totalLength) return 0L
+            val actual = minOf(n, totalLength - pos)
+            val active = buf
+            if (active != null) {
+                val availInBuf = (active.size - bufOffset).toLong()
+                if (actual < availInBuf) {
+                    bufOffset += actual.toInt()
+                } else {
+                    buf = null
+                    bufOffset = 0
+                }
+            }
+            pos += actual
+            return actual
+        }
+    }
+
+    private fun serveRemoteFile(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        rangeHeader: String?,
+        headOnly: Boolean,
+        asAttachment: Boolean,
+        output: OutputStream,
+        clientIp: String,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output)
+        }
+        val total = meta.size
+        val mime = meta.mimeType.ifBlank { "application/octet-stream" }
+        val cleanHeaderName = sanitizeHeaderFileName(meta.name)
+        val encodedName = URLEncoder.encode(meta.name, "UTF-8").replace("+", "%20")
+        val activeWeb = !asAttachment && isActiveWebContent(meta.name, mime)
+        val disposition = if (asAttachment) {
+            "attachment; filename=\"$cleanHeaderName\"; filename*=UTF-8''$encodedName"
+        } else {
+            "inline; filename=\"$cleanHeaderName\""
+        }
+
+        val parsedRange = parseByteRange(rangeHeader, total)
+        if (rangeHeader != null && parsedRange == null) {
+            val err = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Content-Range: bytes */$total\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
+                "Content-Length: 0\r\n\r\n"
+            output.write(err.toByteArray(Charsets.US_ASCII))
+            return true
+        }
+
+        val start = parsedRange?.first ?: 0L
+        val end = parsedRange?.second ?: (total - 1L).coerceAtLeast(0L)
+        val contentLen = if (total == 0L) 0L else (end - start + 1L)
+        val statusLine = if (parsedRange != null) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+
+        val sb = StringBuilder()
+        sb.append(statusLine).append("\r\n")
+        sb.append("Content-Type: ").append(mime).append("\r\n")
+        sb.append("Accept-Ranges: bytes\r\n")
+        sb.append("Content-Length: ").append(contentLen).append("\r\n")
+        sb.append("Content-Disposition: ").append(disposition).append("\r\n")
+        if (parsedRange != null) {
+            sb.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(total).append("\r\n")
+        }
+        if (activeWeb) {
+            sb.append("Content-Security-Policy: sandbox; default-src 'none'\r\n")
+        }
+        sb.append("Cache-Control: no-cache\r\n")
+        appendSecurityHeaders(sb, frameOptions = if (asAttachment || activeWeb) "DENY" else "SAMEORIGIN")
+        sb.append("\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+
+        if (!headOnly && contentLen > 0L) {
+            val slabSize = 2L * 1024L * 1024L
+            var pos = start
+            var remaining = contentLen
+            var batchedBytes = 0L
+            var nextFuture: java.util.concurrent.CompletableFuture<ByteArray?>? = null
+            try {
+                if (remaining > 0L) {
+                    val firstSlab = minOf(remaining, slabSize)
+                    nextFuture = session.readRangeAsync(filePath, pos, pos + firstSlab - 1L)
+                }
+                while (remaining > 0L && nextFuture != null) {
+                    val curFuture = nextFuture
+                    val curSlab = minOf(remaining, slabSize)
+                    val nextPos = pos + curSlab
+                    val nextRemaining = remaining - curSlab
+                    nextFuture = if (nextRemaining > 0L) {
+                        val nextSlab = minOf(nextRemaining, slabSize)
+                        session.readRangeAsync(filePath, nextPos, nextPos + nextSlab - 1L)
+                    } else {
+                        null
+                    }
+
+                    val bytes = runCatching {
+                        curFuture.get(25_000L, TimeUnit.MILLISECONDS)
+                    }.getOrNull() ?: throw IOException("Remote device stream interrupted")
+                    if (bytes.isEmpty()) break
+                    val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
+                    output.write(bytes, 0, toWrite)
+                    pos += toWrite
+                    remaining -= toWrite
+                    batchedBytes += toWrite
+                    if (batchedBytes >= 2L * 1024L * 1024L) {
+                        onBytesTransferred(batchedBytes)
+                        batchedBytes = 0L
+                    }
+                }
+            } finally {
+                nextFuture?.cancel(false)
+                if (batchedBytes > 0L) {
+                    onBytesTransferred(batchedBytes)
+                }
+            }
+            if (start == 0L) {
+                recordActivity(
+                    if (asAttachment) "Download" else "Stream",
+                    meta.name,
+                    contentLen,
+                    clientIp,
+                )
+            }
+        }
+        return true
+    }
+
+    private fun serveRemoteThumbnail(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val cacheKey = "r|$deviceId|${meta.path}|${meta.lastModified}|${meta.size}"
+        val cached = thumbCache.get(cacheKey)
+        if (cached != null) {
+            writeBytesResponse(output, 200, "OK", "image/jpeg", cached, mapOf("Cache-Control" to "private, max-age=300"))
+            return true
+        }
+        val generated = runCatching {
+            ImageThumbnailer.createJpegThumbnail(
+                openStream = { RemoteRangeInputStream(session, filePath, meta.size) },
+            )
+        }.getOrNull()
+        if (generated != null && generated.isNotEmpty()) {
+            thumbCache[cacheKey] = generated
+            writeBytesResponse(output, 200, "OK", "image/jpeg", generated, mapOf("Cache-Control" to "private, max-age=300"))
+            return true
+        }
+        if (meta.mediaKind.equals(MediaKind.IMAGE.name, ignoreCase = true)) {
+            return serveRemoteFile(
+                deviceId = deviceId,
+                session = session,
+                filePath = filePath,
+                rangeHeader = null,
+                headOnly = false,
+                asAttachment = false,
+                output = output,
+                clientIp = "thumb",
+            )
+        }
+        writeJson(output, 404, MiniJson.obj("error" to "Thumbnail unavailable"))
+        return true
+    }
+
+    private fun serveRemoteRenderedImage(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val jpeg = runCatching {
+            ImageThumbnailer.renderFullJpeg(openStream = { RemoteRangeInputStream(session, filePath, meta.size) })
+        }.getOrNull()
+        if (jpeg != null && jpeg.isNotEmpty()) {
+            writeBytesResponse(output, 200, "OK", "image/jpeg", jpeg, mapOf("Cache-Control" to "private, max-age=120"))
+            return true
+        }
+        return serveRemoteFile(
+            deviceId = deviceId,
+            session = session,
+            filePath = filePath,
+            rangeHeader = null,
+            headOnly = false,
+            asAttachment = false,
+            output = output,
+            clientIp = "render-image",
+        )
+    }
+
+    private fun serveRemoteDocumentPreview(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val html = runCatching {
+            DocumentPreviewer.buildPreviewHtml(
+                virtualPath = filePath,
+                fileName = meta.name,
+                openStream = { RemoteRangeInputStream(session, filePath, meta.size) },
+                assetBaseUrl = "/api/d/$deviceId/preview-asset",
+            )
+        }.getOrNull()
+        if (html == null) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Preview unavailable")
+        }
+        writeBytesResponse(
+            output,
+            200,
+            "OK",
+            "text/html; charset=utf-8",
+            html.toByteArray(Charsets.UTF_8),
+            extraHeaders = mapOf(
+                "X-Frame-Options" to "SAMEORIGIN",
+                "Content-Security-Policy" to "default-src 'none'; script-src ${DocumentPreviewer.SCRIPT_CSP_SOURCE}; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'",
+            ),
+        )
+        return true
+    }
+
+    private fun serveRemotePreviewAsset(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        entryName: String,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val asset = runCatching {
+            DocumentPreviewer.extractArchiveAsset(entryName) { RemoteRangeInputStream(session, filePath, meta.size) }
+        }.getOrNull()
+        if (asset == null) {
+            writeJson(output, 404, MiniJson.obj("error" to "Asset not found"))
+            return true
+        }
+        writeBytesResponse(
+            output,
+            200,
+            "OK",
+            asset.mimeType,
+            asset.bytes,
+            mapOf(
+                "Cache-Control" to "private, max-age=300",
+                "Content-Security-Policy" to "sandbox; default-src 'none'",
+            ),
+        )
+        return true
+    }
+
+    private fun serveRemotePlaybackInfo(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val encPath = URLEncoder.encode(filePath, "UTF-8")
+        writeJson(
+            output,
+            200,
+            MiniJson.obj(
+                "mode" to "DirectPlay",
+                "reason" to "Direct Play (Remote Device)",
+                "mimeCodec" to "",
+                "videoCodec" to "",
+                "videoMime" to meta.mimeType,
+                "videoBitDepth" to 8,
+                "selectedAudioOrdinal" to -1,
+                "copyAudioDirectly" to false,
+                "durationMs" to 0L,
+                "width" to 0,
+                "height" to 0,
+                "streamUrl" to "/api/d/$deviceId/stream?path=$encPath",
+                "initUrl" to "",
+                "segBaseUrl" to "",
+                "hlsUrl" to "",
+                "segStartsSec" to MiniJson.RawJson("[]"),
+                "segEndsSec" to MiniJson.RawJson("[]"),
+                "audioTracks" to MiniJson.RawJson("[]"),
+                "subtitles" to MiniJson.RawJson("[]"),
+                "chapters" to MiniJson.RawJson("[]"),
+            ),
+        )
+        return true
+    }
+
+    private fun serveRemoteZip(
+        deviceId: String,
+        session: RemoteHostSession,
+        paths: List<String>,
+        output: OutputStream,
+        clientIp: String,
+    ): Boolean {
+        val firstStat = session.stat(paths.first())
+            ?: return respondRemoteNotFoundOrOffline(deviceId, output, "File not found")
+        val baseName = if (paths.size == 1) firstStat.name else "Remote_Files"
+        val safeName = sanitizeHeaderFileName(baseName).ifBlank { "Remote_Files" }
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: application/zip\r\n")
+        sb.append("Content-Disposition: attachment; filename=\"").append(safeName).append(".zip\"\r\n")
+        sb.append("Cache-Control: no-store\r\n")
+        appendSecurityHeaders(sb)
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+
+        val zos = java.util.zip.ZipOutputStream(BufferedOutputStream(output, 64 * 1024))
+        val seenEntries = HashSet<String>()
+        var count = 0
+        val buf = ByteArray(256 * 1024)
+
+        fun addRemoteEntry(meta: RemoteFileMeta, zipName: String, depth: Int) {
+            if (depth > 24 || count >= 10_000) return
+            if (meta.isDirectory) {
+                val folderKey = zipName.trimEnd('/') + "/"
+                if (seenEntries.add(folderKey)) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(folderKey))
+                    zos.closeEntry()
+                    count++
+                }
+                val children = session.listDirectory(meta.path).getOrNull()?.entries ?: return
+                for (child in children) {
+                    if (count >= 10_000) break
+                    addRemoteEntry(child, folderKey + child.name, depth + 1)
+                }
+            } else {
+                if (!seenEntries.add(zipName)) return
+                count++
+                val entry = java.util.zip.ZipEntry(zipName)
+                if (meta.lastModified > 0L) entry.time = meta.lastModified
+                zos.putNextEntry(entry)
+                RemoteRangeInputStream(session, meta.path, meta.size).use { ins ->
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+
+        try {
+            for (p in paths) {
+                if (count >= 10_000) break
+                val st = session.stat(p) ?: continue
+                addRemoteEntry(st, st.name, 0)
+            }
+            zos.finish()
+            zos.flush()
+        } catch (_: Throwable) {
+            // Stream closed or device went offline
+        }
+        output.flush()
+        recordActivity("Download ZIP", "$safeName.zip", 0L, clientIp)
+        return false
+    }
+
     private class ChunkedInputStream(private val source: InputStream) : InputStream() {
         private var currentChunkRemaining = 0
         private var finished = false
@@ -2302,7 +3156,11 @@ class LocalHttpServer(
             401 -> "Unauthorized"
             403 -> "Forbidden"
             404 -> "Not Found"
+            409 -> "Conflict"
+            415 -> "Unsupported Media Type"
+            416 -> "Range Not Satisfiable"
             429 -> "Too Many Requests"
+            503 -> "Service Unavailable"
             else -> "Bad Request"
         }
         writeBytesResponse(output, code, reason, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8), extraHeaders)
