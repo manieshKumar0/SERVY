@@ -4161,8 +4161,7 @@ function mountAudioStage(stage, item, streamUrl) {
   el('audioEl').src = '';
   el('audioBar').classList.add('hidden');
   const ext = fileExt(item.name);
-  const isRemoteDev = state.activeDeviceId !== 'phone';
-  const useTranscodeInitially = !isRemoteDev && TRANSCODE_AUDIO_EXTS.has(ext);
+  const useTranscodeInitially = TRANSCODE_AUDIO_EXTS.has(ext);
   const audioUrl = useTranscodeInitially
     ? apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
     : streamUrl;
@@ -4188,7 +4187,7 @@ function mountAudioStage(stage, item, streamUrl) {
     '</div>';
 
   const a = el('modalAudioEl');
-  let triedBridge = useTranscodeInitially || isRemoteDev;
+  let triedBridge = useTranscodeInitially;
   a.src = audioUrl;
   a.onerror = () => {
     if (!triedBridge) {
@@ -5555,18 +5554,17 @@ function mountVlcPlayer(item, url) {
 
   v.onerror = () => {
     if (vlc.gen !== myVlcGen || vlc.itemPath !== item.path) return;
-    const isRemoteDev = state.activeDeviceId !== 'phone';
-    if (!isRemoteDev && vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
+    if (vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
       showOsd('Switching to Direct Stream...');
       requestPlanAndStart(v.currentTime || 0, false, false);
       return;
     }
-    if (!isRemoteDev && vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
+    if (vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
       showOsd('Switching to Hardware Transcode...');
       requestPlanAndStart(v.currentTime || 0, true, true);
       return;
     }
-    if (!isRemoteDev && !vlc.useCompatVideo) {
+    if (!vlc.useCompatVideo) {
       stopMseEngine();
       vlc.useCompatVideo = true;
       vlc.backend = 'pcm-legacy';
@@ -5617,8 +5615,7 @@ function playAudioAt(idx) {
   el('audioDownloadBtn').onclick = e => requestDownloadConfirm(item, barDlUrl, e);
   const audio = el('audioEl');
   const ext = fileExt(item.name);
-  const isRemoteDev = state.activeDeviceId !== 'phone';
-  let triedBridge = isRemoteDev || TRANSCODE_AUDIO_EXTS.has(ext);
+  let triedBridge = TRANSCODE_AUDIO_EXTS.has(ext);
   audio.onerror = () => {
     if (!triedBridge) {
       triedBridge = true;
@@ -5626,7 +5623,7 @@ function playAudioAt(idx) {
       audio.play().catch(() => {});
     }
   };
-  audio.src = (!isRemoteDev && TRANSCODE_AUDIO_EXTS.has(ext))
+  audio.src = TRANSCODE_AUDIO_EXTS.has(ext)
     ? apiUrl('/audio-stream?path=' + encodeURIComponent(item.path) + '&track=0&t=0')
     : apiUrl('/stream?path=' + encodeURIComponent(item.path));
   audio.play().catch(() => {});
@@ -5902,6 +5899,7 @@ const hostState = {
   wakeLock: null,
   rootsByDevice: {},
   fsaDirCache: new Map(),
+  fsaFileCache: new Map(),
   ownedDeviceIds: new Set(),
   lastError: '',
 };
@@ -5997,6 +5995,7 @@ function addHostRootObject(devId, rootObj) {
   if (!hostState.rootsByDevice[devId]) hostState.rootsByDevice[devId] = [];
   hostState.rootsByDevice[devId].push(rootObj);
   hostState.fsaDirCache.clear();
+  hostState.fsaFileCache.clear();
   hostState.lastError = '';
   saveHostRootsToIdb(devId);
   if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
@@ -6020,6 +6019,7 @@ function removeHostRootAt(devId, idx) {
   if (!list || idx < 0 || idx >= list.length) return;
   list.splice(idx, 1);
   hostState.fsaDirCache.clear();
+  hostState.fsaFileCache.clear();
   saveHostRootsToIdb(devId);
   if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
     try {
@@ -6264,6 +6264,8 @@ async function hostStat(devId, vp) {
       try {
         const fh = await parent.getFileHandle(leaf);
         const f = await fh.getFile();
+        if (hostState.fsaFileCache.size > 64) hostState.fsaFileCache.clear();
+        hostState.fsaFileCache.set(devId + '|' + cleanPath, { handle: fh, file: f, ts: Date.now() });
         const mime = guessHostMime(leaf, f.type);
         return {
           name: leaf,
@@ -6320,14 +6322,34 @@ async function hostReadRange(devId, vp, start, endInclusive) {
   const root = roots.find(r => r.name === segs[0]);
   if (!root) return null;
   const subSegs = segs.slice(1);
+  const cleanPath = '/' + segs.join('/');
+  const cacheKey = devId + '|' + cleanPath;
   let file = null;
   if (root.kind === 'fsa') {
-    try {
-      const parent = await resolveFsaDir(devId, root, subSegs.slice(0, -1));
-      const fh = await parent.getFileHandle(subSegs[subSegs.length - 1]);
-      file = await fh.getFile();
-    } catch (_) {
-      return null;
+    const now = Date.now();
+    let cached = hostState.fsaFileCache.get(cacheKey);
+    if (cached && cached.file && (now - cached.ts) < 10000) {
+      file = cached.file;
+    } else if (cached && cached.handle) {
+      try {
+        file = await cached.handle.getFile();
+        cached.file = file;
+        cached.ts = now;
+      } catch (_) {
+        hostState.fsaFileCache.delete(cacheKey);
+        cached = null;
+      }
+    }
+    if (!file) {
+      try {
+        const parent = await resolveFsaDir(devId, root, subSegs.slice(0, -1));
+        const fh = await parent.getFileHandle(subSegs[subSegs.length - 1]);
+        file = await fh.getFile();
+        if (hostState.fsaFileCache.size > 64) hostState.fsaFileCache.clear();
+        hostState.fsaFileCache.set(cacheKey, { handle: fh, file: file, ts: now });
+      } catch (_) {
+        return null;
+      }
     }
   } else {
     file = root.files.get(subSegs.join('/')) || null;
@@ -6336,7 +6358,14 @@ async function hostReadRange(devId, vp, start, endInclusive) {
   const s = Math.max(0, Number(start) || 0);
   if (s >= file.size) return new ArrayBuffer(0);
   const e = Math.min(file.size - 1, Math.max(s, Number(endInclusive) || s));
-  return await file.slice(s, e + 1).arrayBuffer();
+  try {
+    return await file.slice(s, e + 1).arrayBuffer();
+  } catch (_) {
+    if (root.kind === 'fsa') {
+      hostState.fsaFileCache.delete(cacheKey);
+    }
+    return null;
+  }
 }
 
 async function ensureHostPermissions(devId) {
@@ -6541,6 +6570,7 @@ function cleanupHostSocketState() {
     hostState.wakeLock = null;
   }
   hostState.fsaDirCache.clear();
+  hostState.fsaFileCache.clear();
   hostState.ws = null;
   hostState.connected = false;
   hostState.connecting = false;

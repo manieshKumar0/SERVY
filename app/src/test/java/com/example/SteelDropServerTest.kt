@@ -19,6 +19,7 @@ import com.example.server.MkvCuePoint
 import com.example.server.PlaybackMode
 import com.example.server.PlaybackPlanner
 import com.example.server.ServerConfig
+import com.example.server.WebDashboardHtml
 import com.example.storage.StorageMount
 import com.example.storage.VirtualStorage
 import org.junit.Assert.assertArrayEquals
@@ -1960,6 +1961,7 @@ class SteelDropServerTest {
             canWriteProvider = { true },
             deviceRegistry = registry,
         )
+        server.remoteMediaBridge.extraMimeDecodable = { it.equals("audio/ac3", ignoreCase = true) }
         server.start()
         val port = server.actualPort
 
@@ -2088,9 +2090,106 @@ class SteelDropServerTest {
             )
             Thread.sleep(60)
 
-            // Prepare deterministic remote test files (2.5 MB multi-slab binary + active SVG)
+            // Prepare deterministic remote test files (2.5 MB multi-slab binary + active SVG + realistic MKV with H.264 + AC-3 5.1 + Subtitles)
             val movieBytes = ByteArray(2600 * 1024) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
             val svgBytes = "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".toByteArray(Charsets.UTF_8)
+
+            val remoteMkvBytes = run {
+                fun ebmlSizeVint(len: Int): ByteArray = when {
+                    len < 127 -> byteArrayOf((0x80 or len).toByte())
+                    else -> byteArrayOf((0x40 or (len ushr 8)).toByte(), (len and 0xFF).toByte())
+                }
+                fun el(idBytes: ByteArray, body: ByteArray): ByteArray = ByteArrayOutputStream().apply {
+                    write(idBytes); write(ebmlSizeVint(body.size)); write(body)
+                }.toByteArray()
+                fun uintEl(idBytes: ByteArray, value: Long): ByteArray {
+                    val buf = ByteArrayOutputStream()
+                    var started = false
+                    for (shift in 56 downTo 0 step 8) {
+                        val b = ((value ushr shift) and 0xFF).toInt()
+                        if (b != 0 || started || shift == 0) {
+                            buf.write(b); started = true
+                        }
+                    }
+                    return el(idBytes, buf.toByteArray())
+                }
+                fun concat(vararg chunks: ByteArray): ByteArray = ByteArrayOutputStream().apply {
+                    chunks.forEach { write(it) }
+                }.toByteArray()
+
+                val sps = byteArrayOf(0x67, 0x64, 0x00, 0x28, 0xAC.toByte(), 0xD9.toByte())
+                val pps = byteArrayOf(0x68, 0xEE.toByte(), 0x3C, 0x80.toByte())
+                val avcC = Fmp4Muxer.buildAvcCFromAnnexB(byteArrayOf(0, 0, 0, 1) + sps + byteArrayOf(0, 0, 0, 1) + pps)
+                val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+                val durBytes = java.nio.ByteBuffer.allocate(4).putFloat(90_000f).array()
+                val info = el(
+                    byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+                    concat(uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L), el(byteArrayOf(0x44, 0x89.toByte()), durBytes)),
+                )
+                val videoEntry = el(
+                    byteArrayOf(0xAE.toByte()),
+                    concat(
+                        uintEl(byteArrayOf(0xD7.toByte()), 1),
+                        uintEl(byteArrayOf(0x83.toByte()), 1),
+                        el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                        el(byteArrayOf(0x63, 0xA2.toByte()), avcC),
+                        el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1920), uintEl(byteArrayOf(0xBA.toByte()), 1080))),
+                    ),
+                )
+                val ac3Entry = el(
+                    byteArrayOf(0xAE.toByte()),
+                    concat(
+                        uintEl(byteArrayOf(0xD7.toByte()), 2),
+                        uintEl(byteArrayOf(0x83.toByte()), 2),
+                        el(byteArrayOf(0x86.toByte()), "A_AC3".toByteArray()),
+                        el(byteArrayOf(0x22, 0xB5.toByte(), 0x9C.toByte()), "hin".toByteArray()),
+                        el(byteArrayOf(0x53, 0x6E), "Hindi DDP 5.1".toByteArray()),
+                        el(byteArrayOf(0xE1.toByte()), uintEl(byteArrayOf(0x9F.toByte()), 6)),
+                    ),
+                )
+                val subEntry = el(
+                    byteArrayOf(0xAE.toByte()),
+                    concat(
+                        uintEl(byteArrayOf(0xD7.toByte()), 3),
+                        uintEl(byteArrayOf(0x83.toByte()), 17),
+                        el(byteArrayOf(0x86.toByte()), "S_TEXT/UTF8".toByteArray()),
+                        el(byteArrayOf(0x22, 0xB5.toByte(), 0x9C.toByte()), "eng".toByteArray()),
+                    ),
+                )
+                val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, ac3Entry, subEntry))
+                val chapAtom = el(
+                    byteArrayOf(0xB6.toByte()),
+                    concat(
+                        uintEl(byteArrayOf(0x91.toByte()), 10_000_000_000L),
+                        el(byteArrayOf(0x80.toByte()), el(byteArrayOf(0x85.toByte()), "Chapter 1".toByteArray())),
+                    ),
+                )
+                val chapters = el(byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70), el(byteArrayOf(0x45, 0xB9.toByte()), chapAtom))
+                val vidPayload = concat(byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x00, 0x00, 0x00, 0x02, 0x65, 0x01))
+                val subPayload = concat(byteArrayOf(0x83.toByte(), 0x00, 0x00, 0x00), "Remote subtitle cue".toByteArray())
+                val blockGroup = el(
+                    byteArrayOf(0xA0.toByte()),
+                    concat(el(byteArrayOf(0xA1.toByte()), subPayload), uintEl(byteArrayOf(0x9B.toByte()), 3000L)),
+                )
+                val cluster = el(
+                    byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75),
+                    concat(uintEl(byteArrayOf(0xE7.toByte()), 0L), el(byteArrayOf(0xA3.toByte()), vidPayload), blockGroup),
+                )
+                val clusterRelOffset = (info.size + tracks.size + chapters.size).toLong()
+                val cuePoint = el(
+                    byteArrayOf(0xBB.toByte()),
+                    concat(
+                        uintEl(byteArrayOf(0xB3.toByte()), 0L),
+                        el(
+                            byteArrayOf(0xB7.toByte()),
+                            concat(uintEl(byteArrayOf(0xF7.toByte()), 1L), uintEl(byteArrayOf(0xF1.toByte()), clusterRelOffset)),
+                        ),
+                    ),
+                )
+                val cues = el(byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6B), cuePoint)
+                val segment = el(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), concat(info, tracks, chapters, cluster, cues))
+                concat(header, segment)
+            }
 
             // 8. Connect real WS tunnel with valid hostSecret + run mock browser host RPC responder
             val wsSock = java.net.Socket("127.0.0.1", port)
@@ -2150,7 +2249,8 @@ class SteelDropServerTest {
                                         val entriesJson = when (reqPath) {
                                             "/Work" -> """[
                                                 {"name":"movie.bin","path":"/Work/movie.bin","isDirectory":false,"size":${movieBytes.size},"lastModified":1700000000000,"mimeType":"application/octet-stream","mediaKind":"OTHER","isMountRoot":false},
-                                                {"name":"evil.svg","path":"/Work/evil.svg","isDirectory":false,"size":${svgBytes.size},"lastModified":1700000000000,"mimeType":"image/svg+xml","mediaKind":"IMAGE","isMountRoot":false}
+                                                {"name":"evil.svg","path":"/Work/evil.svg","isDirectory":false,"size":${svgBytes.size},"lastModified":1700000000000,"mimeType":"image/svg+xml","mediaKind":"IMAGE","isMountRoot":false},
+                                                {"name":"feature.mkv","path":"/Work/feature.mkv","isDirectory":false,"size":${remoteMkvBytes.size},"lastModified":1700000000000,"mimeType":"video/x-matroska","mediaKind":"VIDEO","isMountRoot":false}
                                             ]"""
                                             "/" -> """[{"name":"Work","path":"/Work","isDirectory":true,"size":0,"lastModified":1700000000000,"mimeType":"inode/directory","mediaKind":"OTHER","isMountRoot":true}]"""
                                             else -> null
@@ -2166,6 +2266,7 @@ class SteelDropServerTest {
                                         val entryJson = when (reqPath) {
                                             "/Work/movie.bin" -> """{"name":"movie.bin","path":"/Work/movie.bin","isDirectory":false,"size":${movieBytes.size},"lastModified":1700000000000,"mimeType":"application/octet-stream","mediaKind":"OTHER","isMountRoot":false}"""
                                             "/Work/evil.svg" -> """{"name":"evil.svg","path":"/Work/evil.svg","isDirectory":false,"size":${svgBytes.size},"lastModified":1700000000000,"mimeType":"image/svg+xml","mediaKind":"IMAGE","isMountRoot":false}"""
+                                            "/Work/feature.mkv" -> """{"name":"feature.mkv","path":"/Work/feature.mkv","isDirectory":false,"size":${remoteMkvBytes.size},"lastModified":1700000000000,"mimeType":"video/x-matroska","mediaKind":"VIDEO","isMountRoot":false}"""
                                             else -> null
                                         }
                                         val reply = if (entryJson != null) {
@@ -2181,6 +2282,7 @@ class SteelDropServerTest {
                                         val src = when (reqPath) {
                                             "/Work/movie.bin" -> movieBytes
                                             "/Work/evil.svg" -> svgBytes
+                                            "/Work/feature.mkv" -> remoteMkvBytes
                                             else -> null
                                         }
                                         if (src == null || start < 0 || start >= src.size) {
@@ -2297,6 +2399,62 @@ class SteelDropServerTest {
             assertTrue(rfBody.contains("\"readOnly\":true"))
             assertTrue(rfBody.contains("movie.bin"))
 
+            // 10b. Remote /playback-info, /hls/init.mp4, /hls/playlist.m3u8, /subtitles, and traversal protection
+            val pbConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/playback-info?path=%2FWork%2Ffeature.mkv&mse=1&avc=1").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, pbConn.responseCode)
+            val pbBody = pbConn.inputStream.bufferedReader().readText()
+            pbConn.disconnect()
+            val pbObj = MiniJson.parseObject(pbBody)
+            assertEquals("Remux", pbObj["mode"])
+            assertEquals("H.264", pbObj["videoCodec"])
+            assertTrue((pbObj["initUrl"] as String).startsWith("/api/d/$laptopId/hls/init.mp4"))
+            assertTrue((pbObj["segBaseUrl"] as String).startsWith("/api/d/$laptopId/hls/seg.m4s"))
+            assertTrue((pbObj["hlsUrl"] as String).startsWith("/api/d/$laptopId/hls/playlist.m3u8"))
+            val pbAudioTracks = (pbObj["audioTracks"] as List<*>).map { it as Map<*, *> }
+            assertEquals(1, pbAudioTracks.size)
+            assertEquals("AC-3", pbAudioTracks[0]["codecLabel"])
+            assertEquals(true, pbAudioTracks[0]["serverDecodable"])
+            assertEquals(false, pbAudioTracks[0]["browserNative"])
+
+            val initConn = (URL("http://127.0.0.1:$port${pbObj["initUrl"]}").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, initConn.responseCode)
+            assertEquals("video/mp4", initConn.getHeaderField("Content-Type"))
+            val initBytes = initConn.inputStream.readBytes()
+            initConn.disconnect()
+            assertEquals("ftyp", String(initBytes, 4, 4, Charsets.US_ASCII))
+            assertTrue(String(initBytes, Charsets.ISO_8859_1).contains("mp4a"))
+
+            val hlsConn = (URL("http://127.0.0.1:$port${pbObj["hlsUrl"]}").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, hlsConn.responseCode)
+            val hlsM3u8 = hlsConn.inputStream.bufferedReader().readText()
+            hlsConn.disconnect()
+            assertTrue(hlsM3u8.contains("/api/d/$laptopId/hls/init.mp4"))
+            assertTrue(hlsM3u8.contains("/api/d/$laptopId/hls/seg.m4s"))
+
+            val subConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/subtitles?path=%2FWork%2Ffeature.mkv&track=3").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, subConn.responseCode)
+            val subVtt = subConn.inputStream.bufferedReader().readText()
+            subConn.disconnect()
+            assertTrue(subVtt.startsWith("WEBVTT"))
+            assertTrue(subVtt.contains("Remote subtitle cue"))
+
+            val badSubPathConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/subtitles?path=%2FWork%2Ffeature.mkv&subPath=%2FWork%2F..%2Fsecret.srt").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(400, badSubPathConn.responseCode)
+            badSubPathConn.disconnect()
+
+            val dashHtml = WebDashboardHtml.HTML
+            assertFalse("Remote playback must not be blocked from Remux fallback", dashHtml.contains("!isRemoteDev && vlc.backend === 'direct'"))
+
             // 11. Multi-slab (>2 MB) pipelined download + Range stream on /api/d/{id}/stream return exact bytes
             val fullDlConn = (URL("http://127.0.0.1:$port/api/d/$laptopId/download?path=%2FWork%2Fmovie.bin").openConnection() as HttpURLConnection).apply {
                 setRequestProperty("Cookie", cookie)
@@ -2340,7 +2498,7 @@ class SteelDropServerTest {
             assertEquals(403, remoteMkdirConn.responseCode)
             remoteMkdirConn.disconnect()
 
-            // 13. Closing WS transitions device offline and remote /files returns 503
+            // 13. Closing WS transitions device offline and remote endpoints return 503
             wsSock.close()
             responderThread.join(2000)
             var wentOffline = false
@@ -2358,6 +2516,12 @@ class SteelDropServerTest {
             }
             assertEquals(503, afterClose.responseCode)
             afterClose.disconnect()
+
+            val offlinePb = (URL("http://127.0.0.1:$port/api/d/$laptopId/playback-info?path=%2FWork%2Ffeature.mkv").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(503, offlinePb.responseCode)
+            offlinePb.disconnect()
 
             // 14. Persistence: reloading registry from disk preserves renamed tab & rotates secret only when valid owner secret is supplied
             val reloadedRegistry = DeviceHubRegistry(persistFile = persistFile)

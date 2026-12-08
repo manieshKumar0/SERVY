@@ -8,7 +8,7 @@ import androidx.media3.decoder.ffmpeg.FfmpegPcmBridge
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
 import kotlin.math.min
 
 /**
@@ -18,7 +18,7 @@ import kotlin.math.min
 internal object MkvAudioDemuxer {
 
     fun streamAudioAsWav(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         trackIndex: Int?,
         startSeconds: Double,
@@ -102,7 +102,7 @@ internal object MkvAudioDemuxer {
     }
 
     private fun streamWithMediaCodec(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         chosen: MkvTrackDetails,
         mime: String,
@@ -208,7 +208,7 @@ internal object MkvAudioDemuxer {
     }
 
     private fun streamRawMkvAudio(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         track: MkvTrackDetails,
         startOffset: Long,
@@ -362,14 +362,14 @@ internal object MkvAudioDemuxer {
     }
 
     internal fun findSeekOffsetPublic(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         targetUs: Long,
         fileSize: Long,
     ): Long = findSeekOffset(channel, meta, targetUs, fileSize)
 
     private fun findSeekOffset(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         targetUs: Long,
         fileSize: Long,
@@ -400,7 +400,7 @@ internal object MkvAudioDemuxer {
         return lastGoodCluster
     }
 
-    private fun peekClusterTimecode(channel: FileChannel, start: Long, end: Long): Long? {
+    private fun peekClusterTimecode(channel: SeekableByteChannel, start: Long, end: Long): Long? {
         var pos = start
         var limit = 0
         while (pos < end && limit++ < 8) {
@@ -431,7 +431,7 @@ internal object MkvAudioDemuxer {
     }
 
     internal fun iteratePacketsPublic(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         track: MkvTrackDetails,
         startOffset: Long,
@@ -448,7 +448,7 @@ internal object MkvAudioDemuxer {
     }
 
     private fun iterateMkvAudioPackets(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         track: MkvTrackDetails,
         startOffset: Long,
@@ -515,7 +515,7 @@ internal object MkvAudioDemuxer {
     }
 
     private fun extractLacedFramesIfTrack(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         dataOffset: Long,
         size: Long,
         targetTrack: Long,

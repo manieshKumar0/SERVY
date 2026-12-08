@@ -107,6 +107,7 @@ class LocalHttpServer(
     private val zipSemaphore = Semaphore(3, true)
     private val previewSemaphore = Semaphore(6, true)
     private val speedTestSemaphore = Semaphore(8, true)
+    internal val remoteMediaBridge by lazy { RemoteMediaBridge() }
     private val readAheadExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "servy-readahead").apply { isDaemon = true }
     }
@@ -2144,13 +2145,99 @@ class LocalHttpServer(
                 }
             }
 
+            method == "GET" && subRoute == "/media-info" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                serveRemoteMediaInfo(deviceId, session, filePath, output)
+            }
+
+            method == "GET" && subRoute == "/audio-stream" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                val trackIndex = query["track"]?.toIntOrNull()
+                val trackNumber = query["trackNum"]?.toLongOrNull()
+                val audioOrdinal = query["ordinal"]?.toIntOrNull()
+                val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                withPermit(audioHlsSemaphore, 3_000L, output) {
+                    serveRemoteAudioStream(deviceId, session, filePath, trackIndex, trackNumber, audioOrdinal, startSec, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/video-compat" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                withPermit(transcodeVideoSemaphore, 3_000L, output) {
+                    serveRemoteVideoCompat(deviceId, session, filePath, startSec, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/subtitles" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                val rawSubPath = query["subPath"]
+                val cleanSubPath = if (!rawSubPath.isNullOrBlank()) {
+                    normalizeAndValidateRemotePath(rawSubPath)?.takeIf { it != "/" } ?: run {
+                        writeJson(output, 400, MiniJson.obj("error" to "Invalid subtitle path"))
+                        return true
+                    }
+                } else {
+                    null
+                }
+                val trackNum = query["track"]?.toLongOrNull()
+                serveRemoteSubtitles(deviceId, session, filePath, trackNum, cleanSubPath, output)
+            }
+
             method == "GET" && subRoute == "/playback-info" -> {
                 val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
                 if (filePath == null || filePath == "/") {
                     writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
                     return true
                 }
-                serveRemotePlaybackInfo(deviceId, session, filePath, output)
+                serveRemotePlaybackInfo(deviceId, session, filePath, query, output)
+            }
+
+            method == "GET" && subRoute == "/hls/playlist.m3u8" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                serveRemoteHlsPlaylist(deviceId, session, filePath, query, output)
+            }
+
+            method == "GET" && subRoute == "/hls/init.mp4" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                withPermit(audioHlsSemaphore, 3_000L, output) {
+                    serveRemoteHlsInit(deviceId, session, filePath, query, output)
+                }
+            }
+
+            method == "GET" && subRoute == "/hls/seg.m4s" -> {
+                val filePath = normalizeAndValidateRemotePath(query["path"] ?: "")
+                if (filePath == null || filePath == "/") {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                withPermit(audioHlsSemaphore, 4_000L, output) {
+                    serveRemoteHlsSegment(deviceId, session, filePath, query, output)
+                }
             }
 
             method == "GET" && subRoute == "/zip" -> {
@@ -2301,40 +2388,81 @@ class LocalHttpServer(
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
 
         if (!headOnly && contentLen > 0L) {
-            val slabSize = 2L * 1024L * 1024L
             var pos = start
             var remaining = contentLen
             var batchedBytes = 0L
             var nextFuture: java.util.concurrent.CompletableFuture<ByteArray?>? = null
             try {
-                if (remaining > 0L) {
-                    val firstSlab = minOf(remaining, slabSize)
-                    nextFuture = session.readRangeAsync(filePath, pos, pos + firstSlab - 1L)
-                }
-                while (remaining > 0L && nextFuture != null) {
-                    val curFuture = nextFuture
-                    val curSlab = minOf(remaining, slabSize)
-                    val nextPos = pos + curSlab
-                    val nextRemaining = remaining - curSlab
-                    nextFuture = if (nextRemaining > 0L) {
-                        val nextSlab = minOf(nextRemaining, slabSize)
-                        session.readRangeAsync(filePath, nextPos, nextPos + nextSlab - 1L)
-                    } else {
-                        null
-                    }
-
-                    val bytes = runCatching {
-                        curFuture.get(25_000L, TimeUnit.MILLISECONDS)
-                    }.getOrNull() ?: throw IOException("Remote device stream interrupted")
-                    if (bytes.isEmpty()) break
+                if (!asAttachment && parsedRange != null && contentLen <= 2L * 1024L * 1024L) {
+                    // Exact small media probe/seek range: fetch single slab without speculative read-ahead
+                    val bytes = session.readRange(filePath, pos, pos + contentLen - 1L)
+                        ?: throw IOException("Remote device stream interrupted")
                     val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
-                    output.write(bytes, 0, toWrite)
-                    pos += toWrite
-                    remaining -= toWrite
-                    batchedBytes += toWrite
-                    if (batchedBytes >= 2L * 1024L * 1024L) {
-                        onBytesTransferred(batchedBytes)
-                        batchedBytes = 0L
+                    if (toWrite > 0) {
+                        output.write(bytes, 0, toWrite)
+                        batchedBytes += toWrite
+                    }
+                } else if (!asAttachment) {
+                    // Open-ended media stream: start with a lightweight 256 KB first slab without premature prefetch,
+                    // then ramp slab sizes (512 KB -> 1 MB -> 2 MB) once the client keeps reading.
+                    val ladder = longArrayOf(256L * 1024L, 512L * 1024L, 1024L * 1024L, 2L * 1024L * 1024L)
+                    var slabIdx = 0
+                    while (remaining > 0L) {
+                        val curSlab = minOf(remaining, ladder[slabIdx])
+                        val curFuture = nextFuture ?: session.readRangeAsync(filePath, pos, pos + curSlab - 1L)
+                        nextFuture = null
+
+                        val bytes = runCatching {
+                            curFuture.get(25_000L, TimeUnit.MILLISECONDS)
+                        }.getOrNull() ?: throw IOException("Remote device stream interrupted")
+                        if (bytes.isEmpty()) break
+                        val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
+                        output.write(bytes, 0, toWrite)
+                        pos += toWrite
+                        remaining -= toWrite
+                        batchedBytes += toWrite
+                        if (batchedBytes >= 1024L * 1024L) {
+                            onBytesTransferred(batchedBytes)
+                            batchedBytes = 0L
+                        }
+                        if (remaining > 0L) {
+                            if (slabIdx < ladder.lastIndex) slabIdx++
+                            val nextSlab = minOf(remaining, ladder[slabIdx])
+                            nextFuture = session.readRangeAsync(filePath, pos, pos + nextSlab - 1L)
+                        }
+                    }
+                } else {
+                    // Explicit attachment download: keep 2 MB double-buffered pipelining for peak speed
+                    val slabSize = 2L * 1024L * 1024L
+                    if (remaining > 0L) {
+                        val firstSlab = minOf(remaining, slabSize)
+                        nextFuture = session.readRangeAsync(filePath, pos, pos + firstSlab - 1L)
+                    }
+                    while (remaining > 0L && nextFuture != null) {
+                        val curFuture = nextFuture
+                        val curSlab = minOf(remaining, slabSize)
+                        val nextPos = pos + curSlab
+                        val nextRemaining = remaining - curSlab
+                        nextFuture = if (nextRemaining > 0L) {
+                            val nextSlab = minOf(nextRemaining, slabSize)
+                            session.readRangeAsync(filePath, nextPos, nextPos + nextSlab - 1L)
+                        } else {
+                            null
+                        }
+
+                        val bytes = runCatching {
+                            curFuture.get(25_000L, TimeUnit.MILLISECONDS)
+                        }.getOrNull() ?: throw IOException("Remote device stream interrupted")
+                        if (bytes.isEmpty()) break
+                        val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
+                        output.write(bytes, 0, toWrite)
+                        pos += toWrite
+                        remaining -= toWrite
+                        batchedBytes += toWrite
+                        if (batchedBytes >= 2L * 1024L * 1024L) {
+                            onBytesTransferred(batchedBytes)
+                            batchedBytes = 0L
+                        }
                     }
                 }
             } finally {
@@ -2493,7 +2621,7 @@ class LocalHttpServer(
         return true
     }
 
-    private fun serveRemotePlaybackInfo(
+    private fun serveRemoteMediaInfo(
         deviceId: String,
         session: RemoteHostSession,
         filePath: String,
@@ -2503,34 +2631,483 @@ class LocalHttpServer(
         if (meta == null || meta.isDirectory) {
             return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
         }
-        val encPath = URLEncoder.encode(filePath, "UTF-8")
+        val info = remoteMediaBridge.inspect(deviceId, session, filePath)
+        if (info == null) {
+            writeJson(
+                output,
+                200,
+                MiniJson.obj(
+                    "durationMs" to 0L,
+                    "width" to 0,
+                    "height" to 0,
+                    "audioTracks" to MiniJson.RawJson("[]"),
+                    "subtitles" to MiniJson.RawJson("[]"),
+                    "chapters" to MiniJson.RawJson("[]"),
+                ),
+            )
+            return true
+        }
+        val tracksJson = MiniJson.arr(
+            info.audioTracks.map { t ->
+                MiniJson.obj(
+                    "index" to t.index,
+                    "trackNumber" to t.trackNumber,
+                    "mimeType" to t.mimeType,
+                    "codecLabel" to t.codecLabel,
+                    "channels" to t.channels,
+                    "sampleRate" to t.sampleRate,
+                    "language" to t.language,
+                    "name" to t.name,
+                    "browserNative" to t.browserNative,
+                    "serverDecodable" to t.serverDecodable,
+                )
+            }
+        )
+        val subsJson = MiniJson.arr(
+            info.subtitles.map { s ->
+                MiniJson.obj(
+                    "id" to s.id,
+                    "label" to s.label,
+                    "language" to s.language,
+                    "format" to s.format,
+                    "isExternal" to s.isExternal,
+                    "path" to s.path,
+                    "trackNumber" to s.trackNumber,
+                )
+            }
+        )
+        val chaptersJson = MiniJson.arr(
+            info.chapters.map { c ->
+                MiniJson.obj(
+                    "title" to c.title,
+                    "startSeconds" to c.startSeconds,
+                )
+            }
+        )
         writeJson(
             output,
             200,
             MiniJson.obj(
-                "mode" to "DirectPlay",
-                "reason" to "Direct Play (Remote Device)",
-                "mimeCodec" to "",
-                "videoCodec" to "",
-                "videoMime" to meta.mimeType,
-                "videoBitDepth" to 8,
-                "selectedAudioOrdinal" to -1,
-                "copyAudioDirectly" to false,
-                "durationMs" to 0L,
-                "width" to 0,
-                "height" to 0,
-                "streamUrl" to "/api/d/$deviceId/stream?path=$encPath",
-                "initUrl" to "",
-                "segBaseUrl" to "",
-                "hlsUrl" to "",
-                "segStartsSec" to MiniJson.RawJson("[]"),
-                "segEndsSec" to MiniJson.RawJson("[]"),
-                "audioTracks" to MiniJson.RawJson("[]"),
-                "subtitles" to MiniJson.RawJson("[]"),
-                "chapters" to MiniJson.RawJson("[]"),
+                "durationMs" to info.durationMs,
+                "width" to info.width,
+                "height" to info.height,
+                "videoCodec" to (info.videoTrack?.codecLabel ?: ""),
+                "videoMime" to (info.videoTrack?.mimeType ?: ""),
+                "videoBitDepth" to (info.videoTrack?.bitDepth ?: 8),
+                "containerExt" to info.containerExt,
+                "audioTracks" to MiniJson.RawJson(tracksJson),
+                "subtitles" to MiniJson.RawJson(subsJson),
+                "chapters" to MiniJson.RawJson(chaptersJson),
             ),
         )
         return true
+    }
+
+    private fun serveRemotePlaybackInfo(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        query: Map<String, String>,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
+        }
+        val encPath = URLEncoder.encode(filePath, "UTF-8")
+        val caps = ClientPlaybackCaps(
+            mseSupported = parseBoolParam(query["mse"], default = true),
+            nativeHlsSupported = parseBoolParam(query["hls"], default = false),
+            supportsAvc = parseBoolParam(query["avc"], default = true),
+            supportsHevc = parseBoolParam(query["hevc"], default = false),
+            supportsHevc10 = parseBoolParam(query["hevc10"], default = false),
+            supportsVp9 = parseBoolParam(query["vp9"], default = false),
+            supportsAv1 = parseBoolParam(query["av1"], default = false),
+            requestedAudioOrdinal = query["audioTrack"]?.toIntOrNull(),
+        )
+        val planned = remoteMediaBridge.planPlayback(deviceId, session, filePath, caps)
+        if (planned == null) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                return true
+            }
+            writeJson(
+                output,
+                200,
+                MiniJson.obj(
+                    "mode" to "DirectPlay",
+                    "reason" to "Direct Play",
+                    "mimeCodec" to "",
+                    "videoCodec" to "",
+                    "videoMime" to meta.mimeType,
+                    "videoBitDepth" to 8,
+                    "selectedAudioOrdinal" to -1,
+                    "copyAudioDirectly" to false,
+                    "durationMs" to 0L,
+                    "width" to 0,
+                    "height" to 0,
+                    "streamUrl" to "/api/d/$deviceId/stream?path=$encPath",
+                    "initUrl" to "",
+                    "segBaseUrl" to "",
+                    "hlsUrl" to "",
+                    "segStartsSec" to MiniJson.RawJson("[]"),
+                    "segEndsSec" to MiniJson.RawJson("[]"),
+                    "audioTracks" to MiniJson.RawJson("[]"),
+                    "subtitles" to MiniJson.RawJson("[]"),
+                    "chapters" to MiniJson.RawJson("[]"),
+                ),
+            )
+            return true
+        }
+
+        val (info, plan) = planned
+        val segments = if (plan.mode != PlaybackMode.DIRECT_PLAY) {
+            remoteMediaBridge.getSegments(deviceId, session, filePath)
+        } else {
+            emptyList()
+        }
+        val modeLabel = when (plan.mode) {
+            PlaybackMode.DIRECT_PLAY -> "DirectPlay"
+            PlaybackMode.REMUX -> "Remux"
+            PlaybackMode.TRANSCODE -> "Transcode"
+        }
+        val copyInt = if (plan.copyAudioDirectly) 1 else 0
+        val audioOrd = plan.selectedAudioOrdinal
+        val commonParams = "path=$encPath&mode=${plan.mode.name}&audioTrack=$audioOrd&copyAudio=$copyInt"
+
+        val tracksJson = MiniJson.arr(
+            info.audioTracks.map { t ->
+                val canCopy = t.mimeType.equals("audio/mp4a-latm", ignoreCase = true) && t.channels <= 2
+                MiniJson.obj(
+                    "index" to t.index,
+                    "trackNumber" to t.trackNumber,
+                    "mimeType" to t.mimeType,
+                    "codecLabel" to t.codecLabel,
+                    "channels" to t.channels,
+                    "sampleRate" to t.sampleRate,
+                    "language" to t.language,
+                    "name" to t.name,
+                    "browserNative" to t.browserNative,
+                    "serverDecodable" to t.serverDecodable,
+                    "canCopyDirectly" to canCopy,
+                )
+            }
+        )
+        val subsJson = MiniJson.arr(
+            info.subtitles.map { s ->
+                MiniJson.obj(
+                    "id" to s.id,
+                    "label" to s.label,
+                    "language" to s.language,
+                    "format" to s.format,
+                    "isExternal" to s.isExternal,
+                    "path" to s.path,
+                    "trackNumber" to s.trackNumber,
+                )
+            }
+        )
+        val chaptersJson = MiniJson.arr(
+            info.chapters.map { c ->
+                MiniJson.obj(
+                    "title" to c.title,
+                    "startSeconds" to c.startSeconds,
+                )
+            }
+        )
+        val segStartsJson = MiniJson.arr(segments.map { String.format(Locale.US, "%.3f", it.startSec) })
+        val segEndsJson = MiniJson.arr(segments.map { String.format(Locale.US, "%.3f", it.endSec) })
+
+        writeJson(
+            output,
+            200,
+            MiniJson.obj(
+                "mode" to modeLabel,
+                "reason" to plan.reason,
+                "mimeCodec" to plan.mimeCodec,
+                "videoCodec" to (info.videoTrack?.codecLabel ?: ""),
+                "videoMime" to (info.videoTrack?.mimeType ?: ""),
+                "videoBitDepth" to (info.videoTrack?.bitDepth ?: 8),
+                "selectedAudioOrdinal" to audioOrd,
+                "copyAudioDirectly" to plan.copyAudioDirectly,
+                "durationMs" to info.durationMs,
+                "width" to info.width,
+                "height" to info.height,
+                "streamUrl" to "/api/d/$deviceId/stream?path=$encPath",
+                "initUrl" to "/api/d/$deviceId/hls/init.mp4?$commonParams",
+                "segBaseUrl" to "/api/d/$deviceId/hls/seg.m4s?$commonParams",
+                "hlsUrl" to "/api/d/$deviceId/hls/playlist.m3u8?$commonParams",
+                "segStartsSec" to MiniJson.RawJson(segStartsJson),
+                "segEndsSec" to MiniJson.RawJson(segEndsJson),
+                "audioTracks" to MiniJson.RawJson(tracksJson),
+                "subtitles" to MiniJson.RawJson(subsJson),
+                "chapters" to MiniJson.RawJson(chaptersJson),
+            ),
+        )
+        return true
+    }
+
+    private fun serveRemoteHlsPlaylist(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        query: Map<String, String>,
+        output: OutputStream,
+    ): Boolean {
+        val meta = session.stat(filePath)
+        if (meta == null || meta.isDirectory) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "Media unavailable")
+        }
+        val mode = parsePlaybackModeParam(query["mode"])
+        val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
+        val copyInt = if (parseBoolParam(query["copyAudio"], default = false)) 1 else 0
+        val delayMs = (query["delayMs"]?.toIntOrNull() ?: 0).coerceIn(-5000, 5000)
+        val segments = remoteMediaBridge.getSegments(deviceId, session, filePath)
+        if (segments.isEmpty()) {
+            return respondRemoteNotFoundOrOffline(deviceId, output, "No segments available")
+        }
+        val encPath = URLEncoder.encode(filePath, "UTF-8")
+        val commonParams = "path=$encPath&mode=${mode.name}&audioTrack=$audioOrd&copyAudio=$copyInt"
+        val initUrl = "/api/d/$deviceId/hls/init.mp4?$commonParams"
+        val playlist = MediaSegmentIndex.buildHlsPlaylist(
+            segments = segments,
+            initUrl = initUrl,
+            segUrlTemplate = { seq -> "/api/d/$deviceId/hls/seg.m4s?$commonParams&delayMs=$delayMs&seq=$seq" },
+        )
+        writeBytesResponse(
+            output,
+            200,
+            "OK",
+            "application/vnd.apple.mpegurl; charset=utf-8",
+            playlist.toByteArray(Charsets.UTF_8),
+        )
+        return true
+    }
+
+    private fun serveRemoteHlsInit(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        query: Map<String, String>,
+        output: OutputStream,
+    ): Boolean {
+        val mode = parsePlaybackModeParam(query["mode"])
+        val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
+        val copyAudio = parseBoolParam(query["copyAudio"], default = false)
+        val initBytes = remoteMediaBridge.buildFmp4Init(deviceId, session, filePath, mode, audioOrd, copyAudio)
+        if (initBytes == null || initBytes.isEmpty()) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                writeJson(output, 415, MiniJson.obj("error" to "Could not build init segment"))
+            }
+            return true
+        }
+        writeBytesResponse(output, 200, "OK", "video/mp4", initBytes)
+        return true
+    }
+
+    private fun serveRemoteHlsSegment(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        query: Map<String, String>,
+        output: OutputStream,
+    ): Boolean {
+        val seq = (query["seq"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+        val mode = parsePlaybackModeParam(query["mode"])
+        val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
+        val copyAudio = parseBoolParam(query["copyAudio"], default = false)
+        val delayMs = (query["delayMs"]?.toIntOrNull() ?: 0).coerceIn(-5000, 5000)
+        val segBytes = remoteMediaBridge.buildFmp4Segment(deviceId, session, filePath, seq, mode, audioOrd, copyAudio, delayMs)
+        if (segBytes == null || segBytes.isEmpty()) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                writeJson(output, 404, MiniJson.obj("error" to "Segment unavailable"))
+            }
+            return true
+        }
+        writeBytesResponse(
+            output,
+            200,
+            "OK",
+            "video/mp4",
+            segBytes,
+            mapOf("Cache-Control" to "private, max-age=60"),
+        )
+        return true
+    }
+
+    private fun serveRemoteSubtitles(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        trackNumber: Long?,
+        externalSubPath: String?,
+        output: OutputStream,
+    ): Boolean {
+        val vtt = remoteMediaBridge.extractSubtitlesAsVtt(deviceId, session, filePath, trackNumber, externalSubPath)
+        if (vtt == null) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                writeJson(output, 404, MiniJson.obj("error" to "Subtitle track not found"))
+            }
+            return true
+        }
+        writeBytesResponse(
+            output,
+            200,
+            "OK",
+            "text/vtt; charset=utf-8",
+            vtt.toByteArray(Charsets.UTF_8),
+        )
+        return true
+    }
+
+    private fun serveRemoteAudioStream(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        trackIndex: Int?,
+        trackNumber: Long?,
+        audioOrdinal: Int?,
+        startSec: Double,
+        output: OutputStream,
+    ): Boolean {
+        var headerSent = false
+        var bytesSinceFlush = 0
+        var firstChunkFlushed = false
+        val lazyHttpOut = object : OutputStream() {
+            private fun ensureHeader() {
+                if (!headerSent) {
+                    headerSent = true
+                    val sb = StringBuilder()
+                    sb.append("HTTP/1.1 200 OK\r\n")
+                    sb.append("Content-Type: audio/wav\r\n")
+                    sb.append("Cache-Control: no-store\r\n")
+                    appendSecurityHeaders(sb)
+                    sb.append("Connection: close\r\n\r\n")
+                    output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                }
+            }
+
+            private fun maybeAutoFlush(written: Int) {
+                bytesSinceFlush += written
+                val threshold = if (!firstChunkFlushed) 1024 else 8192
+                if (bytesSinceFlush >= threshold) {
+                    output.flush()
+                    bytesSinceFlush = 0
+                    firstChunkFlushed = true
+                }
+            }
+
+            override fun write(b: Int) {
+                ensureHeader()
+                output.write(b)
+                maybeAutoFlush(1)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (len <= 0) return
+                ensureHeader()
+                output.write(b, off, len)
+                maybeAutoFlush(len)
+            }
+
+            override fun flush() {
+                if (headerSent) {
+                    output.flush()
+                    bytesSinceFlush = 0
+                }
+            }
+        }
+        val ok = remoteMediaBridge.streamAudioAsWav(
+            deviceId = deviceId,
+            session = session,
+            filePath = filePath,
+            trackIndex = trackIndex,
+            startSeconds = startSec,
+            output = lazyHttpOut,
+            trackNumber = trackNumber,
+            audioOrdinal = audioOrdinal,
+        )
+        if (headerSent) {
+            runCatching { output.flush() }
+        }
+        if (!headerSent && !ok) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                writeJson(output, 415, MiniJson.obj("error" to "Unsupported audio track"))
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun serveRemoteVideoCompat(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        startSec: Double,
+        output: OutputStream,
+    ): Boolean {
+        var headerSent = false
+        var bytesSinceFlush = 0
+        val lazyHttpOut = object : OutputStream() {
+            private fun ensureHeader() {
+                if (!headerSent) {
+                    headerSent = true
+                    val sb = StringBuilder()
+                    sb.append("HTTP/1.1 200 OK\r\n")
+                    sb.append("Content-Type: video/webm\r\n")
+                    sb.append("Cache-Control: no-store\r\n")
+                    appendSecurityHeaders(sb)
+                    sb.append("Connection: close\r\n\r\n")
+                    output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                }
+            }
+
+            override fun write(b: Int) {
+                ensureHeader()
+                output.write(b)
+                bytesSinceFlush++
+                if (bytesSinceFlush >= 16384) {
+                    output.flush()
+                    bytesSinceFlush = 0
+                }
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (len <= 0) return
+                ensureHeader()
+                output.write(b, off, len)
+                bytesSinceFlush += len
+                if (bytesSinceFlush >= 16384) {
+                    output.flush()
+                    bytesSinceFlush = 0
+                }
+            }
+
+            override fun flush() {
+                if (headerSent) {
+                    output.flush()
+                    bytesSinceFlush = 0
+                }
+            }
+        }
+        val ok = remoteMediaBridge.streamCompatVideoAsWebm(deviceId, session, filePath, startSec, lazyHttpOut)
+        if (headerSent) runCatching { output.flush() }
+        if (!headerSent && !ok) {
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                writeJson(output, 415, MiniJson.obj("error" to "Unsupported video format"))
+            }
+            return true
+        }
+        return false
     }
 
     private fun serveRemoteZip(

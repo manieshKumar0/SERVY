@@ -1,7 +1,7 @@
 package com.example.server
 
 import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
 import java.util.Locale
 import kotlin.math.min
 
@@ -47,7 +47,7 @@ data class Mp4ContainerMeta(
 
 object ContainerInspector {
 
-    fun isMatroska(channel: FileChannel): Boolean {
+    fun isMatroska(channel: SeekableByteChannel): Boolean {
         val buf = ByteBuffer.allocate(4)
         channel.position(0L)
         if (readFully(channel, buf) < 4) return false
@@ -58,7 +58,7 @@ object ContainerInspector {
             buf.get(3) == 0xA3.toByte()
     }
 
-    fun isMp4(channel: FileChannel): Boolean {
+    fun isMp4(channel: SeekableByteChannel): Boolean {
         val buf = ByteBuffer.allocate(12)
         channel.position(0L)
         if (readFully(channel, buf) < 12) return false
@@ -66,7 +66,7 @@ object ContainerInspector {
         return tag == "ftyp" || tag == "moov" || tag == "mdat" || tag == "free"
     }
 
-    fun parseMkvMeta(channel: FileChannel): MkvContainerMeta? {
+    fun parseMkvMeta(channel: SeekableByteChannel): MkvContainerMeta? {
         if (!isMatroska(channel)) return null
         val fileSize = channel.size()
         var pos = 0L
@@ -162,7 +162,7 @@ object ContainerInspector {
         )
     }
 
-    fun extractMkvSubtitlesAsVtt(channel: FileChannel, meta: MkvContainerMeta, trackNumber: Long): String {
+    fun extractMkvSubtitlesAsVtt(channel: SeekableByteChannel, meta: MkvContainerMeta, trackNumber: Long): String {
         val sb = StringBuilder("WEBVTT\n\n")
         val fileSize = channel.size()
         var scanPos = meta.segmentDataOffset
@@ -283,7 +283,7 @@ object ContainerInspector {
         return out.toString()
     }
 
-    fun parseMp4Meta(channel: FileChannel): Mp4ContainerMeta? {
+    fun parseMp4Meta(channel: SeekableByteChannel): Mp4ContainerMeta? {
         if (!isMp4(channel)) return null
         val fileSize = channel.size()
         var pos = 0L
@@ -298,7 +298,7 @@ object ContainerInspector {
         return null
     }
 
-    private fun parseMoov(channel: FileChannel, start: Long, end: Long): Mp4ContainerMeta {
+    private fun parseMoov(channel: SeekableByteChannel, start: Long, end: Long): Mp4ContainerMeta {
         var pos = start
         var durationMs = 0L
         var width = 0
@@ -361,7 +361,7 @@ object ContainerInspector {
         val keyframeTimesUs: List<Long> = emptyList(),
     )
 
-    private fun parseMp4Trak(channel: FileChannel, start: Long, end: Long, trackIdx: Int): Mp4TrakResult? {
+    private fun parseMp4Trak(channel: SeekableByteChannel, start: Long, end: Long, trackIdx: Int): Mp4TrakResult? {
         var pos = start
         var trakWidth = 0
         var trakHeight = 0
@@ -438,7 +438,7 @@ object ContainerInspector {
     }
 
     private fun findMp4VideoInMinf(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         start: Long,
         end: Long,
         trackIdx: Int,
@@ -556,7 +556,7 @@ object ContainerInspector {
         return out
     }
 
-    private fun findMp4VideoConfigBox(channel: FileChannel, start: Long, end: Long): ByteArray? {
+    private fun findMp4VideoConfigBox(channel: SeekableByteChannel, start: Long, end: Long): ByteArray? {
         var pos = start
         while (pos + 8 <= end) {
             val box = readMp4BoxHeader(channel, pos, end) ?: break
@@ -571,7 +571,7 @@ object ContainerInspector {
     }
 
     private fun findMp4AudioInMinf(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         start: Long,
         end: Long,
         trackIdx: Int,
@@ -621,7 +621,7 @@ object ContainerInspector {
         return null
     }
 
-    private fun findMp4AudioAsc(channel: FileChannel, start: Long, end: Long): ByteArray? {
+    private fun findMp4AudioAsc(channel: SeekableByteChannel, start: Long, end: Long): ByteArray? {
         var pos = start
         while (pos + 8 <= end) {
             val box = readMp4BoxHeader(channel, pos, end) ?: break
@@ -672,7 +672,7 @@ object ContainerInspector {
     private data class Mp4Box(val type: String, val dataOffset: Long, val endOffset: Long)
     private data class MkvBlockPacket(val relTs: Long, val payload: ByteArray)
 
-    private fun readMp4BoxHeader(channel: FileChannel, pos: Long, limit: Long): Mp4Box? {
+    private fun readMp4BoxHeader(channel: SeekableByteChannel, pos: Long, limit: Long): Mp4Box? {
         if (pos + 8 > limit) return null
         val buf = readBytes(channel, pos, 8)
         if (buf.size < 8) return null
@@ -690,7 +690,7 @@ object ContainerInspector {
         }
     }
 
-    private fun parseSeekHead(channel: FileChannel, start: Long, end: Long, out: MutableMap<Long, Long>) {
+    private fun parseSeekHead(channel: SeekableByteChannel, start: Long, end: Long, out: MutableMap<Long, Long>) {
         var pos = start
         while (pos < end) {
             val el = readEbmlElementHeader(channel, pos) ?: break
@@ -718,7 +718,7 @@ object ContainerInspector {
         }
     }
 
-    private fun parseSegmentInfo(channel: FileChannel, start: Long, end: Long): Pair<Long, Double> {
+    private fun parseSegmentInfo(channel: SeekableByteChannel, start: Long, end: Long): Pair<Long, Double> {
         var pos = start
         var scale = 1_000_000L
         var duration = 0.0
@@ -735,7 +735,7 @@ object ContainerInspector {
         return scale to duration
     }
 
-    private fun parseTracks(channel: FileChannel, start: Long, end: Long, out: MutableList<MkvTrackDetails>) {
+    private fun parseTracks(channel: SeekableByteChannel, start: Long, end: Long, out: MutableList<MkvTrackDetails>) {
         var pos = start
         while (pos < end) {
             val el = readEbmlElementHeader(channel, pos) ?: break
@@ -748,7 +748,7 @@ object ContainerInspector {
         }
     }
 
-    private fun parseTrackEntry(channel: FileChannel, start: Long, end: Long): MkvTrackDetails? {
+    private fun parseTrackEntry(channel: SeekableByteChannel, start: Long, end: Long): MkvTrackDetails? {
         var trackNumber = 0L
         var trackType = 0
         var codecId = ""
@@ -842,7 +842,7 @@ object ContainerInspector {
         )
     }
 
-    private fun parseContentEncodingsHeaderStrip(channel: FileChannel, start: Long, end: Long): ByteArray? {
+    private fun parseContentEncodingsHeaderStrip(channel: SeekableByteChannel, start: Long, end: Long): ByteArray? {
         var pos = start
         while (pos < end) {
             val el = readEbmlElementHeader(channel, pos) ?: break
@@ -876,7 +876,7 @@ object ContainerInspector {
         return null
     }
 
-    private fun parseChapters(channel: FileChannel, start: Long, end: Long, out: MutableList<MediaChapterInfo>) {
+    private fun parseChapters(channel: SeekableByteChannel, start: Long, end: Long, out: MutableList<MediaChapterInfo>) {
         var pos = start
         while (pos < end) {
             val el = readEbmlElementHeader(channel, pos) ?: break
@@ -930,7 +930,7 @@ object ContainerInspector {
     }
 
     private fun parseCues(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         start: Long,
         end: Long,
         timecodeScaleNs: Long,
@@ -980,7 +980,7 @@ object ContainerInspector {
      * Fast header-only scan of MKV Clusters when an MKV file has no Cues box.
      */
     fun scanMkvClusterCues(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         meta: MkvContainerMeta,
         maxClusters: Int = 5000,
     ): List<MkvCuePoint> {
@@ -1018,7 +1018,7 @@ object ContainerInspector {
     }
 
     private fun readBlockPayloadIfTrack(
-        channel: FileChannel,
+        channel: SeekableByteChannel,
         dataOffset: Long,
         size: Long,
         targetTrack: Long,
@@ -1035,10 +1035,10 @@ object ContainerInspector {
         return MkvBlockPacket(relTs, payload)
     }
 
-    internal fun readElementHeader(channel: FileChannel, pos: Long): EbmlElement? =
+    internal fun readElementHeader(channel: SeekableByteChannel, pos: Long): EbmlElement? =
         readEbmlElementHeader(channel, pos)
 
-    private fun readEbmlElementHeader(channel: FileChannel, pos: Long): EbmlElement? {
+    private fun readEbmlElementHeader(channel: SeekableByteChannel, pos: Long): EbmlElement? {
         val buf = readBytes(channel, pos, 16)
         if (buf.isEmpty()) return null
         val idRes = parseVintFromArray(buf, 0, maskLeadingBit = false) ?: return null
@@ -1072,10 +1072,10 @@ object ContainerInspector {
         return value to len
     }
 
-    internal fun readBytesPublic(channel: FileChannel, pos: Long, count: Int): ByteArray =
+    internal fun readBytesPublic(channel: SeekableByteChannel, pos: Long, count: Int): ByteArray =
         readBytes(channel, pos, count)
 
-    private fun readBytes(channel: FileChannel, pos: Long, count: Int): ByteArray {
+    private fun readBytes(channel: SeekableByteChannel, pos: Long, count: Int): ByteArray {
         if (count <= 0) return ByteArray(0)
         channel.position(pos)
         val buf = ByteBuffer.allocate(count)
@@ -1083,7 +1083,7 @@ object ContainerInspector {
         return if (n == count) buf.array() else buf.array().copyOf(n)
     }
 
-    private fun readFully(channel: FileChannel, buf: ByteBuffer): Int {
+    private fun readFully(channel: SeekableByteChannel, buf: ByteBuffer): Int {
         var total = 0
         while (buf.hasRemaining()) {
             val r = channel.read(buf)
@@ -1093,17 +1093,17 @@ object ContainerInspector {
         return total
     }
 
-    internal fun readUintPublic(channel: FileChannel, pos: Long, size: Int): Long =
+    internal fun readUintPublic(channel: SeekableByteChannel, pos: Long, size: Int): Long =
         readUint(channel, pos, size)
 
-    private fun readUint(channel: FileChannel, pos: Long, size: Int): Long {
+    private fun readUint(channel: SeekableByteChannel, pos: Long, size: Int): Long {
         val bytes = readBytes(channel, pos, size.coerceIn(0, 8))
         var v = 0L
         for (b in bytes) v = (v shl 8) or (b.toInt() and 0xFF).toLong()
         return v
     }
 
-    private fun readFloat(channel: FileChannel, pos: Long, size: Int): Double {
+    private fun readFloat(channel: SeekableByteChannel, pos: Long, size: Int): Double {
         val bytes = readBytes(channel, pos, size)
         return when (bytes.size) {
             4 -> ByteBuffer.wrap(bytes).float.toDouble()
@@ -1112,7 +1112,7 @@ object ContainerInspector {
         }
     }
 
-    private fun readString(channel: FileChannel, pos: Long, size: Int): String {
+    private fun readString(channel: SeekableByteChannel, pos: Long, size: Int): String {
         val bytes = readBytes(channel, pos, size.coerceIn(0, 4096))
         return String(bytes, Charsets.UTF_8).trimEnd('\u0000').trim()
     }

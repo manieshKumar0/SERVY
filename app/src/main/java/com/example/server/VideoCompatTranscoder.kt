@@ -20,16 +20,28 @@ internal object VideoCompatTranscoder {
 
     private const val WEBM_VIDEO_MIME = MediaFormat.MIMETYPE_VIDEO_VP8
 
+    fun streamWebmFromDataSource(
+        dataSource: android.media.MediaDataSource,
+        startSeconds: Double,
+        output: OutputStream,
+    ): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(dataSource)
+            streamWebmWithExtractor(extractor, startSeconds, output)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     fun streamWebm(
         pfd: ParcelFileDescriptor,
         startSeconds: Double,
         output: OutputStream,
     ): Boolean {
         val extractor = MediaExtractor()
-        var decoder: MediaCodec? = null
-        var encoder: MediaCodec? = null
-        var headerWritten = false
-
         return try {
             val statLen = pfd.statSize
             if (statLen > 0L) {
@@ -37,6 +49,24 @@ internal object VideoCompatTranscoder {
             } else {
                 extractor.setDataSource(pfd.fileDescriptor)
             }
+            streamWebmWithExtractor(extractor, startSeconds, output)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun streamWebmWithExtractor(
+        extractor: MediaExtractor,
+        startSeconds: Double,
+        output: OutputStream,
+    ): Boolean {
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var headerWritten = false
+
+        return try {
 
             val videoTrackIdx = (0 until extractor.trackCount).firstOrNull { idx ->
                 extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)
