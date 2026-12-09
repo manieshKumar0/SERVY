@@ -15,7 +15,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class AndroidMediaAudioBridge(
     private val storage: VirtualStorage,
 ) : MediaAudioBridge {

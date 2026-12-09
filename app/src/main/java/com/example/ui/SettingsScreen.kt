@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -51,14 +52,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppSettings
 import com.example.security.PasscodeSecurity
+import com.example.ui.components.ServyAppIcon
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalServyDarkTheme
+import com.example.ui.theme.PlayfairDisplayFamily
 import kotlinx.coroutines.launch
 
 @Composable
@@ -80,25 +89,32 @@ fun SettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val isDarkActive = LocalServyDarkTheme.current
+    val currentRevealedPin = settings.passcodeDisplayMasked.orEmpty()
     var portText by remember(settings.port) { mutableStateOf(settings.port.toString()) }
     var rotatePortOnStart by remember(settings.rotatePortOnStart) { mutableStateOf(settings.rotatePortOnStart) }
     var encrypted by remember(settings.encryptionEnabled) { mutableStateOf(settings.encryptionEnabled) }
     var passcodeEnabled by remember(settings.passcodeEnabled) { mutableStateOf(settings.passcodeEnabled) }
-    var passcodeInput by remember(settings.passcodeHash) { mutableStateOf("") }
+    var passcodeInput by remember(settings.passcodeHash, currentRevealedPin) { mutableStateOf(currentRevealedPin) }
     var showCurrentPin by remember { mutableStateOf(false) }
     var readOnlyMode by remember(settings.readOnlyMode) { mutableStateOf(settings.readOnlyMode) }
     var includeQuickShare by remember(settings.includeQuickShare) { mutableStateOf(settings.includeQuickShare) }
 
     val parsedPort = (portText.toIntOrNull() ?: settings.port).coerceIn(1024, 65535)
-    val sanitizedNewPin = passcodeInput.filter { it.isDigit() || it.isLetter() }.take(32)
+    val sanitizedPinInput = passcodeInput.filter { it.isDigit() || it.isLetter() }.take(32)
+    val pinModified = if (currentRevealedPin.isNotEmpty()) {
+        sanitizedPinInput != currentRevealedPin
+    } else {
+        sanitizedPinInput.isNotEmpty()
+    }
+    val pinToSave = if (pinModified) sanitizedPinInput else ""
     val passcodeValid = !passcodeEnabled ||
-        (settings.hasPasscode && sanitizedNewPin.isEmpty()) ||
-        sanitizedNewPin.length >= 6
+        (!pinModified && settings.hasPasscode) ||
+        sanitizedPinInput.length >= 6
     val hasChanges = parsedPort != settings.port ||
         rotatePortOnStart != settings.rotatePortOnStart ||
         encrypted != settings.encryptionEnabled ||
         passcodeEnabled != settings.passcodeEnabled ||
-        sanitizedNewPin.isNotEmpty() ||
+        pinModified ||
         readOnlyMode != settings.readOnlyMode ||
         includeQuickShare != settings.includeQuickShare
 
@@ -344,72 +360,30 @@ fun SettingsScreen(
                             }
 
                             if (passcodeEnabled) {
-                                val currentRevealed = settings.passcodeDisplayMasked
-                                if (currentRevealed != null && sanitizedNewPin.isEmpty()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.pin_current_label),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            passcodeInput = PasscodeSecurity.generateRandomPin(6)
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("generate_pin_button"),
                                     ) {
-                                        Text(
-                                            text = if (showCurrentPin) {
-                                                "Current PIN: $currentRevealed"
-                                            } else {
-                                                "Current PIN: ${"•".repeat(currentRevealed.length)}"
-                                            },
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = stringResource(R.string.cd_generate_pin),
+                                            modifier = Modifier.size(16.dp),
                                         )
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = { showCurrentPin = !showCurrentPin },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("toggle_reveal_pin_button"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (showCurrentPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                                    contentDescription = stringResource(R.string.cd_toggle_pin_visibility),
-                                                )
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    passcodeInput = PasscodeSecurity.generateRandomPin(6)
-                                                },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("generate_pin_button"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Refresh,
-                                                    contentDescription = stringResource(R.string.cd_generate_pin),
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Text(" Generate")
-                                            }
-                                        }
-                                    }
-                                } else if (sanitizedNewPin.isEmpty()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                    ) {
-                                        TextButton(
-                                            onClick = {
-                                                passcodeInput = PasscodeSecurity.generateRandomPin(6)
-                                            },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("generate_pin_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Refresh,
-                                                contentDescription = stringResource(R.string.cd_generate_pin),
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(" Generate 6-digit PIN")
-                                        }
+                                        Text(" Generate")
                                     }
                                 }
 
@@ -419,10 +393,28 @@ fun SettingsScreen(
                                         passcodeInput = next.filter { it.isDigit() || it.isLetter() }.take(32)
                                     },
                                     label = {
-                                        Text(if (settings.hasPasscode) "New Browser PIN (optional)" else "Browser PIN")
+                                        Text(stringResource(R.string.pin_input_label))
                                     },
                                     placeholder = {
-                                        if (settings.hasPasscode) Text("Leave blank to keep current PIN")
+                                        Text("Enter at least 6 characters")
+                                    },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { showCurrentPin = !showCurrentPin },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("toggle_reveal_pin_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showCurrentPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = stringResource(R.string.cd_toggle_pin_visibility),
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showCurrentPin) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
                                     },
                                     isError = !passcodeValid,
                                     supportingText = {
@@ -548,11 +540,10 @@ fun SettingsScreen(
                                         rotatePortOnStart,
                                         encrypted,
                                         passcodeEnabled,
-                                        sanitizedNewPin,
+                                        pinToSave,
                                         includeQuickShare,
                                         readOnlyMode,
                                     )
-                                    passcodeInput = ""
                                     showCurrentPin = false
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Settings saved")
@@ -603,6 +594,119 @@ fun SettingsScreen(
                                     fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "about_section") {
+                val logoCd = stringResource(R.string.cd_servy_logo)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.about_section_header),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("about_section_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ServyAppIcon(
+                                    size = 44.dp,
+                                    modifier = Modifier.semantics { contentDescription = logoCd },
+                                )
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    fontFamily = PlayfairDisplayFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 36.sp,
+                                    lineHeight = 44.sp,
+                                    letterSpacing = (-0.5).sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.about_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.about_version_label),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("about_version_value"),
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.about_build_label),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "#${BuildConfig.VERSION_CODE}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("about_build_value"),
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.about_privacy_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }

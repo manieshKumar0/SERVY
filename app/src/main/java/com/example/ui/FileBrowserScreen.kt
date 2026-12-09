@@ -65,9 +65,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 fun FileBrowserScreen(
     browser: FileBrowserUiState,
     snackbarHostState: SnackbarHostState,
-    onBack: () -> Unit,
     onOpenPath: (String) -> Unit,
-    onRefresh: () -> Unit,
     onShareFolder: () -> Unit,
     onShareFiles: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,

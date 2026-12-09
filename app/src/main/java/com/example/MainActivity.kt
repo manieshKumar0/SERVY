@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,6 +92,7 @@ import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.SettingsScreen
 import com.example.ui.components.ServyWordmarkLogo
+import com.example.ui.theme.PlayfairDisplayFamily
 import com.example.ui.theme.SteelDropTheme
 import com.example.ui.theme.SteelLive
 import com.example.ui.theme.SteelLiveContainer
@@ -275,9 +277,7 @@ class MainActivity : ComponentActivity() {
                                     onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                     onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
-                                    onBrowserBack = { viewModel.navigateBrowserBack() },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
-                                    onRefreshBrowser = { viewModel.refreshFileBrowser() },
                                     onShareFolderInBrowser = {
                                         pickFolderForBrowserPath = true
                                         folderPickerLauncher.launch(null)
@@ -285,7 +285,6 @@ class MainActivity : ComponentActivity() {
                                     onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
-                                    onClearActivity = { viewModel.clearActivities() },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
                                     onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                         viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -368,9 +367,7 @@ class MainActivity : ComponentActivity() {
                                 onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                 onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
-                                onBrowserBack = { viewModel.navigateBrowserBack() },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
-                                onRefreshBrowser = { viewModel.refreshFileBrowser() },
                                 onShareFolderInBrowser = {
                                     pickFolderForBrowserPath = true
                                     folderPickerLauncher.launch(null)
@@ -378,7 +375,6 @@ class MainActivity : ComponentActivity() {
                                 onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
-                                onClearActivity = { viewModel.clearActivities() },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
                                 onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                     viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -431,7 +427,6 @@ private fun ServyTopBar(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     ServyWordmarkLogo(
-                        isDark = isDarkTheme,
                         height = 24.dp,
                         modifier = Modifier.testTag("servy_brand_header"),
                     )
@@ -504,8 +499,10 @@ private fun ServyTopBar(
 
                     Text(
                         text = centerTitle,
-                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = PlayfairDisplayFamily,
                         fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -561,14 +558,11 @@ private fun TabContent(
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
-    onBrowserBack: () -> Unit,
     onOpenBrowserPath: (String) -> Unit,
-    onRefreshBrowser: () -> Unit,
     onShareFolderInBrowser: () -> Unit,
     onShareFilesInBrowser: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,
     onDismissBrowserMessage: () -> Unit,
-    onClearActivity: () -> Unit,
     onThemeModeChange: (String) -> Unit,
     onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -592,9 +586,7 @@ private fun TabContent(
         AppTab.FILES -> FileBrowserScreen(
             browser = uiState.browser,
             snackbarHostState = snackbarHostState,
-            onBack = onBrowserBack,
             onOpenPath = onOpenBrowserPath,
-            onRefresh = onRefreshBrowser,
             onShareFolder = onShareFolderInBrowser,
             onShareFiles = onShareFilesInBrowser,
             onUnshareItem = onUnshareItem,
@@ -604,7 +596,6 @@ private fun TabContent(
 
         AppTab.ACTIVITY -> ActivityScreen(
             server = uiState.server,
-            onClearActivity = onClearActivity,
             modifier = modifier,
         )
 

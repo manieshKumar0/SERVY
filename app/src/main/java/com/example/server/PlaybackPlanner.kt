@@ -37,8 +37,6 @@ data class PlaybackPlan(
  */
 object PlaybackPlanner {
 
-    private val DIRECT_CONTAINERS = setOf("mp4", "m4v", "webm")
-
     fun decide(inspect: MediaInspectResult?, fileExt: String, caps: ClientPlaybackCaps): PlaybackPlan {
         val ext = fileExt.lowercase(Locale.US)
         val audioTracks = inspect?.audioTracks.orEmpty()

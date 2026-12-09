@@ -26,7 +26,7 @@ import kotlin.math.roundToLong
  *  - Media segments (`seg.m4s`) with exact DTS/PTS (`trun` v1 CTOs) and sample-grid-locked
  *    48 kHz AAC-LC audio (either direct-copied stereo AAC or FFmpeg/MediaCodec -> AAC encode).
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 internal class JellyfinMediaEngine(
     private val storage: VirtualStorage,
     private val inspectProvider: (String) -> MediaInspectResult?,
@@ -493,12 +493,13 @@ internal class JellyfinMediaEngine(
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 6)
                 }
 
-                encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
                     configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 }
-                val encInputSurface = encoder.createInputSurface()
+                encoder = enc
+                val encInputSurface = enc.createInputSurface()
                 eglSurface = EglTranscodeSurface(encInputSurface)
-                encoder.start()
+                enc.start()
 
                 decoder = MediaCodec.createDecoderByType(inMime).apply {
                     configure(inFmt, eglSurface.decoderOutputSurface, null, 0)
@@ -519,7 +520,6 @@ internal class JellyfinMediaEngine(
                 var signaledEos = false
 
                 fun drainEncoder() {
-                    val enc = encoder ?: return
                     while (true) {
                         val idx = enc.dequeueOutputBuffer(encInfo, 0L)
                         if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

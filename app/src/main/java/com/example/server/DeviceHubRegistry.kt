@@ -5,7 +5,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 data class DeviceTabSnapshot(
     val id: String,
@@ -179,7 +182,8 @@ class DeviceHubRegistry(
     @Volatile private var phoneSessionBytesAccumulator: Long = 0L
 
     private val rng = SecureRandom()
-    private val revLock = Object()
+    private val revLock = ReentrantLock()
+    private val revChanged = revLock.newCondition()
     private val revisionCounter = AtomicLong(1L)
     @Volatile private var lastThrottledSaveAtMs = 0L
 
@@ -226,11 +230,11 @@ class DeviceHubRegistry(
             return revisionCounter.get()
         }
         val deadline = System.currentTimeMillis() + timeoutMs
-        synchronized(revLock) {
+        revLock.withLock {
             while (revisionCounter.get() == sinceRevision) {
                 val waitLeft = deadline - System.currentTimeMillis()
                 if (waitLeft <= 0L) break
-                runCatching { revLock.wait(waitLeft) }
+                runCatching { revChanged.await(waitLeft, TimeUnit.MILLISECONDS) }
             }
         }
         return revisionCounter.get()
@@ -238,8 +242,8 @@ class DeviceHubRegistry(
 
     private fun bumpRevision() {
         revisionCounter.incrementAndGet()
-        synchronized(revLock) {
-            revLock.notifyAll()
+        revLock.withLock {
+            revChanged.signalAll()
         }
         notifyCounts()
     }

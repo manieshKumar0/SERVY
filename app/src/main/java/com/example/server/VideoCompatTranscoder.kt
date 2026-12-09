@@ -101,10 +101,11 @@ internal object VideoCompatTranscoder {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
 
-            encoder = MediaCodec.createEncoderByType(WEBM_VIDEO_MIME).apply {
+            val enc = MediaCodec.createEncoderByType(WEBM_VIDEO_MIME).apply {
                 configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 start()
             }
+            encoder = enc
 
             decoder = MediaCodec.createDecoderByType(inMime).apply {
                 // Force flexible YUV420 output for buffer reading
@@ -148,7 +149,6 @@ internal object VideoCompatTranscoder {
             }
 
             fun drainEncoder() {
-                val enc = encoder ?: return
                 while (true) {
                     val outIdx = enc.dequeueOutputBuffer(encInfo, 0L)
                     if (outIdx < 0) break

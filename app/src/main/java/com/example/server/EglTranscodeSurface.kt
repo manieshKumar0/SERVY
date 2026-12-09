@@ -16,6 +16,9 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Zero-copy OpenGL ES 2.0 + EGL14 surface pipeline connecting a [android.media.MediaCodec]
@@ -43,7 +46,8 @@ internal class EglTranscodeSurface(encoderInputSurface: Surface) : SurfaceTextur
     private val surfaceTexture: SurfaceTexture
     val decoderOutputSurface: Surface
 
-    private val frameSync = Object()
+    private val frameSync = ReentrantLock()
+    private val frameCond = frameSync.newCondition()
     @Volatile
     private var frameAvailable = false
 
@@ -97,19 +101,19 @@ internal class EglTranscodeSurface(encoderInputSurface: Surface) : SurfaceTextur
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
-        synchronized(frameSync) {
+        frameSync.withLock {
             frameAvailable = true
-            frameSync.notifyAll()
+            frameCond.signalAll()
         }
     }
 
     fun awaitNewImage(timeoutMs: Long = 1500L): Boolean {
-        synchronized(frameSync) {
+        frameSync.withLock {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (!frameAvailable) {
                 val rem = deadline - System.currentTimeMillis()
                 if (rem <= 0L) return false
-                frameSync.wait(rem)
+                frameCond.await(rem, TimeUnit.MILLISECONDS)
             }
             frameAvailable = false
         }

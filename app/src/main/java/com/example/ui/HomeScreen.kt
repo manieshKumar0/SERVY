@@ -5,9 +5,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.core.net.toUri
 import android.provider.Settings
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
@@ -165,7 +165,7 @@ fun HomeScreen(
                     },
                     onOpenBrowser = { url ->
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                         }
                     },
                     onOpenHotspotSettings = {

@@ -17,7 +17,7 @@ android {
     minSdk = 24
     targetSdk = 36
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -124,7 +124,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.media3.common)
   implementation(libs.media3.decoder)
-  implementation(libs.media3.exoplayer)
+  // implementation(libs.media3.exoplayer)
   implementation(libs.media3.ffmpeg.decoder)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)

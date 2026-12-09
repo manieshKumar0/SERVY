@@ -33,7 +33,7 @@ import kotlin.math.roundToLong
  * active [RemoteHostSession] WebSocket tunnel, single-pass MKV video+audio extraction, O(1) cluster
  * offset memoization, and background segment prefetch so remote playback matches local hub responsiveness.
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 internal class RemoteMediaBridge {
 
     private val codecInfos by lazy {
@@ -1851,12 +1851,13 @@ internal class RemoteMediaBridge {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 6)
             }
 
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
                 configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
-            val encInputSurface = encoder.createInputSurface()
+            encoder = enc
+            val encInputSurface = enc.createInputSurface()
             eglSurface = EglTranscodeSurface(encInputSurface)
-            encoder.start()
+            enc.start()
 
             decoder = MediaCodec.createDecoderByType(inMime).apply {
                 configure(inFmt, eglSurface.decoderOutputSurface, null, 0)
@@ -1877,7 +1878,6 @@ internal class RemoteMediaBridge {
             var signaledEos = false
 
             fun drainEncoder() {
-                val enc = encoder ?: return
                 while (true) {
                     val idx = enc.dequeueOutputBuffer(encInfo, 0L)
                     if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

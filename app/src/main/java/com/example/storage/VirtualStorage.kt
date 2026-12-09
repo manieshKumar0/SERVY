@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import com.example.data.AppSettings
 import java.io.Closeable
 import java.io.File
@@ -123,7 +124,7 @@ class VirtualStorage(
                 .toSet()
 
             settings.safFolders.forEach { ref ->
-                val uri = Uri.parse(ref.uriString)
+                val uri = ref.uriString.toUri()
                 if (uri in persistedUris) {
                     list.add(
                         StorageMount(
@@ -138,7 +139,7 @@ class VirtualStorage(
             }
 
             settings.sharedEntries.forEach { ref ->
-                val uri = Uri.parse(ref.uriString)
+                val uri = ref.uriString.toUri()
                 if (uri in persistedUris) {
                     val parent = normalizeVirtualPath(ref.parentPath)
                     if (ref.isDirectory) {

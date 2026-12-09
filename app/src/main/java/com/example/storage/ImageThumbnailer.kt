@@ -2,6 +2,7 @@ package com.example.storage
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
@@ -37,7 +38,7 @@ object ImageThumbnailer {
             val scaled = if (ratio < 1f) {
                 val tw = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val th = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                decoded.scale(tw, th).also {
                     if (it !== decoded) decoded.recycle()
                 }
             } else {
@@ -81,7 +82,7 @@ object ImageThumbnailer {
             val scaled = if (ratio < 1f) {
                 val tw = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val th = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                decoded.scale(tw, th).also {
                     if (it !== decoded) decoded.recycle()
                 }
             } else {

@@ -14,7 +14,7 @@ import kotlin.math.min
 /**
  * Direct Matroska/WebM audio demuxer + [FfmpegPcmBridge] / [MediaCodec] PCM/WAV streamer.
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 internal object MkvAudioDemuxer {
 
     fun streamAudioAsWav(

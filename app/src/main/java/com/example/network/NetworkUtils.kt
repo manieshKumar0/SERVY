@@ -3,6 +3,7 @@ package com.example.network
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -92,7 +93,8 @@ object NetworkUtils {
                         val caps = cm.getNetworkCapabilities(net) ?: continue
                         val isLocalTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                caps.hasTransport(NetworkCapabilities.TRANSPORT_USB))
                         if (!isLocalTransport) continue
                         val lp = cm.getLinkProperties(net) ?: continue
                         val ifaceName = lp.interfaceName.orEmpty().ifBlank {

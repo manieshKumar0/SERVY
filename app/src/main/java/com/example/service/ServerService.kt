@@ -330,7 +330,7 @@ class ServerService : Service() {
             val nextPreviewPort = if (settings?.rotatePortOnStart != false) {
                 NetworkUtils.findAvailableRandomPort(excludePort = lastPort)
             } else {
-                settings?.port ?: ServerStateHolder.state.value.port
+                settings.port
             }
             val refreshedAddrs = NetworkUtils.getLocalAddresses(applicationContext)
             ServerStateHolder.refreshAddresses(refreshedAddrs)

@@ -194,21 +194,6 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.THEME_MODE] = normalized }
     }
 
-    suspend fun addSafFolder(folder: SafFolderRef) {
-        context.dataStore.edit { prefs ->
-            val current = decodeSafFolders(prefs[Keys.SAF_FOLDERS_JSON]).toMutableList()
-            if (current.none { it.uriString == folder.uriString }) {
-                current.add(folder)
-                prefs[Keys.SAF_FOLDERS_JSON] = encodeSafFolders(current)
-            }
-            val excluded = decodeExcludedPaths(prefs[Keys.EXCLUDED_PATHS_JSON]).toMutableSet()
-            val vPath = "/${folder.name}"
-            if (excluded.removeAll { it == vPath || it.startsWith("$vPath/") }) {
-                prefs[Keys.EXCLUDED_PATHS_JSON] = encodeExcludedPaths(excluded)
-            }
-        }
-    }
-
     suspend fun removeSafFolder(id: String) {
         context.dataStore.edit { prefs ->
             val updatedLegacy = decodeSafFolders(prefs[Keys.SAF_FOLDERS_JSON]).filterNot { it.id == id }

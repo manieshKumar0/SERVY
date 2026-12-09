@@ -3743,7 +3743,7 @@ class LocalHttpServer(
             pruneExpiredSessionsLocked(now)
             val rec = validSessionTokens[authCookie]
             val ok = rec != null
-            if (ok && rec != null) {
+            if (rec != null) {
                 rec.lastSeenMs = now
             }
             if (validSessionTokens.size != prevSize) {

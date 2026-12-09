@@ -100,7 +100,6 @@ private enum class ActivityFilter {
 @Composable
 fun ActivityScreen(
     server: ServerRuntimeState,
-    onClearActivity: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
