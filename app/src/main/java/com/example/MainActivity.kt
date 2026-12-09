@@ -249,7 +249,9 @@ class MainActivity : ComponentActivity() {
                                         isRunning = uiState.server.status == ServerStatus.RUNNING,
                                         encrypted = uiState.server.encrypted,
                                         canNavigateBackInFiles = uiState.browser.currentPath != "/",
-                                        hasActivities = uiState.server.recentActivities.isNotEmpty(),
+                                        hasActivities = uiState.server.recentActivities.isNotEmpty() ||
+                                            uiState.server.hubTelemetry.timeline.isNotEmpty() ||
+                                            uiState.server.hubTelemetry.clients.isNotEmpty(),
                                         onFilesBack = { viewModel.navigateBrowserBack() },
                                         onFilesRefresh = { viewModel.refreshFileBrowser() },
                                         onClearActivity = { viewModel.clearActivities() },
@@ -304,7 +306,9 @@ class MainActivity : ComponentActivity() {
                                     isRunning = uiState.server.status == ServerStatus.RUNNING,
                                     encrypted = uiState.server.encrypted,
                                     canNavigateBackInFiles = uiState.browser.currentPath != "/",
-                                    hasActivities = uiState.server.recentActivities.isNotEmpty(),
+                                    hasActivities = uiState.server.recentActivities.isNotEmpty() ||
+                                        uiState.server.hubTelemetry.timeline.isNotEmpty() ||
+                                        uiState.server.hubTelemetry.clients.isNotEmpty(),
                                     onFilesBack = { viewModel.navigateBrowserBack() },
                                     onFilesRefresh = { viewModel.refreshFileBrowser() },
                                     onClearActivity = { viewModel.clearActivities() },

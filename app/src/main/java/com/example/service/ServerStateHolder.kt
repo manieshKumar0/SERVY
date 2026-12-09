@@ -3,6 +3,7 @@ package com.example.service
 import com.example.network.InterfaceKind
 import com.example.network.NetworkAddressInfo
 import com.example.network.NetworkUtils
+import com.example.server.HubTelemetrySnapshot
 import com.example.server.TransferActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,7 @@ data class ServerRuntimeState(
     val readOnlyMode: Boolean = true,
     val bytesTransferred: Long = 0L,
     val recentActivities: List<TransferActivity> = emptyList(),
+    val hubTelemetry: HubTelemetrySnapshot = HubTelemetrySnapshot(),
     val errorMessage: String? = null,
     val isRefreshingNetwork: Boolean = false,
     val lastNetworkRefreshedAtMs: Long = 0L,
@@ -95,6 +97,10 @@ object ServerStateHolder {
     fun addBytes(delta: Long) {
         if (delta <= 0L) return
         _state.update { it.copy(bytesTransferred = it.bytesTransferred + delta) }
+    }
+
+    fun updateHubTelemetry(snapshot: HubTelemetrySnapshot) {
+        _state.update { it.copy(hubTelemetry = snapshot) }
     }
 
     fun clearActivities() {

@@ -48,6 +48,7 @@ class ServerService : Service() {
         const val ACTION_REFRESH_NETWORK = "com.example.action.REFRESH_NETWORK"
         const val ACTION_ROTATE_QR = "com.example.action.ROTATE_QR"
         const val ACTION_REVOKE_SESSIONS = "com.example.action.REVOKE_SESSIONS"
+        const val ACTION_CLEAR_HISTORY = "com.example.action.CLEAR_HISTORY"
         private const val CHANNEL_ID = "steeldrop_server"
         private const val NOTIFICATION_ID = 1042
     }
@@ -110,6 +111,14 @@ class ServerService : Service() {
                 } else {
                     stopSelf()
                 }
+            }
+            ACTION_CLEAR_HISTORY -> {
+                deviceRegistry?.clearActivityHistory()
+                ServerStateHolder.clearActivities()
+                if (httpServer == null) {
+                    stopSelf()
+                }
+                return START_NOT_STICKY
             }
             ACTION_START, null -> {
                 startForegroundCompat("Starting server...")
@@ -208,12 +217,19 @@ class ServerService : Service() {
                             it.copy(registeredDevicesCount = total, onlineDevicesCount = online)
                         }
                     },
+                    onTelemetryChanged = { telemetry ->
+                        ServerStateHolder.updateHubTelemetry(telemetry)
+                    },
                 ).also { deviceRegistry = it }
 
                 val initialSnapshots = registry.listSnapshots(emptyList(), System.currentTimeMillis())
                 val initialCustomCount = (initialSnapshots.size - 1).coerceAtLeast(0)
                 ServerStateHolder.update {
-                    it.copy(registeredDevicesCount = initialCustomCount, onlineDevicesCount = 0)
+                    it.copy(
+                        registeredDevicesCount = initialCustomCount,
+                        onlineDevicesCount = 0,
+                        hubTelemetry = registry.buildTelemetrySnapshot(),
+                    )
                 }
 
                 val server = LocalHttpServer(
@@ -286,6 +302,8 @@ class ServerService : Service() {
                 }
 
                 val liveUrl = ServerStateHolder.state.value.displayUrl ?: "Port ${server.actualPort}"
+                val phoneRoots = storage.listDirectory("/").getOrNull()?.map { it.name } ?: emptyList()
+                registry.recordServerLifecycle(running = true, endpointUrl = liveUrl, phoneRoots = phoneRoots)
                 updateNotification("Sharing at $liveUrl")
                 startHotspotIpMonitor()
             } catch (t: Throwable) {
@@ -339,6 +357,13 @@ class ServerService : Service() {
         netMonitorJob?.cancel()
         netMonitorJob = null
         runCatching { deviceRegistry?.closeAllSessions() }
+        runCatching {
+            deviceRegistry?.recordServerLifecycle(
+                running = false,
+                endpointUrl = "",
+                phoneRoots = activeMounts.map { it.name },
+            )
+        }
         deviceRegistry = null
         runCatching { httpServer?.close() }
         httpServer = null

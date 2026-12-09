@@ -430,6 +430,25 @@ internal object MkvAudioDemuxer {
         else -> 1024L
     }
 
+    internal fun audioFrameDurationUsPublic(track: MkvTrackDetails): Long {
+        val clockSr = if (track.codecId.startsWith("A_OPUS", ignoreCase = true)) {
+            48000
+        } else {
+            track.sampleRate.coerceAtLeast(8000)
+        }
+        return ((defaultSamplesPerFrame(track.codecId).toDouble() * 1_000_000.0) / clockSr)
+            .toLong()
+            .coerceAtLeast(5_000L)
+    }
+
+    internal fun extractLacedFramesPublic(
+        channel: SeekableByteChannel,
+        dataOffset: Long,
+        size: Long,
+        targetTrack: Long,
+        strip: ByteArray?,
+    ): Pair<Long, List<ByteArray>>? = extractLacedFramesIfTrack(channel, dataOffset, size, targetTrack, strip)
+
     internal fun iteratePacketsPublic(
         channel: SeekableByteChannel,
         meta: MkvContainerMeta,

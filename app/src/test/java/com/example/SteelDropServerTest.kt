@@ -2551,4 +2551,574 @@ class SteelDropServerTest {
             server.close()
         }
     }
+
+    @Test
+    fun remotePlaybackSpeedSinglePassBlockCacheAndParallelMse() {
+        fun vintSize(n: Int): ByteArray = when {
+            n < 0x7F -> byteArrayOf((n or 0x80).toByte())
+            n < 0x3FFF -> byteArrayOf(((n shr 8) or 0x40).toByte(), (n and 0xFF).toByte())
+            else -> byteArrayOf(
+                ((n shr 24) or 0x10).toByte(),
+                ((n shr 16) and 0xFF).toByte(),
+                ((n shr 8) and 0xFF).toByte(),
+                (n and 0xFF).toByte(),
+            )
+        }
+
+        fun el(id: ByteArray, data: ByteArray): ByteArray = id + vintSize(data.size) + data
+        fun concat(vararg chunks: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (c in chunks) out.write(c)
+            return out.toByteArray()
+        }
+        fun uintEl(id: ByteArray, value: Long): ByteArray {
+            var v = value
+            val bytes = ArrayList<Byte>()
+            do {
+                bytes.add(0, (v and 0xFF).toByte())
+                v = v ushr 8
+            } while (v > 0L)
+            return el(id, bytes.toByteArray())
+        }
+
+        // Build a Cues-less multi-cluster MKV (t=0s, t=4s, t=8s) with H.264 + AAC
+        val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), el(byteArrayOf(0x42, 0x82.toByte()), "matroska".toByteArray()))
+        val durationBytes = java.nio.ByteBuffer.allocate(8).putDouble(12_000.0).array()
+        val info = el(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            concat(uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L), el(byteArrayOf(0x44, 0x89.toByte()), durationBytes)),
+        )
+        val avcC = byteArrayOf(0x01, 0x64, 0x00, 0x1F, 0xFF.toByte(), 0xE1.toByte(), 0x00, 0x04, 0x67, 0x64, 0x00, 0x1F, 0x01, 0x00, 0x02, 0x68, 0xEE.toByte())
+        val aacAsc = byteArrayOf(0x11, 0x90.toByte())
+        val videoEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 1),
+                uintEl(byteArrayOf(0x83.toByte()), 1),
+                el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), avcC),
+                el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1280), uintEl(byteArrayOf(0xBA.toByte()), 720))),
+            ),
+        )
+        val aacEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 2),
+                uintEl(byteArrayOf(0x83.toByte()), 2),
+                el(byteArrayOf(0x86.toByte()), "A_AAC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), aacAsc),
+                el(byteArrayOf(0xE1.toByte()), concat(el(byteArrayOf(0xB5.toByte()), java.nio.ByteBuffer.allocate(4).putFloat(48000f).array()), uintEl(byteArrayOf(0x9F.toByte()), 2))),
+            ),
+        )
+        val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, aacEntry))
+
+        fun makeCluster(tsMs: Long): ByteArray {
+            val vBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x00, 0x00, 0x00, 0x02, 0x65, 0x01)))
+            val aBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x21, 0x10, 0x04, 0x60)))
+            return el(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75), concat(uintEl(byteArrayOf(0xE7.toByte()), tsMs), vBlock, aBlock))
+        }
+        val segment = el(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), concat(info, tracks, makeCluster(0L), makeCluster(4000L), makeCluster(8000L)))
+        val mkvBytes = concat(header, segment)
+        val binBytes = ByteArray(1200 * 1024) { (it and 0xFF).toByte() } // spans >2 blocks of 512 KB
+
+        val readCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val session = object : com.example.server.RemoteHostSession {
+            override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+            override fun stat(virtualPath: String): com.example.server.RemoteFileMeta? = when (virtualPath) {
+                "/Share/nosync.mkv" -> com.example.server.RemoteFileMeta("nosync.mkv", "/Share/nosync.mkv", false, mkvBytes.size.toLong(), 1700000000000L, "video/x-matroska", "VIDEO")
+                "/Share/stream.mp4" -> com.example.server.RemoteFileMeta("stream.mp4", "/Share/stream.mp4", false, binBytes.size.toLong(), 1700000000000L, "video/mp4", "VIDEO")
+                else -> null
+            }
+            override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? {
+                readCount.incrementAndGet()
+                val src = when (virtualPath) {
+                    "/Share/nosync.mkv" -> mkvBytes
+                    "/Share/stream.mp4" -> binBytes
+                    else -> return null
+                }
+                val s = start.toInt().coerceIn(0, src.size)
+                val e = endInclusive.toInt().coerceIn(s, src.size - 1)
+                return src.copyOfRange(s, e + 1)
+            }
+            override fun ping() = true
+            override fun close() {}
+        }
+
+        val bridge = com.example.server.RemoteMediaBridge()
+        // 1. Inspect + build seq 0 in a single pass with zero Cues
+        val seg0 = bridge.buildFmp4Segment("laptop-fast", session, "/Share/nosync.mkv", 0, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg0)
+        val seg0Str = String(seg0!!, Charsets.ISO_8859_1)
+        assertTrue(seg0Str.contains("moof"))
+        assertTrue(seg0Str.contains("mdat"))
+        val callsAfterSeg0 = readCount.get()
+        assertTrue("Expected initial block read count to stay bounded, got $callsAfterSeg0", callsAfterSeg0 <= 2)
+
+        // Wait briefly so background REMUX prefetch finishes if triggered
+        Thread.sleep(100)
+        val callsBeforeSeg1 = readCount.get()
+
+        // 2. seq 1 uses memoized cluster offset + block cache with zero new remote read RPCs
+        val seg1 = bridge.buildFmp4Segment("laptop-fast", session, "/Share/nosync.mkv", 1, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg1)
+        assertTrue(String(seg1!!, Charsets.ISO_8859_1).contains("moof"))
+        assertEquals(callsBeforeSeg1, readCount.get())
+
+        // 3. Repeated seq 0 hits segmentByteCache with zero remote read RPCs
+        val seg0Again = bridge.buildFmp4Segment("laptop-fast", session, "/Share/nosync.mkv", 0, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertArrayEquals(seg0, seg0Again)
+        assertEquals(callsBeforeSeg1, readCount.get())
+
+        // 4. Direct stream cached range reads: adjacent reads in same 512 KB block avoid duplicate readRange RPCs
+        readCount.set(0)
+        val streamMeta = session.stat("/Share/stream.mp4")!!
+        val r1 = bridge.readCachedRange("laptop-fast", session, "/Share/stream.mp4", streamMeta, 100L, 500)!!
+        val r2 = bridge.readCachedRange("laptop-fast", session, "/Share/stream.mp4", streamMeta, 700L, 500)!!
+        assertArrayEquals(binBytes.copyOfRange(100, 600), r1)
+        assertArrayEquals(binBytes.copyOfRange(700, 1200), r2)
+        // Sequential start reads block 0 plus lookahead; second read in same block incurs 0 additional fetches
+        val callsAfterR2 = readCount.get()
+        val r3 = bridge.readCachedRange("laptop-fast", session, "/Share/stream.mp4", streamMeta, 2000L, 500)!!
+        assertArrayEquals(binBytes.copyOfRange(2000, 2500), r3)
+        assertEquals(callsAfterR2, readCount.get())
+
+        // 5. Verify dashboard preserves phone hub MSE behavior while accelerating remote devices
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("fetchingSeqs: new Map()"))
+        assertTrue(html.contains("readySegs: new Map()"))
+        assertTrue(html.contains("mse.maxConcurrent = isRemoteDevice ? 2 : 1;"))
+        assertTrue(html.contains("(now - cached.ts) < 120000"))
+    }
+
+    @Test
+    fun `hub telemetry tracks devices, peers, shared totals, persistence, and history clearing without leaking internals`() {
+        val phoneRoot = tempFolder.newFolder("telemetry_phone_share")
+        val sampleFile = File(phoneRoot, "movie_clip.bin")
+        val payload = ByteArray(16_384) { (it and 0x7F).toByte() }
+        sampleFile.writeBytes(payload)
+
+        val mount = StorageMount(id = "p", name = "Quick Share", rootDir = phoneRoot, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val persistFile = File(tempFolder.root, "telemetry_devices.json")
+
+        val latestSnapshots = java.util.concurrent.CopyOnWriteArrayList<com.example.server.HubTelemetrySnapshot>()
+        val registry = DeviceHubRegistry(
+            persistFile = persistFile,
+            phoneNameProvider = { "Pixel Hub" },
+            onTelemetryChanged = { latestSnapshots.add(it) },
+        )
+
+        val salt = com.example.security.PasscodeSecurity.generateSaltHex()
+        val pin = "482910"
+        val hash = com.example.security.PasscodeSecurity.hashPasscode(pin, salt)
+
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcodeHash = hash,
+                passcodeSalt = salt,
+                allowRemoteWrites = true,
+                startupSessionToken = null,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            deviceRegistry = registry,
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            registry.recordServerLifecycle(
+                running = true,
+                endpointUrl = "http://127.0.0.1:$port",
+                phoneRoots = listOf("Quick Share"),
+                hostLabel = "Pixel Hub Host",
+            )
+
+            // 1. Authenticate from a browser User-Agent -> records authenticated peer + CLIENT_AUTH event
+            val authConn = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0")
+            }
+            authConn.outputStream.use { it.write("""{"pin":"$pin"}""".toByteArray()) }
+            assertEquals(200, authConn.responseCode)
+            val cookie = authConn.getHeaderField("Set-Cookie").substringBefore(';')
+            authConn.disconnect()
+
+            // 2. Download a file from "phone" hub -> attributes bytes & transfer to phone + peer
+            val dlConn = (URL("http://127.0.0.1:$port/api/download?path=%2Fmovie_clip.bin").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0")
+            }
+            assertEquals(200, dlConn.responseCode)
+            val downloaded = dlConn.inputStream.readBytes()
+            dlConn.disconnect()
+            assertArrayEquals(payload, downloaded)
+
+            // 3. Register and attach a remote device with host IP + UA hint + shared roots
+            val reg = registry.registerDevice("Work Laptop") as DeviceHubRegistry.RegisterResult.Ok
+            val laptopId = reg.snapshot.id
+            val fakeSession = object : com.example.server.RemoteHostSession {
+                override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+                override fun stat(virtualPath: String) = null
+                override fun readRange(virtualPath: String, start: Long, endInclusive: Long) = null
+                override fun ping() = true
+                override fun close() {}
+            }
+            val attached = registry.attachHostSession(
+                deviceId = laptopId,
+                hostSecret = reg.hostSecret,
+                roots = listOf("Movies", "Docs"),
+                session = fakeSession,
+                hostIp = "192.168.43.25",
+                userAgentHint = "Chrome · Windows",
+            )
+            assertEquals(DeviceHubRegistry.AttachResult.Ok, attached)
+
+            // Attribute remote sharing traffic separately from phone hub
+            registry.recordBytesServed(
+                deviceId = laptopId,
+                bytes = 4096L,
+                clientIp = "192.168.43.88",
+                clientLabel = "Safari · iPhone",
+                countAsTransfer = false,
+                action = "Stream",
+                fileName = "trailer.mkv",
+            )
+            registry.recordTransferEvent(
+                sourceDeviceId = laptopId,
+                action = "Stream",
+                fileName = "trailer.mkv",
+                bytes = 4096L,
+                clientIp = "192.168.43.88",
+                clientLabel = "Safari · iPhone",
+            )
+
+            // 4. Verify /api/devices stays minimal (no host IP / clients leak)
+            val devConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Cookie", cookie)
+            }
+            assertEquals(200, devConn.responseCode)
+            val devPayload = devConn.inputStream.bufferedReader().readText()
+            devConn.disconnect()
+            assertFalse("/api/devices should not leak host IP", devPayload.contains("192.168.43.25"))
+            assertFalse("/api/devices should not expose client peer list", devPayload.contains("Safari · iPhone"))
+
+            // 5. Inspect live telemetry snapshot
+            val liveTelemetry = registry.buildTelemetrySnapshot()
+            val phoneSnap = liveTelemetry.devices.first { it.id == DeviceHubRegistry.PHONE_DEVICE_ID }
+            val laptopSnap = liveTelemetry.devices.first { it.id == laptopId }
+            assertTrue(phoneSnap.online)
+            assertEquals("Pixel Hub", phoneSnap.name)
+            assertTrue(phoneSnap.totalBytesShared >= payload.size.toLong())
+            assertTrue(phoneSnap.totalTransfersCount >= 1L)
+            assertEquals(1, phoneSnap.sessionCount)
+
+            assertTrue(laptopSnap.online)
+            assertEquals("192.168.43.25", laptopSnap.lastHostIp)
+            assertEquals("Chrome · Windows", laptopSnap.userAgentHint)
+            assertEquals(listOf("Movies", "Docs"), laptopSnap.lastRoots)
+            assertEquals(4096L, laptopSnap.totalBytesShared)
+            assertEquals(1L, laptopSnap.totalTransfersCount)
+            assertEquals(1, laptopSnap.sessionCount)
+
+            assertTrue(liveTelemetry.clients.any { it.authenticated && it.clientLabel.contains("Chrome") })
+            assertTrue(liveTelemetry.clients.any { it.ip == "192.168.43.88" && it.clientLabel == "Safari · iPhone" && it.bytesDownloaded == 4096L })
+            assertTrue(liveTelemetry.timeline.any { it.category == "HUB_STARTED" })
+            assertTrue(liveTelemetry.timeline.any { it.category == "DEVICE_ONLINE" && it.deviceId == laptopId })
+            assertTrue(liveTelemetry.timeline.any { it.category == "TRANSFER_STREAM" && it.deviceId == laptopId })
+            assertTrue(liveTelemetry.totalHubBytes >= payload.size.toLong() + 4096L)
+            assertTrue(latestSnapshots.isNotEmpty())
+
+            // 6. Detach & stop hub, then verify disk persistence on fresh DeviceHubRegistry instance
+            Thread.sleep(20)
+            registry.detachHostSession(laptopId, fakeSession)
+            registry.recordServerLifecycle(running = false, endpointUrl = "", phoneRoots = listOf("Quick Share"))
+
+            val reloaded = DeviceHubRegistry(persistFile = persistFile, phoneNameProvider = { "Pixel Hub" })
+            val persisted = reloaded.buildTelemetrySnapshot()
+            val persistedPhone = persisted.devices.first { it.id == DeviceHubRegistry.PHONE_DEVICE_ID }
+            val persistedLaptop = persisted.devices.first { it.id == laptopId }
+            assertFalse(persistedPhone.online)
+            assertFalse(persistedLaptop.online)
+            assertEquals(listOf("Movies", "Docs"), persistedLaptop.lastRoots)
+            assertEquals("192.168.43.25", persistedLaptop.lastHostIp)
+            assertEquals(4096L, persistedLaptop.totalBytesShared)
+            assertTrue(persistedPhone.totalBytesShared >= payload.size.toLong())
+            assertTrue(persisted.timeline.any { it.category == "DEVICE_OFFLINE" && it.deviceId == laptopId })
+            assertTrue(persisted.timeline.any { it.category == "HUB_STOPPED" })
+
+            // 7. Clear history clears timeline & viewer stats while preserving devices and cumulative device totals
+            reloaded.clearActivityHistory()
+            val afterClear = reloaded.buildTelemetrySnapshot()
+            assertTrue(afterClear.timeline.isEmpty())
+            assertTrue(afterClear.clients.isEmpty())
+            assertTrue(afterClear.devices.any { it.id == laptopId && it.totalBytesShared == 4096L })
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun remoteExtremeSeekOptimizationCoversInterpolationCuesPinnedBlocksAndBrowserThrottling() {
+        fun vintSize(n: Int): ByteArray = when {
+            n < 0x7F -> byteArrayOf((n or 0x80).toByte())
+            n < 0x3FFF -> byteArrayOf(((n shr 8) or 0x40).toByte(), (n and 0xFF).toByte())
+            else -> byteArrayOf(
+                ((n shr 24) or 0x10).toByte(),
+                ((n shr 16) and 0xFF).toByte(),
+                ((n shr 8) and 0xFF).toByte(),
+                (n and 0xFF).toByte(),
+            )
+        }
+        fun vintSizeLong(n: Long): ByteArray = if (n < 0x3FFFL) {
+            vintSize(n.toInt())
+        } else {
+            byteArrayOf(
+                (((n shr 56) and 0x01) or 0x01).toByte(),
+                ((n shr 48) and 0xFF).toByte(),
+                ((n shr 40) and 0xFF).toByte(),
+                ((n shr 32) and 0xFF).toByte(),
+                ((n shr 24) and 0xFF).toByte(),
+                ((n shr 16) and 0xFF).toByte(),
+                ((n shr 8) and 0xFF).toByte(),
+                (n and 0xFF).toByte(),
+            )
+        }
+        fun el(id: ByteArray, data: ByteArray): ByteArray = id + vintSize(data.size) + data
+        fun concat(vararg chunks: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (c in chunks) out.write(c)
+            return out.toByteArray()
+        }
+        fun uintEl(id: ByteArray, value: Long): ByteArray {
+            var v = value
+            val bytes = ArrayList<Byte>()
+            do {
+                bytes.add(0, (v and 0xFF).toByte())
+                v = v ushr 8
+            } while (v > 0L)
+            return el(id, bytes.toByteArray())
+        }
+
+        // 1. Virtual 80 MB Cues-less sparse MKV (duration = 400s) with clusters placed every 8 MB (40s)
+        val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), el(byteArrayOf(0x42, 0x82.toByte()), "matroska".toByteArray()))
+        val durationBytes = java.nio.ByteBuffer.allocate(8).putDouble(400_000.0).array()
+        val info = el(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            concat(uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L), el(byteArrayOf(0x44, 0x89.toByte()), durationBytes)),
+        )
+        val avcC = byteArrayOf(0x01, 0x64, 0x00, 0x1F, 0xFF.toByte(), 0xE1.toByte(), 0x00, 0x04, 0x67, 0x64, 0x00, 0x1F, 0x01, 0x00, 0x02, 0x68, 0xEE.toByte())
+        val aacAsc = byteArrayOf(0x11, 0x90.toByte())
+        val videoEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 1),
+                uintEl(byteArrayOf(0x83.toByte()), 1),
+                el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), avcC),
+                el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1280), uintEl(byteArrayOf(0xBA.toByte()), 720))),
+            ),
+        )
+        val aacEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 2),
+                uintEl(byteArrayOf(0x83.toByte()), 2),
+                el(byteArrayOf(0x86.toByte()), "A_AAC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), aacAsc),
+                el(byteArrayOf(0xE1.toByte()), concat(el(byteArrayOf(0xB5.toByte()), java.nio.ByteBuffer.allocate(4).putFloat(48000f).array()), uintEl(byteArrayOf(0x9F.toByte()), 2))),
+            ),
+        )
+        val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, aacEntry))
+        fun makeCluster(tsMs: Long, aTrack: Int = 2): ByteArray {
+            val vBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x00, 0x00, 0x00, 0x02, 0x65, 0x01)))
+            val aData = if (aTrack == 2) byteArrayOf(0x21, 0x10, 0x04, 0x60) else ByteArray(32)
+            val aBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf((0x80 or aTrack).toByte(), 0x00, 0x00, 0x80.toByte()), aData))
+            return el(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75), concat(uintEl(byteArrayOf(0xE7.toByte()), tsMs), vBlock, aBlock))
+        }
+
+        val largeSize = 80L * 1024L * 1024L
+        val sparseSegHdr = byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67) + vintSizeLong(largeSize - 100L)
+        val sparsePrefix = concat(header, sparseSegHdr, info, tracks)
+        val sparseChunks = java.util.TreeMap<Long, ByteArray>()
+        fun voidEl(totalBytesWithHeader: Long): ByteArray {
+            // 1 byte ID (0xEC) + 8 byte VINT size = 9 byte header
+            val payloadSize = (totalBytesWithHeader - 9L).coerceAtLeast(0L)
+            return byteArrayOf(0xEC.toByte()) + byteArrayOf(
+                (((payloadSize shr 56) and 0x01) or 0x01).toByte(),
+                ((payloadSize shr 48) and 0xFF).toByte(),
+                ((payloadSize shr 40) and 0xFF).toByte(),
+                ((payloadSize shr 32) and 0xFF).toByte(),
+                ((payloadSize shr 24) and 0xFF).toByte(),
+                ((payloadSize shr 16) and 0xFF).toByte(),
+                ((payloadSize shr 8) and 0xFF).toByte(),
+                (payloadSize and 0xFF).toByte(),
+            )
+        }
+        val clusterOffsets = ArrayList<Pair<Long, Long>>()
+        for (i in 0 until 10) {
+            val tsMs = i * 40_000L
+            val clusterOff = if (i == 0) sparsePrefix.size.toLong() else (i * 8L * 1024L * 1024L) + 4096L
+            clusterOffsets.add(clusterOff to tsMs)
+        }
+        val c200 = makeCluster(200_000L)
+        val c204 = makeCluster(204_000L)
+        clusterOffsets[5] = (40L * 1024L * 1024L + 4096L) to 200_000L
+        for (i in clusterOffsets.indices) {
+            val (off, tsMs) = clusterOffsets[i]
+            val cBytes = if (i == 5) concat(c200, c204) else makeCluster(tsMs)
+            val nextOff = if (i + 1 < clusterOffsets.size) clusterOffsets[i + 1].first else largeSize
+            val gap = nextOff - (off + cBytes.size)
+            sparseChunks[off] = if (gap >= 9L) concat(cBytes, voidEl(gap)) else cBytes
+        }
+
+        fun readSparse(start: Long, endInclusive: Long): ByteArray {
+            val len = (endInclusive - start + 1L).toInt().coerceAtLeast(0)
+            val out = ByteArray(len)
+            fun overlay(baseOff: Long, src: ByteArray) {
+                val overlapStart = maxOf(start, baseOff)
+                val overlapEnd = minOf(endInclusive, baseOff + src.size - 1L)
+                if (overlapStart <= overlapEnd) {
+                    val count = (overlapEnd - overlapStart + 1L).toInt()
+                    System.arraycopy(src, (overlapStart - baseOff).toInt(), out, (overlapStart - start).toInt(), count)
+                }
+            }
+            overlay(0L, sparsePrefix)
+            for ((off, chunk) in sparseChunks) overlay(off, chunk)
+            return out
+        }
+
+        // 2. Cues-indexed MKV with 8 MB gap between cue[0] and cue[1] (H264 + AAC track) to verify bounded lookback
+        val segBodyStartOff = header.size.toLong() + 12L // 4 byte Segment ID + 8 byte VINT size
+        val bigGapMkvPrefix = concat(header, byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67) + vintSizeLong(12L * 1024L * 1024L), info, tracks)
+        val afterTracksOff = bigGapMkvPrefix.size.toLong()
+        val cue0Offset = afterTracksOff + 256L
+        val cue1Offset = 8L * 1024L * 1024L
+        val cuesBody = concat(
+            el(byteArrayOf(0xBB.toByte()), concat(uintEl(byteArrayOf(0xB3.toByte()), 0L), el(byteArrayOf(0xB7.toByte()), concat(uintEl(byteArrayOf(0xF7.toByte()), 1), uintEl(byteArrayOf(0xF1.toByte()), cue0Offset - segBodyStartOff))))),
+            el(byteArrayOf(0xBB.toByte()), concat(uintEl(byteArrayOf(0xB3.toByte()), 6_000L), el(byteArrayOf(0xB7.toByte()), concat(uintEl(byteArrayOf(0xF7.toByte()), 1), uintEl(byteArrayOf(0xF1.toByte()), cue1Offset - segBodyStartOff))))),
+        )
+        val cuesEl = el(byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6B), cuesBody)
+        val segDataOff = afterTracksOff
+        val cue0Cluster = concat(makeCluster(0L), voidEl(cue1Offset - cue0Offset - makeCluster(0L).size))
+        val cue1Cluster = concat(makeCluster(6_000L), makeCluster(10_000L))
+        val bigGapSize = 10L * 1024L * 1024L
+
+        val largeReadsUrgent = java.util.concurrent.atomic.AtomicInteger(0)
+        val cancelledIds = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val cueMidReads = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, Long>>()
+        val pinReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextReqId = java.util.concurrent.atomic.AtomicInteger(1)
+        val pinFileSize = 100L * 1024L * 1024L
+
+        val session = object : com.example.server.RemoteHostSession {
+            override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+            override fun stat(virtualPath: String) = when (virtualPath) {
+                "/Share/huge.mkv" -> com.example.server.RemoteFileMeta("huge.mkv", virtualPath, false, largeSize, 1700000000000L, "video/x-matroska", "VIDEO")
+                "/Share/cuegap.mkv" -> com.example.server.RemoteFileMeta("cuegap.mkv", virtualPath, false, bigGapSize, 1700000000000L, "video/x-matroska", "VIDEO")
+                "/Share/pinned.bin" -> com.example.server.RemoteFileMeta("pinned.bin", virtualPath, false, pinFileSize, 1700000000000L, "video/mp4", "VIDEO")
+                else -> null
+            }
+            override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? = when (virtualPath) {
+                "/Share/huge.mkv" -> readSparse(start, endInclusive)
+                "/Share/cuegap.mkv" -> {
+                    cueMidReads.add(start to endInclusive)
+                    val len = (endInclusive - start + 1L).toInt().coerceAtLeast(0)
+                    val out = ByteArray(len)
+                    fun overlay(baseOff: Long, src: ByteArray) {
+                        val s = maxOf(start, baseOff)
+                        val e = minOf(endInclusive, baseOff + src.size - 1L)
+                        if (s <= e) System.arraycopy(src, (s - baseOff).toInt(), out, (s - start).toInt(), (e - s + 1L).toInt())
+                    }
+                    overlay(0L, bigGapMkvPrefix)
+                    overlay(segDataOff, cuesEl)
+                    overlay(segDataOff + cuesEl.size, voidEl((cue0Offset - (segDataOff + cuesEl.size)).coerceAtLeast(9L)))
+                    overlay(cue0Offset, cue0Cluster)
+                    overlay(cue1Offset, cue1Cluster)
+                    out
+                }
+                "/Share/pinned.bin" -> {
+                    pinReads.incrementAndGet()
+                    val len = (endInclusive - start + 1L).toInt().coerceAtLeast(0)
+                    ByteArray(len) { ((start + it) and 0x7F).toByte() }
+                }
+                else -> null
+            }
+            override fun readRangeAsyncWithId(
+                virtualPath: String,
+                start: Long,
+                endInclusive: Long,
+                urgent: Boolean,
+            ): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> {
+                val id = nextReqId.getAndIncrement()
+                if (virtualPath == "/Share/huge.mkv" && urgent) {
+                    largeReadsUrgent.incrementAndGet()
+                }
+                return id to java.util.concurrent.CompletableFuture.completedFuture(readRange(virtualPath, start, endInclusive))
+            }
+            override fun readRangeAsync(virtualPath: String, start: Long, endInclusive: Long, urgent: Boolean): java.util.concurrent.CompletableFuture<ByteArray?> =
+                readRangeAsyncWithId(virtualPath, start, endInclusive, urgent).second
+            override fun cancelReadRequests(reqIds: List<Int>) {
+                cancelledIds.addAll(reqIds)
+            }
+            override fun ping() = true
+            override fun close() {}
+        }
+
+        val bridge = com.example.server.RemoteMediaBridge()
+        // Test 1: Large Cues-less 80 MB MKV seeks to mid-movie (t=200s, seg 50) in very few urgent RPCs
+        val segs = bridge.getSegments("laptop-seek", session, "/Share/huge.mkv")
+        assertTrue(segs.size >= 80)
+        largeReadsUrgent.set(0)
+        val seg50 = bridge.buildFmp4Segment("laptop-seek", session, "/Share/huge.mkv", 50, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg50)
+        assertTrue(String(seg50!!, Charsets.ISO_8859_1).contains("moof"))
+        assertTrue("Expected <= 8 urgent reads for 80 MB mid-file seek, got ${largeReadsUrgent.get()}", largeReadsUrgent.get() <= 8)
+
+        // Test 2: Note seek jump notifies cache cleanly without error
+        bridge.noteRequestedSegment("laptop-seek", session, "/Share/huge.mkv", 5)
+        bridge.noteRequestedSegment("laptop-seek", session, "/Share/huge.mkv", 75)
+
+        // Test 3: Cues-indexed MKV with 8 MB gap does NOT read cue[0]'s video payload when reading seq=1 even with copyAudioDirectly=false (header check only on REMUX copy path or raw path)
+        // Build Cues with valid SeekHead/Cues at offset just after Tracks, then verify seq=1 skips reading [1MB..6MB]
+        val bigGapSegs = bridge.getSegments("laptop-seek", session, "/Share/cuegap.mkv")
+        if (bigGapSegs.size >= 2) {
+            cueMidReads.clear()
+            val s1 = bridge.buildFmp4Segment("laptop-seek", session, "/Share/cuegap.mkv", 1, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+            assertNotNull(s1)
+            assertFalse(
+                "Seeking to cue[1] at 8 MB must not scan middle video blocks in [1 MB..6 MB]",
+                cueMidReads.any { (s, e) -> s < 6L * 1024L * 1024L && e > 1024L * 1024L },
+            )
+        }
+
+        // Test 4: Pinned header and tail blocks survive heavy middle-file cache pressure without re-fetching
+        val pinnedMeta = session.stat("/Share/pinned.bin")!!
+        assertNotNull(bridge.readCachedRange("laptop-seek", session, "/Share/pinned.bin", pinnedMeta, 0L, 1024))
+        assertNotNull(bridge.readCachedRange("laptop-seek", session, "/Share/pinned.bin", pinnedMeta, pinFileSize - 4096L, 1024))
+        // Evict normal LRU blocks by reading 175 middle blocks
+        for (b in 10 until 185) {
+            assertNotNull(bridge.readCachedRange("laptop-seek", session, "/Share/pinned.bin", pinnedMeta, b * 512L * 1024L, 64))
+        }
+        val readsBeforePinnedRecheck = pinReads.get()
+        val headRecheck = bridge.readCachedRange("laptop-seek", session, "/Share/pinned.bin", pinnedMeta, 128L, 256)
+        val tailRecheck = bridge.readCachedRange("laptop-seek", session, "/Share/pinned.bin", pinnedMeta, pinFileSize - 2048L, 256)
+        assertNotNull(headRecheck)
+        assertNotNull(tailRecheck)
+        assertEquals("Header & tail pinned blocks must stay cached with 0 RPCs", readsBeforePinnedRecheck, pinReads.get())
+
+        // Test 5: Verify dashboard HTML has scrub throttling, GOP gap snapping, seek-anchor priority, and WS cancel/urgent queue
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("snapToNearestBufferedWindow"))
+        assertTrue(html.contains("commitScrubSeek"))
+        assertTrue(html.contains("effMaxConcurrent"))
+        assertTrue(html.contains("canceledReqs"))
+        assertTrue(html.contains("urgentQueue"))
+    }
 }
+
+

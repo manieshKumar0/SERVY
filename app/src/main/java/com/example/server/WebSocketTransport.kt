@@ -47,6 +47,8 @@ internal class WebSocketHostSession(
     private val input: InputStream,
     private val output: OutputStream,
     private val registry: DeviceHubRegistry,
+    private val hostIp: String = "",
+    private val userAgentHint: String = "",
     private val setSocketTimeoutMs: (Int) -> Unit = {},
 ) : RemoteHostSession {
 
@@ -72,7 +74,7 @@ internal class WebSocketHostSession(
         private const val OPCODE_CLOSE = 0x8
         private const val OPCODE_PING = 0x9
         private const val OPCODE_PONG = 0xA
-        private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+        private const val MAX_FRAME_BYTES = 8 * 1024 * 1024
         private const val RPC_TIMEOUT_MS = 25_000L
         private const val STAT_CACHE_TTL_MS = 15_000L
     }
@@ -118,24 +120,35 @@ internal class WebSocketHostSession(
                         registry.touchHost(deviceId, this)
                     }
                     OPCODE_TEXT, OPCODE_BINARY, OPCODE_CONT -> {
-                        val effectiveOpcode = if (frame.opcode == OPCODE_CONT) fragmentedOpcode else frame.opcode
-                        if (frame.opcode != OPCODE_CONT) {
-                            msgBuf.reset()
-                            fragmentedOpcode = frame.opcode
-                        }
-                        if (msgBuf.size() + frame.payload.size > MAX_FRAME_BYTES) {
-                            sendCloseWithCode(1009, "Message too large")
-                            break
-                        }
-                        msgBuf.write(frame.payload)
-                        if (frame.fin) {
-                            val fullBytes = msgBuf.toByteArray()
+                        if (frame.opcode != OPCODE_CONT && frame.fin) {
+                            // Zero-copy fast path for single-frame messages (avoids ByteArrayOutputStream + toByteArray)
                             msgBuf.reset()
                             fragmentedOpcode = -1
-                            if (effectiveOpcode == OPCODE_TEXT) {
-                                handleTextMessage(String(fullBytes, Charsets.UTF_8))
-                            } else if (effectiveOpcode == OPCODE_BINARY) {
-                                handleBinaryMessage(fullBytes)
+                            if (frame.opcode == OPCODE_TEXT) {
+                                handleTextMessage(String(frame.payload, Charsets.UTF_8))
+                            } else if (frame.opcode == OPCODE_BINARY) {
+                                handleBinaryMessage(frame.payload)
+                            }
+                        } else {
+                            val effectiveOpcode = if (frame.opcode == OPCODE_CONT) fragmentedOpcode else frame.opcode
+                            if (frame.opcode != OPCODE_CONT) {
+                                msgBuf.reset()
+                                fragmentedOpcode = frame.opcode
+                            }
+                            if (msgBuf.size() + frame.payload.size > MAX_FRAME_BYTES) {
+                                sendCloseWithCode(1009, "Message too large")
+                                break
+                            }
+                            msgBuf.write(frame.payload)
+                            if (frame.fin) {
+                                val fullBytes = msgBuf.toByteArray()
+                                msgBuf.reset()
+                                fragmentedOpcode = -1
+                                if (effectiveOpcode == OPCODE_TEXT) {
+                                    handleTextMessage(String(fullBytes, Charsets.UTF_8))
+                                } else if (effectiveOpcode == OPCODE_BINARY) {
+                                    handleBinaryMessage(fullBytes)
+                                }
                             }
                         }
                     }
@@ -160,7 +173,7 @@ internal class WebSocketHostSession(
             }
             val secret = obj["hostSecret"] as? String ?: ""
             val roots = parseStringList(obj["roots"])
-            when (val res = registry.attachHostSession(deviceId, secret, roots, this)) {
+            when (val res = registry.attachHostSession(deviceId, secret, roots, this, hostIp, userAgentHint)) {
                 is DeviceHubRegistry.AttachResult.Ok -> {
                     attached = true
                     runCatching { setSocketTimeoutMs(30_000) }
@@ -259,20 +272,45 @@ internal class WebSocketHostSession(
         }.getOrNull()
     }
 
-    override fun readRangeAsync(virtualPath: String, start: Long, endInclusive: Long): CompletableFuture<ByteArray?> {
+    override fun readRangeAsync(virtualPath: String, start: Long, endInclusive: Long): CompletableFuture<ByteArray?> =
+        readRangeAsyncWithId(virtualPath, start, endInclusive, urgent = false).second
+
+    override fun readRangeAsync(
+        virtualPath: String,
+        start: Long,
+        endInclusive: Long,
+        urgent: Boolean,
+    ): CompletableFuture<ByteArray?> = readRangeAsyncWithId(virtualPath, start, endInclusive, urgent).second
+
+    override fun readRangeAsyncWithId(
+        virtualPath: String,
+        start: Long,
+        endInclusive: Long,
+        urgent: Boolean,
+    ): Pair<Int, CompletableFuture<ByteArray?>> {
         if (endInclusive < start || start < 0L) {
-            return CompletableFuture.completedFuture(ByteArray(0))
+            return -1 to CompletableFuture.completedFuture(ByteArray(0))
         }
         val started = sendRpcAsync(
-            MiniJson.obj(
-                "op" to "read",
-                "path" to virtualPath,
-                "start" to start,
-                "end" to endInclusive,
-            )
-        ) ?: return CompletableFuture.completedFuture(null)
+            if (urgent) {
+                MiniJson.obj(
+                    "op" to "read",
+                    "path" to virtualPath,
+                    "start" to start,
+                    "end" to endInclusive,
+                    "urgent" to true,
+                )
+            } else {
+                MiniJson.obj(
+                    "op" to "read",
+                    "path" to virtualPath,
+                    "start" to start,
+                    "end" to endInclusive,
+                )
+            }
+        ) ?: return -1 to CompletableFuture.completedFuture(null)
         val (reqId, fut) = started
-        return fut.thenApply<ByteArray?> { resp ->
+        val out = fut.thenApply<ByteArray?> { resp ->
             when (resp) {
                 is RpcReply.BytesReply -> if (resp.statusCode == 0 || resp.statusCode == 1) resp.bytes else null
                 is RpcReply.JsonReply -> null
@@ -280,6 +318,25 @@ internal class WebSocketHostSession(
         }.exceptionally {
             pending.remove(reqId)
             null
+        }
+        return reqId to out
+    }
+
+    override fun cancelReadRequests(reqIds: List<Int>) {
+        if (closed.get() || !attached || reqIds.isEmpty()) return
+        val cancelled = ArrayList<Int>(reqIds.size)
+        for (id in reqIds) {
+            if (id <= 0) continue
+            val fut = pending.remove(id)
+            if (fut != null) {
+                fut.cancel(false)
+                cancelled.add(id)
+            }
+        }
+        if (cancelled.isEmpty()) return
+        val idsJson = cancelled.joinToString(",", prefix = "[", postfix = "]")
+        runCatching {
+            sendText("{\"op\":\"cancel\",\"ids\":$idsJson}")
         }
     }
 

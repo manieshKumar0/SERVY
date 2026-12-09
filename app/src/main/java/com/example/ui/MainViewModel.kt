@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
@@ -13,6 +14,7 @@ import com.example.data.AppSettings
 import com.example.data.SafFolderRef
 import com.example.data.SharedEntryRef
 import com.example.network.NetworkUtils
+import com.example.server.DeviceHubRegistry
 import com.example.service.ServerRuntimeState
 import com.example.service.ServerService
 import com.example.service.ServerStateHolder
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 enum class AppTab {
@@ -162,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val initialPort = NetworkUtils.findAvailableRandomPort(excludePort = cur.lastBoundPort)
                 ServerStateHolder.update { it.copy(port = initialPort, readOnlyMode = s.readOnlyMode) }
             }
+            loadOfflineHubTelemetry()
         }
         refreshStatus(userTriggered = false)
     }
@@ -413,11 +417,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 latestSettings = prefs.settingsFlow.first()
                 loadDirectoryInternal(browserState.value.currentPath, keepMessage = false)
             }
+        } else if (tab == AppTab.ACTIVITY) {
+            viewModelScope.launch(Dispatchers.IO) {
+                latestSettings = prefs.settingsFlow.first()
+                loadOfflineHubTelemetry()
+            }
         }
     }
 
     fun clearActivities() {
         ServerStateHolder.clearActivities()
+        if (ServerStateHolder.state.value.status == ServerStatus.RUNNING) {
+            val intent = Intent(appContext, ServerService::class.java).apply {
+                action = ServerService.ACTION_CLEAR_HISTORY
+            }
+            runCatching { appContext.startService(intent) }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                loadOfflineHubTelemetry(clearHistory = true)
+            }
+        }
+    }
+
+    private fun loadOfflineHubTelemetry(clearHistory: Boolean = false) {
+        if (ServerStateHolder.state.value.status == ServerStatus.RUNNING) return
+        val phoneName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "This Phone"
+        val reg = DeviceHubRegistry(
+            persistFile = File(appContext.filesDir, "servy_devices.json"),
+            phoneNameProvider = { phoneName },
+        )
+        if (clearHistory) {
+            reg.clearActivityHistory()
+        }
+        val snap = reg.buildTelemetrySnapshot()
+        val configuredRoots = VirtualStorage.buildMounts(appContext, latestSettings).map { it.name }.distinct()
+        val adjustedDevices = snap.devices.map { d ->
+            if (d.id == DeviceHubRegistry.PHONE_DEVICE_ID && d.lastRoots.isEmpty() && configuredRoots.isNotEmpty()) {
+                d.copy(lastRoots = configuredRoots)
+            } else {
+                d
+            }
+        }
+        val customTotal = (adjustedDevices.size - 1).coerceAtLeast(0)
+        ServerStateHolder.update {
+            it.copy(
+                registeredDevicesCount = customTotal,
+                hubTelemetry = snap.copy(devices = adjustedDevices),
+            )
+        }
     }
 
     fun openFileBrowser(folder: FolderSummary? = null) {

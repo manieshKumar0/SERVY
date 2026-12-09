@@ -51,6 +51,9 @@ data class TransferActivity(
     val bytes: Long,
     val clientIp: String,
     val timestamp: Long = System.currentTimeMillis(),
+    val sourceDeviceId: String = DeviceHubRegistry.PHONE_DEVICE_ID,
+    val sourceDeviceName: String = "Phone",
+    val clientLabel: String = "",
 )
 
 data class ServerConfig(
@@ -180,6 +183,36 @@ class LocalHttpServer(
         private fun returnBuffer1M(buf: ByteArray) {
             if (buf.size == BUFFER_1M_SIZE) bufferPool1M.offer(buf)
         }
+
+        internal fun parseClientLabel(userAgent: String?): String {
+            val ua = userAgent?.trim().orEmpty()
+            if (ua.isEmpty()) return ""
+            val os = when {
+                ua.contains("Android", ignoreCase = true) -> "Android"
+                ua.contains("iPhone", ignoreCase = true) -> "iPhone"
+                ua.contains("iPad", ignoreCase = true) -> "iPad"
+                ua.contains("Windows", ignoreCase = true) -> "Windows"
+                ua.contains("CrOS", ignoreCase = true) -> "ChromeOS"
+                ua.contains("Mac OS X", ignoreCase = true) || ua.contains("Macintosh", ignoreCase = true) -> "macOS"
+                ua.contains("Linux", ignoreCase = true) -> "Linux"
+                else -> ""
+            }
+            val browser = when {
+                ua.contains("Edg/", ignoreCase = true) || ua.contains("EdgA/", ignoreCase = true) -> "Edge"
+                ua.contains("OPR/", ignoreCase = true) || ua.contains("Opera", ignoreCase = true) -> "Opera"
+                ua.contains("Firefox/", ignoreCase = true) -> "Firefox"
+                ua.contains("Chrome/", ignoreCase = true) || ua.contains("CriOS/", ignoreCase = true) -> "Chrome"
+                ua.contains("Safari/", ignoreCase = true) -> "Safari"
+                ua.contains("curl/", ignoreCase = true) -> "curl"
+                else -> ""
+            }
+            return when {
+                os.isNotEmpty() && browser.isNotEmpty() -> "$os · $browser"
+                os.isNotEmpty() -> os
+                browser.isNotEmpty() -> browser
+                else -> ""
+            }
+        }
     }
 
     val actualPort: Int
@@ -229,6 +262,7 @@ class LocalHttpServer(
             validSessionTokens.clear()
             onActiveSessionsChanged(0)
         }
+        deviceRegistry.clearAuthenticatedClients()
     }
 
     override fun close() {
@@ -265,6 +299,7 @@ class LocalHttpServer(
         openClientSockets.add(rawSocket)
         val count = activeConnections.incrementAndGet()
         onActiveConnectionsChanged(count)
+        deviceRegistry.onClientSocketChanged(clientIp, +1)
         try {
             clientChannel.configureBlocking(true)
             rawSocket.soTimeout = 10_000
@@ -330,6 +365,7 @@ class LocalHttpServer(
             }
             runCatching { clientChannel.close() }
             runCatching { rawSocket.close() }
+            deviceRegistry.onClientSocketChanged(clientIp, -1)
             onActiveConnectionsChanged(activeConnections.decrementAndGet().coerceAtLeast(0))
         }
     }
@@ -384,6 +420,10 @@ class LocalHttpServer(
             val method = parts[0].uppercase(Locale.US)
             val rawTarget = parts[1]
             val headers = readHeaders(input)
+            val clientLabel = parseClientLabel(headers["user-agent"])
+            if (clientLabel.isNotEmpty()) {
+                deviceRegistry.touchClientMeta(clientIp, clientLabel)
+            }
             val connectionHeader = headers["connection"]?.lowercase(Locale.US) ?: ""
             val wantClose = connectionHeader.contains("close")
 
@@ -423,6 +463,7 @@ class LocalHttpServer(
         socketChannel: SocketChannel?,
         setSocketTimeoutMs: (Int) -> Unit,
     ): Boolean {
+        val clientLabel = parseClientLabel(headers["user-agent"])
         val rawContentLength = headers["content-length"]?.trim()
         val contentLength = if (rawContentLength != null) {
             val parsed = rawContentLength.toLongOrNull()
@@ -536,12 +577,14 @@ class LocalHttpServer(
                 authFailures.remove(clientIp)
                 val token = generateSessionToken()
                 registerSessionToken(token, clientIp)
+                val via = if (tokenValid) "qr_token" else "pin"
+                deviceRegistry.recordClientAuthenticated(clientIp, via, clientLabel)
                 val cookie = "servy_auth=$token; Path=/; HttpOnly; SameSite=Strict" +
                     if (isTls) "; Secure" else ""
                 writeJson(
                     output,
                     200,
-                    MiniJson.obj("ok" to true, "via" to if (tokenValid) "qr_token" else "pin"),
+                    MiniJson.obj("ok" to true, "via" to via),
                     extraHeaders = mapOf("Set-Cookie" to cookie),
                 )
                 true
@@ -655,6 +698,7 @@ class LocalHttpServer(
                     asAttachment = false,
                     output = output,
                     clientIp = clientIp,
+                    clientLabel = clientLabel,
                     socketChannel = socketChannel,
                 )
             }
@@ -668,6 +712,7 @@ class LocalHttpServer(
                     asAttachment = true,
                     output = output,
                     clientIp = clientIp,
+                    clientLabel = clientLabel,
                     socketChannel = socketChannel,
                 )
             }
@@ -713,7 +758,7 @@ class LocalHttpServer(
                 val audioOrdinal = query["ordinal"]?.toIntOrNull()
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                 withPermit(audioHlsSemaphore, 3_000L, output) {
-                    serveAudioStream(filePath, trackIndex, trackNumber, audioOrdinal, startSec, output)
+                    serveAudioStream(filePath, trackIndex, trackNumber, audioOrdinal, startSec, output, clientIp, clientLabel)
                 }
             }
 
@@ -721,7 +766,7 @@ class LocalHttpServer(
                 val filePath = query["path"] ?: ""
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                 withPermit(transcodeVideoSemaphore, 3_000L, output) {
-                    serveVideoCompat(filePath, startSec, output)
+                    serveVideoCompat(filePath, startSec, output, clientIp, clientLabel)
                 }
             }
 
@@ -749,7 +794,7 @@ class LocalHttpServer(
 
             method == "GET" && path == "/api/hls/seg.m4s" -> {
                 withPermit(audioHlsSemaphore, 4_000L, output) {
-                    serveHlsSegment(query, output)
+                    serveHlsSegment(query, output, clientIp, clientLabel)
                 }
             }
 
@@ -757,7 +802,7 @@ class LocalHttpServer(
                 val rawPaths = query["paths"] ?: query["path"] ?: ""
                 val paths = rawPaths.split('|').filter { it.isNotBlank() }
                 withPermit(zipSemaphore, 3_000L, output) {
-                    serveZip(paths, output, clientIp)
+                    serveZip(paths, output, clientIp, clientLabel)
                 }
             }
 
@@ -782,7 +827,7 @@ class LocalHttpServer(
                 }
                 val contentType = headers["content-type"].orEmpty()
                 if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
-                    handleMultipartUpload(targetDir, contentType, contentLength, isChunked, input, output, clientIp)
+                    handleMultipartUpload(targetDir, contentType, contentLength, isChunked, input, output, clientIp, clientLabel)
                 } else {
                     val rawName = query["name"]
                         ?: headers["x-file-name"]?.let { decodeUrl(it) }
@@ -798,7 +843,7 @@ class LocalHttpServer(
                     if (res.isSuccess) {
                         val entry = res.getOrThrow()
                         onBytesTransferred(entry.size)
-                        recordActivity("Upload", entry.name, entry.size, clientIp)
+                        recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
                         writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
                         true
                     } else {
@@ -828,7 +873,7 @@ class LocalHttpServer(
                 }
                 val res = storage.createDirectory(parent, name)
                 if (res.isSuccess) {
-                    recordActivity("New Folder", res.getOrThrow().name, 0L, clientIp)
+                    recordActivity("New Folder", res.getOrThrow().name, 0L, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
                     writeJson(output, 200, MiniJson.obj("ok" to true))
                 } else {
                     writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Failed")))
@@ -867,12 +912,12 @@ class LocalHttpServer(
             }
 
             method == "GET" && path == "/ws/host" -> {
-                handleWebSocketHostUpgrade(query, headers, isTls, input, output, setSocketTimeoutMs)
+                handleWebSocketHostUpgrade(query, headers, isTls, input, output, clientIp, clientLabel, setSocketTimeoutMs)
             }
 
             path.startsWith("/api/d/") -> {
                 if (contentLength > 0L) drainBody(input, contentLength)
-                dispatchRemoteDevice(method, path, query, headers, output, clientIp)
+                dispatchRemoteDevice(method, path, query, headers, output, clientIp, clientLabel)
             }
 
             else -> {
@@ -912,6 +957,7 @@ class LocalHttpServer(
         asAttachment: Boolean,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = "",
         socketChannel: SocketChannel? = null,
     ): Boolean {
         val handle = storage.openStream(filePath)
@@ -920,6 +966,7 @@ class LocalHttpServer(
             return true
         }
 
+        val actionLabel = if (asAttachment) "Download" else "Stream"
         handle.use { h ->
             val total = h.length
             val mime = h.mimeType
@@ -985,7 +1032,7 @@ class LocalHttpServer(
                                         batchedBytes += sent
                                         zeroStalls = 0
                                         if (batchedBytes >= 4L * 1024L * 1024L) {
-                                            onBytesTransferred(batchedBytes)
+                                            recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, actionLabel, h.name)
                                             batchedBytes = 0L
                                         }
                                     } else {
@@ -1058,7 +1105,7 @@ class LocalHttpServer(
                                     remaining -= chunk.len
                                     batchedBytes += chunk.len
                                     if (batchedBytes >= 4L * 1024L * 1024L) {
-                                        onBytesTransferred(batchedBytes)
+                                        recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, actionLabel, h.name)
                                         batchedBytes = 0L
                                     }
                                 }
@@ -1092,7 +1139,7 @@ class LocalHttpServer(
                                     remaining -= read
                                     batchedBytes += read
                                     if (batchedBytes >= 2L * 1024L * 1024L) {
-                                        onBytesTransferred(batchedBytes)
+                                        recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, actionLabel, h.name)
                                         batchedBytes = 0L
                                     }
                                 }
@@ -1103,15 +1150,17 @@ class LocalHttpServer(
                     }
                 } finally {
                     if (batchedBytes > 0L) {
-                        onBytesTransferred(batchedBytes)
+                        recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, actionLabel, h.name)
                     }
                 }
                 if (start == 0L) {
                     recordActivity(
-                        if (asAttachment) "Download" else "Stream",
+                        actionLabel,
                         h.name,
                         contentLen,
                         clientIp,
+                        DeviceHubRegistry.PHONE_DEVICE_ID,
+                        clientLabel,
                     )
                 }
             }
@@ -1141,7 +1190,7 @@ class LocalHttpServer(
         return true
     }
 
-    private fun serveZip(paths: List<String>, output: OutputStream, clientIp: String): Boolean {
+    private fun serveZip(paths: List<String>, output: OutputStream, clientIp: String, clientLabel: String = ""): Boolean {
         if (paths.isEmpty()) {
             writeJson(output, 400, MiniJson.obj("error" to "No paths specified"))
             return true
@@ -1157,9 +1206,14 @@ class LocalHttpServer(
         appendSecurityHeaders(sb)
         sb.append("Connection: close\r\n\r\n")
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
-        storage.writeZipStream(paths, output)
-        output.flush()
-        recordActivity("Download ZIP", "$safeName.zip", 0L, clientIp)
+        val countingOut = CountingOutputStream(output)
+        storage.writeZipStream(paths, countingOut)
+        countingOut.flush()
+        val zipBytes = countingOut.bytesWritten
+        if (zipBytes > 0L) {
+            recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, zipBytes, clientIp, clientLabel, "Download ZIP", "$safeName.zip")
+        }
+        recordActivity("Download ZIP", "$safeName.zip", zipBytes, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
         return false
     }
 
@@ -1497,7 +1551,12 @@ class LocalHttpServer(
         return true
     }
 
-    private fun serveHlsSegment(query: Map<String, String>, output: OutputStream): Boolean {
+    private fun serveHlsSegment(
+        query: Map<String, String>,
+        output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
+    ): Boolean {
         val filePath = query["path"] ?: ""
         val bridge = mediaAudioBridge
         if (filePath.isBlank() || bridge == null) {
@@ -1522,6 +1581,11 @@ class LocalHttpServer(
             segBytes,
             mapOf("Cache-Control" to "private, max-age=60"),
         )
+        val name = filePath.substringAfterLast('/').ifBlank { "media" }
+        recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, segBytes.size.toLong(), clientIp, clientLabel, "Stream", name)
+        if (seq == 0 && clientIp.isNotBlank()) {
+            recordActivity("Stream", name, segBytes.size.toLong(), clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
+        }
         return true
     }
 
@@ -1652,14 +1716,18 @@ class LocalHttpServer(
         audioOrdinal: Int?,
         startSec: Double,
         output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
     ): Boolean {
         val bridge = mediaAudioBridge
         if (bridge == null) {
             writeJson(output, 404, MiniJson.obj("error" to "Audio bridge unavailable"))
             return true
         }
+        val mediaName = filePath.substringAfterLast('/').ifBlank { "audio" }
         var headerSent = false
         var bytesSinceFlush = 0
+        var batchedBytes = 0L
         var firstChunkFlushed = false
         val lazyHttpOut = object : OutputStream() {
             private fun ensureHeader() {
@@ -1677,6 +1745,11 @@ class LocalHttpServer(
 
             private fun maybeAutoFlush(written: Int) {
                 bytesSinceFlush += written
+                batchedBytes += written
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 val threshold = if (!firstChunkFlushed) 1024 else 8192
                 if (bytesSinceFlush >= threshold) {
                     output.flush()
@@ -1713,6 +1786,10 @@ class LocalHttpServer(
             trackNumber = trackNumber,
             audioOrdinal = audioOrdinal,
         )
+        if (batchedBytes > 0L) {
+            recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+            batchedBytes = 0L
+        }
         if (headerSent) {
             runCatching { output.flush() }
         }
@@ -1727,14 +1804,19 @@ class LocalHttpServer(
         filePath: String,
         startSec: Double,
         output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
     ): Boolean {
         val bridge = mediaAudioBridge
         if (bridge == null) {
             writeJson(output, 404, MiniJson.obj("error" to "Video bridge unavailable"))
             return true
         }
+        val mediaName = filePath.substringAfterLast('/').ifBlank { "video" }
         var headerSent = false
         var bytesSinceFlush = 0
+        var batchedBytes = 0L
+        var recordedStart = false
         val lazyHttpOut = object : OutputStream() {
             private fun ensureHeader() {
                 if (!headerSent) {
@@ -1746,6 +1828,10 @@ class LocalHttpServer(
                     appendSecurityHeaders(sb)
                     sb.append("Connection: close\r\n\r\n")
                     output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                    if (startSec <= 0.0 && !recordedStart && clientIp.isNotBlank()) {
+                        recordedStart = true
+                        recordActivity("Stream", mediaName, 0L, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
+                    }
                 }
             }
 
@@ -1753,6 +1839,11 @@ class LocalHttpServer(
                 ensureHeader()
                 output.write(b)
                 bytesSinceFlush++
+                batchedBytes++
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 if (bytesSinceFlush >= 16384) {
                     output.flush()
                     bytesSinceFlush = 0
@@ -1764,6 +1855,11 @@ class LocalHttpServer(
                 ensureHeader()
                 output.write(b, off, len)
                 bytesSinceFlush += len
+                batchedBytes += len
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 if (bytesSinceFlush >= 16384) {
                     output.flush()
                     bytesSinceFlush = 0
@@ -1778,6 +1874,10 @@ class LocalHttpServer(
             }
         }
         val ok = bridge.streamCompatVideoAsWebm(filePath, startSec, lazyHttpOut)
+        if (batchedBytes > 0L) {
+            recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+            batchedBytes = 0L
+        }
         if (headerSent) runCatching { output.flush() }
         if (!headerSent && !ok) {
             writeJson(output, 415, MiniJson.obj("error" to "Unsupported video format"))
@@ -1956,6 +2056,8 @@ class LocalHttpServer(
         isTls: Boolean,
         input: BufferedInputStream,
         output: OutputStream,
+        clientIp: String,
+        clientLabel: String,
         setSocketTimeoutMs: (Int) -> Unit,
     ): Boolean {
         if (!isAllowedPostOrigin(headers, isTls)) {
@@ -1991,6 +2093,8 @@ class LocalHttpServer(
             input = input,
             output = output,
             registry = deviceRegistry,
+            hostIp = clientIp,
+            userAgentHint = clientLabel,
             setSocketTimeoutMs = setSocketTimeoutMs,
         )
         wsSession.runLoop()
@@ -2013,6 +2117,7 @@ class LocalHttpServer(
         headers: Map<String, String>,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = "",
     ): Boolean {
         val rest = path.removePrefix("/api/d/")
         val slashIdx = rest.indexOf('/')
@@ -2097,6 +2202,7 @@ class LocalHttpServer(
                     asAttachment = subRoute == "/download",
                     output = output,
                     clientIp = clientIp,
+                    clientLabel = clientLabel,
                 )
             }
 
@@ -2165,7 +2271,7 @@ class LocalHttpServer(
                 val audioOrdinal = query["ordinal"]?.toIntOrNull()
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                 withPermit(audioHlsSemaphore, 3_000L, output) {
-                    serveRemoteAudioStream(deviceId, session, filePath, trackIndex, trackNumber, audioOrdinal, startSec, output)
+                    serveRemoteAudioStream(deviceId, session, filePath, trackIndex, trackNumber, audioOrdinal, startSec, output, clientIp, clientLabel)
                 }
             }
 
@@ -2177,7 +2283,7 @@ class LocalHttpServer(
                 }
                 val startSec = query["t"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                 withPermit(transcodeVideoSemaphore, 3_000L, output) {
-                    serveRemoteVideoCompat(deviceId, session, filePath, startSec, output)
+                    serveRemoteVideoCompat(deviceId, session, filePath, startSec, output, clientIp, clientLabel)
                 }
             }
 
@@ -2236,7 +2342,7 @@ class LocalHttpServer(
                     return true
                 }
                 withPermit(audioHlsSemaphore, 4_000L, output) {
-                    serveRemoteHlsSegment(deviceId, session, filePath, query, output)
+                    serveRemoteHlsSegment(deviceId, session, filePath, query, output, clientIp, clientLabel)
                 }
             }
 
@@ -2251,7 +2357,7 @@ class LocalHttpServer(
                     return true
                 }
                 withPermit(zipSemaphore, 3_000L, output) {
-                    serveRemoteZip(deviceId, session, validPaths, output, clientIp)
+                    serveRemoteZip(deviceId, session, validPaths, output, clientIp, clientLabel)
                 }
             }
 
@@ -2339,11 +2445,13 @@ class LocalHttpServer(
         asAttachment: Boolean,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = "",
     ): Boolean {
         val meta = session.stat(filePath)
         if (meta == null || meta.isDirectory) {
             return respondRemoteNotFoundOrOffline(deviceId, output)
         }
+        val actionLabel = if (asAttachment) "Download" else "Stream"
         val total = meta.size
         val mime = meta.mimeType.ifBlank { "application/octet-stream" }
         val cleanHeaderName = sanitizeHeaderFileName(meta.name)
@@ -2394,41 +2502,41 @@ class LocalHttpServer(
             var nextFuture: java.util.concurrent.CompletableFuture<ByteArray?>? = null
             try {
                 if (!asAttachment && parsedRange != null && contentLen <= 2L * 1024L * 1024L) {
-                    // Exact small media probe/seek range: fetch single slab without speculative read-ahead
-                    val bytes = session.readRange(filePath, pos, pos + contentLen - 1L)
+                    // Route exact media probe/seek range through RemoteFileBlockCache so repeated
+                    // browser probes and adjacent reads reuse cached blocks + sequential lookahead.
+                    val bytes = remoteMediaBridge.readCachedRange(deviceId, session, filePath, meta, pos, contentLen.toInt())
                         ?: throw IOException("Remote device stream interrupted")
                     val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
                     if (toWrite > 0) {
                         output.write(bytes, 0, toWrite)
+                        output.flush()
                         batchedBytes += toWrite
                     }
                 } else if (!asAttachment) {
-                    // Open-ended media stream: start with a lightweight 256 KB first slab without premature prefetch,
-                    // then ramp slab sizes (512 KB -> 1 MB -> 2 MB) once the client keeps reading.
-                    val ladder = longArrayOf(256L * 1024L, 512L * 1024L, 1024L * 1024L, 2L * 1024L * 1024L)
-                    var slabIdx = 0
+                    // Open-ended / large media range stream (DirectPlay seek & playback):
+                    // align every write to a single 512 KB cache block boundary and flush the first chunk immediately
+                    // so <video> begins decoding after 1 RTT while sequential lookahead pipelines in background.
+                    val blockSz = RemoteMediaBridge.RemoteFileBlockCache.BLOCK_SIZE
+                    var firstChunkFlushed = false
                     while (remaining > 0L) {
-                        val curSlab = minOf(remaining, ladder[slabIdx])
-                        val curFuture = nextFuture ?: session.readRangeAsync(filePath, pos, pos + curSlab - 1L)
-                        nextFuture = null
-
-                        val bytes = runCatching {
-                            curFuture.get(25_000L, TimeUnit.MILLISECONDS)
-                        }.getOrNull() ?: throw IOException("Remote device stream interrupted")
+                        val toBoundary = blockSz - (pos % blockSz)
+                        val maxFirst = if (!firstChunkFlushed) minOf(toBoundary, 256L * 1024L) else toBoundary
+                        val curSlab = minOf(remaining, maxFirst).toInt()
+                        val bytes = remoteMediaBridge.readCachedRange(deviceId, session, filePath, meta, pos, curSlab)
+                            ?: throw IOException("Remote device stream interrupted")
                         if (bytes.isEmpty()) break
                         val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
                         output.write(bytes, 0, toWrite)
+                        if (!firstChunkFlushed) {
+                            output.flush()
+                            firstChunkFlushed = true
+                        }
                         pos += toWrite
                         remaining -= toWrite
                         batchedBytes += toWrite
                         if (batchedBytes >= 1024L * 1024L) {
-                            onBytesTransferred(batchedBytes)
+                            recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                             batchedBytes = 0L
-                        }
-                        if (remaining > 0L) {
-                            if (slabIdx < ladder.lastIndex) slabIdx++
-                            val nextSlab = minOf(remaining, ladder[slabIdx])
-                            nextFuture = session.readRangeAsync(filePath, pos, pos + nextSlab - 1L)
                         }
                     }
                 } else {
@@ -2460,7 +2568,7 @@ class LocalHttpServer(
                         remaining -= toWrite
                         batchedBytes += toWrite
                         if (batchedBytes >= 2L * 1024L * 1024L) {
-                            onBytesTransferred(batchedBytes)
+                            recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                             batchedBytes = 0L
                         }
                     }
@@ -2468,15 +2576,17 @@ class LocalHttpServer(
             } finally {
                 nextFuture?.cancel(false)
                 if (batchedBytes > 0L) {
-                    onBytesTransferred(batchedBytes)
+                    recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                 }
             }
             if (start == 0L) {
                 recordActivity(
-                    if (asAttachment) "Download" else "Stream",
+                    actionLabel,
                     meta.name,
                     contentLen,
                     clientIp,
+                    deviceId,
+                    clientLabel,
                 )
             }
         }
@@ -2912,12 +3022,15 @@ class LocalHttpServer(
         filePath: String,
         query: Map<String, String>,
         output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
     ): Boolean {
         val seq = (query["seq"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
         val mode = parsePlaybackModeParam(query["mode"])
         val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
         val copyAudio = parseBoolParam(query["copyAudio"], default = false)
         val delayMs = (query["delayMs"]?.toIntOrNull() ?: 0).coerceIn(-5000, 5000)
+        remoteMediaBridge.noteRequestedSegment(deviceId, session, filePath, seq)
         val segBytes = remoteMediaBridge.buildFmp4Segment(deviceId, session, filePath, seq, mode, audioOrd, copyAudio, delayMs)
         if (segBytes == null || segBytes.isEmpty()) {
             if (deviceRegistry.getActiveSession(deviceId) == null) {
@@ -2935,6 +3048,11 @@ class LocalHttpServer(
             segBytes,
             mapOf("Cache-Control" to "private, max-age=60"),
         )
+        val name = filePath.substringAfterLast('/').ifBlank { "media" }
+        recordServedBytes(deviceId, segBytes.size.toLong(), clientIp, clientLabel, "Stream", name)
+        if (seq == 0 && clientIp.isNotBlank()) {
+            recordActivity("Stream", name, segBytes.size.toLong(), clientIp, deviceId, clientLabel)
+        }
         return true
     }
 
@@ -2974,9 +3092,13 @@ class LocalHttpServer(
         audioOrdinal: Int?,
         startSec: Double,
         output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
     ): Boolean {
+        val mediaName = filePath.substringAfterLast('/').ifBlank { "audio" }
         var headerSent = false
         var bytesSinceFlush = 0
+        var batchedBytes = 0L
         var firstChunkFlushed = false
         val lazyHttpOut = object : OutputStream() {
             private fun ensureHeader() {
@@ -2994,6 +3116,11 @@ class LocalHttpServer(
 
             private fun maybeAutoFlush(written: Int) {
                 bytesSinceFlush += written
+                batchedBytes += written
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 val threshold = if (!firstChunkFlushed) 1024 else 8192
                 if (bytesSinceFlush >= threshold) {
                     output.flush()
@@ -3032,6 +3159,10 @@ class LocalHttpServer(
             trackNumber = trackNumber,
             audioOrdinal = audioOrdinal,
         )
+        if (batchedBytes > 0L) {
+            recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+            batchedBytes = 0L
+        }
         if (headerSent) {
             runCatching { output.flush() }
         }
@@ -3052,9 +3183,14 @@ class LocalHttpServer(
         filePath: String,
         startSec: Double,
         output: OutputStream,
+        clientIp: String = "",
+        clientLabel: String = "",
     ): Boolean {
+        val mediaName = filePath.substringAfterLast('/').ifBlank { "video" }
         var headerSent = false
         var bytesSinceFlush = 0
+        var batchedBytes = 0L
+        var recordedStart = false
         val lazyHttpOut = object : OutputStream() {
             private fun ensureHeader() {
                 if (!headerSent) {
@@ -3066,6 +3202,10 @@ class LocalHttpServer(
                     appendSecurityHeaders(sb)
                     sb.append("Connection: close\r\n\r\n")
                     output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                    if (startSec <= 0.0 && !recordedStart && clientIp.isNotBlank()) {
+                        recordedStart = true
+                        recordActivity("Stream", mediaName, 0L, clientIp, deviceId, clientLabel)
+                    }
                 }
             }
 
@@ -3073,6 +3213,11 @@ class LocalHttpServer(
                 ensureHeader()
                 output.write(b)
                 bytesSinceFlush++
+                batchedBytes++
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 if (bytesSinceFlush >= 16384) {
                     output.flush()
                     bytesSinceFlush = 0
@@ -3084,6 +3229,11 @@ class LocalHttpServer(
                 ensureHeader()
                 output.write(b, off, len)
                 bytesSinceFlush += len
+                batchedBytes += len
+                if (batchedBytes >= 1024L * 1024L) {
+                    recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+                    batchedBytes = 0L
+                }
                 if (bytesSinceFlush >= 16384) {
                     output.flush()
                     bytesSinceFlush = 0
@@ -3098,6 +3248,10 @@ class LocalHttpServer(
             }
         }
         val ok = remoteMediaBridge.streamCompatVideoAsWebm(deviceId, session, filePath, startSec, lazyHttpOut)
+        if (batchedBytes > 0L) {
+            recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, "Stream", mediaName)
+            batchedBytes = 0L
+        }
         if (headerSent) runCatching { output.flush() }
         if (!headerSent && !ok) {
             if (deviceRegistry.getActiveSession(deviceId) == null) {
@@ -3116,6 +3270,7 @@ class LocalHttpServer(
         paths: List<String>,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = "",
     ): Boolean {
         val firstStat = session.stat(paths.first())
             ?: return respondRemoteNotFoundOrOffline(deviceId, output, "File not found")
@@ -3130,7 +3285,8 @@ class LocalHttpServer(
         sb.append("Connection: close\r\n\r\n")
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
 
-        val zos = java.util.zip.ZipOutputStream(BufferedOutputStream(output, 64 * 1024))
+        val countingOut = CountingOutputStream(output)
+        val zos = java.util.zip.ZipOutputStream(BufferedOutputStream(countingOut, 64 * 1024))
         val seenEntries = HashSet<String>()
         var count = 0
         val buf = ByteArray(256 * 1024)
@@ -3177,8 +3333,12 @@ class LocalHttpServer(
         } catch (_: Throwable) {
             // Stream closed or device went offline
         }
-        output.flush()
-        recordActivity("Download ZIP", "$safeName.zip", 0L, clientIp)
+        countingOut.flush()
+        val zipBytes = countingOut.bytesWritten
+        if (zipBytes > 0L) {
+            recordServedBytes(deviceId, zipBytes, clientIp, clientLabel, "Download ZIP", "$safeName.zip")
+        }
+        recordActivity("Download ZIP", "$safeName.zip", zipBytes, clientIp, deviceId, clientLabel)
         return false
     }
 
@@ -3377,6 +3537,7 @@ class LocalHttpServer(
         input: BufferedInputStream,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = "",
     ): Boolean {
         val boundary = contentType.split(';')
             .map { it.trim() }
@@ -3465,7 +3626,7 @@ class LocalHttpServer(
         if (res.isSuccess) {
             val entry = res.getOrThrow()
             onBytesTransferred(entry.size)
-            recordActivity("Upload", entry.name, entry.size, clientIp)
+            recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
             writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
         } else {
             writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Upload failed")))
@@ -3710,7 +3871,67 @@ class LocalHttpServer(
         }
     }
 
-    private fun recordActivity(action: String, fileName: String, bytes: Long, clientIp: String) {
+    private class CountingOutputStream(private val target: OutputStream) : OutputStream() {
+        var bytesWritten: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            target.write(b)
+            bytesWritten++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            target.write(b, off, len)
+            bytesWritten += len
+        }
+
+        override fun flush() {
+            target.flush()
+        }
+    }
+
+    private fun recordServedBytes(
+        deviceId: String,
+        bytes: Long,
+        clientIp: String = "",
+        clientLabel: String = "",
+        action: String = "",
+        fileName: String = "",
+    ) {
+        if (bytes <= 0L) return
+        onBytesTransferred(bytes)
+        if (clientIp != "thumb" && clientIp != "render-image") {
+            deviceRegistry.recordBytesServed(
+                deviceId = deviceId,
+                bytes = bytes,
+                clientIp = clientIp,
+                clientLabel = clientLabel,
+                action = action,
+                fileName = fileName,
+            )
+        }
+    }
+
+    private fun recordActivity(
+        action: String,
+        fileName: String,
+        bytes: Long,
+        clientIp: String,
+        sourceDeviceId: String = DeviceHubRegistry.PHONE_DEVICE_ID,
+        clientLabel: String = "",
+    ) {
+        val sourceName = deviceRegistry.getDeviceDisplayName(sourceDeviceId)
+        if (clientIp != "thumb" && clientIp != "render-image") {
+            deviceRegistry.recordTransferEvent(
+                sourceDeviceId = sourceDeviceId,
+                action = action,
+                fileName = fileName,
+                bytes = bytes,
+                clientIp = clientIp,
+                clientLabel = clientLabel,
+            )
+        }
         onActivity(
             TransferActivity(
                 id = activitySeq.incrementAndGet().toLong(),
@@ -3718,6 +3939,9 @@ class LocalHttpServer(
                 fileName = fileName,
                 bytes = bytes,
                 clientIp = clientIp,
+                sourceDeviceId = sourceDeviceId,
+                sourceDeviceName = sourceName,
+                clientLabel = clientLabel,
             )
         )
     }
