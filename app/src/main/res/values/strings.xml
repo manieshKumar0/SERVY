@@ -1,8 +1,12 @@
 <resources>
     <string name="app_name">Servy</string>
     <string name="server_channel_name">Local File Server</string>
-    <string name="server_channel_desc">Shows when Servy is sharing files over your local network</string>
+    <string name="server_channel_desc">Active local file sharing status</string>
     <string name="notif_serving_title">Servy is live</string>
+    <string name="notif_serving_active">Local file sharing active</string>
+    <string name="notif_waiting_network">Waiting for Wi-Fi or Hotspot</string>
+    <string name="notif_starting_server">Starting server…</string>
+    <string name="notif_restarting_server">Restarting server…</string>
     <string name="notif_stop_action">Stop Server</string>
     <string name="cd_toggle_server">Toggle local file server</string>
     <string name="cd_copy_url">Copy server address</string>

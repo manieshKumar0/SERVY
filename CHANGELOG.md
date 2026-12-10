@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.6] - 2026-12-10
+
+**Build `#7`** — Notification icon & description polish.
+
+### Changed
+- **Notification Icon & Description:** Standardized `ic_stat_servy` to a crisp `24dp` Android status-bar vector of Servy's S-ribbon logo with a matching steel accent tint, and simplified the ongoing notification description to `"Local file sharing active"` instead of displaying the server URL.
+
+---
+
 ## [1.0.5] - 2026-12-10
 
 **Build `#6`** — Streamlined Home Shared Items list.

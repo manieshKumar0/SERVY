@@ -86,7 +86,7 @@ class ServerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
-                startForegroundCompat("Restarting server...")
+                startForegroundCompat(getString(R.string.notif_restarting_server))
                 restartServer()
             }
             ACTION_REFRESH_NETWORK -> {
@@ -121,7 +121,7 @@ class ServerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START, null -> {
-                startForegroundCompat("Starting server...")
+                startForegroundCompat(getString(R.string.notif_starting_server))
                 startServer(preservePort = false)
             }
         }
@@ -304,7 +304,12 @@ class ServerService : Service() {
                 val liveUrl = ServerStateHolder.state.value.displayUrl ?: "Port ${server.actualPort}"
                 val phoneRoots = storage.listDirectory("/").getOrNull()?.map { it.name } ?: emptyList()
                 registry.recordServerLifecycle(running = true, endpointUrl = liveUrl, phoneRoots = phoneRoots)
-                updateNotification("Sharing at $liveUrl")
+                val notifText = if (ServerStateHolder.state.value.displayUrl != null) {
+                    getString(R.string.notif_serving_active)
+                } else {
+                    getString(R.string.notif_waiting_network)
+                }
+                updateNotification(notifText)
                 startHotspotIpMonitor()
             } catch (t: Throwable) {
                 stopServerInternal()
@@ -439,7 +444,11 @@ class ServerService : Service() {
         ServerStateHolder.refreshAddresses(NetworkUtils.getLocalAddresses(applicationContext))
         val state = ServerStateHolder.state.value
         if (state.status == ServerStatus.RUNNING) {
-            val text = state.displayUrl?.let { "Sharing at $it" } ?: "Waiting for Wi-Fi or Hotspot"
+            val text = if (state.displayUrl != null) {
+                getString(R.string.notif_serving_active)
+            } else {
+                getString(R.string.notif_waiting_network)
+            }
             updateNotification(text)
         }
     }
@@ -482,6 +491,7 @@ class ServerService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_servy)
+            .setColor(0xFF343A40.toInt())
             .setContentTitle(getString(R.string.notif_serving_title))
             .setContentText(contentText)
             .setOngoing(true)
