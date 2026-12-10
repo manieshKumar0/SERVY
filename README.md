@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.0.8-1F6FEB?style=flat-square" alt="Version v1.0.8" />
+    <img src="https://img.shields.io/badge/Version-v1.0.11-1F6FEB?style=flat-square" alt="Version v1.0.11" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.0.8`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.0.11`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.0.8.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.0.11.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.
@@ -48,8 +48,8 @@
    - If multiple connections are active, tap the filter chips (e.g., `Hotspot · 192.168...`, `Wi-Fi · 192.168...`) to pick which address to serve.
 
 ### Step 2 — Choose What to Share
-1. **Quick Share** is enabled by default on the **Home** tab under **Shared Items** as a ready-to-use workspace folder alongside your most recently added items.
-2. Open the **Files** tab anytime to share extra **Folder** or **File** items via Android's Storage Access Framework (grants access only to the items you choose), browse contents, or tap the remove (`×`) button to unshare an item.
+1. **Quick Share** is enabled by default on the **Home** tab under **Recent Shared Items** below your most recently added folders and files.
+2. Open the **Files** tab anytime to share extra folders or files from the top-right header icons, swipe down to refresh, browse contents, or tap the remove (`×`) button to unshare an item.
 
 ### Step 3 — Start the Server
 1. On the **Home** tab, tap **Start Server**.
@@ -86,7 +86,7 @@ Choose either method on the other device's browser:
 3. That remote device connects cleanly to your phone's central hub—any browser connected to Servy can now switch to that device's tab, browse its files, download them, or stream its videos seamlessly.
 
 ### Step 7 — Monitor Everything in the `Activity` Tab
-1. Open the **Activity** tab on your phone to view live Bento stats: **ONLINE HOSTS**, **TOTAL SHARED**, **CONNECTED VIEWERS**, and **HUB SESSIONS**.
+1. Open the **Activity** tab on your phone to view the compact single-row hub summary: **HOSTS**, **SHARED**, **VIEWERS**, and **SESSIONS**.
 2. Filter by **All**, **Devices**, **Viewers**, or **History**, tap any device card to expand per-device uptime, shared/uploaded bytes, and connection timeline, or tap the sweep icon in the top bar to clear transfer history.
 
 ### Step 8 — Customize Theme & Security (`Settings` Tab)

@@ -210,10 +210,9 @@ class AppPreferences(private val context: Context) {
                 it.parentPath == entry.parentPath && it.uriString == entry.uriString
             }
             if (sameSlot >= 0) {
-                current[sameSlot] = entry
-            } else {
-                current.add(entry)
+                current.removeAt(sameSlot)
             }
+            current.add(entry)
             prefs[Keys.SHARED_ENTRIES_JSON] = encodeSharedEntries(current)
 
             val fullPath = if (entry.parentPath == "/") "/${entry.name}" else "${entry.parentPath}/${entry.name}"

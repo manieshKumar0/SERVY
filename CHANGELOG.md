@@ -10,6 +10,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.11] - 2026-12-10
+
+**Build `#12`** — Centered Activity summary tile contents.
+
+### Changed
+- **Activity Summary Alignment:** Centered the label, value, and subtext both horizontally and vertically inside each of the four Activity summary cards.
+
+---
+
+## [1.0.10] - 2026-12-10
+
+**Build `#11`** — Compact single-row Activity summary widgets.
+
+### Changed
+- **Activity Summary Row:** Replaced the 2×2 stats grid on the **Activity** tab with a single horizontal row of four compact, equal-width, equal-height telemetry tiles (**HOSTS**, **SHARED**, **VIEWERS**, **SESSIONS**) with uniform spacing.
+
+---
+
+## [1.0.9] - 2026-12-10
+
+**Build `#10`** — Recent Shared Items ordering and compact Files header icons.
+
+### Changed
+- **Home Recent Shared Items:** Renamed **Shared Items** to **Recent Shared Items** and placed the most recently shared files and folders at the very top above the default **Quick Share** workspace.
+- **Files Tab Header Icons:** Removed the **All Shared Items** subheader and text-labeled **Folder** / **File** buttons, moving clean **Folder** and **File** icon actions directly into the top-right corner of the **Files** header bar.
+
+---
+
 ## [1.0.8] - 2026-12-10
 
 **Build `#9`** — Guard Start Server until a local network is detected.

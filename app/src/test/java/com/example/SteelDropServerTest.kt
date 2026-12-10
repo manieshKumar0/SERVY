@@ -3413,4 +3413,18 @@ class SteelDropServerTest {
             )
         )
     }
+
+    @Test
+    fun `recent shared items show newest shared files at top above Quick Share`() {
+        val settings = com.example.data.AppSettings(
+            includeQuickShare = true,
+            sharedEntries = listOf(
+                com.example.data.SharedEntryRef("1", "/", "Older.mkv", "content://test/1", isDirectory = false),
+                com.example.data.SharedEntryRef("2", "/", "FolderA", "content://test/2", isDirectory = true),
+                com.example.data.SharedEntryRef("3", "/", "Newest.mp4", "content://test/3", isDirectory = false),
+            ),
+        )
+        val items = com.example.ui.buildHomeRecentSharedItems(settings, quickShareCount = 2)
+        assertEquals(listOf("Newest.mp4", "FolderA", "Older.mkv", "Quick Share"), items.map { it.name })
+    }
 }

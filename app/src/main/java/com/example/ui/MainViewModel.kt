@@ -60,6 +60,7 @@ data class FolderSummary(
     val isSingleFile: Boolean = false,
     val itemCount: Int?,
     val subtitle: String,
+    val targetPath: String = "/",
 )
 
 data class FileBrowserUiState(
@@ -107,50 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         selectedTabFlow,
     ) { settings, server, qsCount, browser, selectedTab ->
         latestSettings = settings
-        val folders = buildList {
-            if (settings.includeQuickShare) {
-                add(
-                    FolderSummary(
-                        id = "quick_share",
-                        name = "Quick Share",
-                        isQuickShare = true,
-                        itemCount = qsCount,
-                        subtitle = "Built-in workspace",
-                    )
-                )
-            }
-            val recentCustom = buildList {
-                settings.safFolders.forEach { ref ->
-                    add(
-                        FolderSummary(
-                            id = ref.id,
-                            name = ref.name,
-                            isQuickShare = false,
-                            itemCount = null,
-                            subtitle = "Phone folder",
-                        )
-                    )
-                }
-                settings.sharedEntries.forEach { ref ->
-                    val loc = VirtualStorage.normalizeVirtualPath(ref.parentPath)
-                    add(
-                        FolderSummary(
-                            id = ref.id,
-                            name = ref.name,
-                            isQuickShare = false,
-                            isSingleFile = !ref.isDirectory,
-                            itemCount = null,
-                            subtitle = if (ref.isDirectory) {
-                                if (loc == "/") "Phone folder" else "Folder in $loc"
-                            } else {
-                                if (loc == "/") "Shared file" else "File in $loc"
-                            },
-                        )
-                    )
-                }
-            }
-            addAll(recentCustom.asReversed().take(5))
-        }
+        val folders = buildHomeRecentSharedItems(settings = settings, quickShareCount = qsCount)
         MainUiState(
             settings = settings,
             server = server.copy(
@@ -533,10 +491,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             latestSettings = prefs.settingsFlow.first()
             val mounts = VirtualStorage.buildMounts(appContext, latestSettings)
             val targetPath = when {
-                folder == null || folder.isSingleFile -> "/"
+                folder == null -> "/"
+                folder.isSingleFile -> folder.targetPath
                 mounts.size == 1 && !mounts.first().isSingleFile &&
                     VirtualStorage.normalizeVirtualPath(mounts.first().parentPath) == "/" -> "/"
-                else -> "/${folder.name}"
+                else -> folder.targetPath
             }
             browserState.update { it.copy(isOpen = true, isLoading = true, message = null) }
             loadDirectoryInternal(targetPath)
@@ -796,5 +755,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             candidate = "$base ($counter)$ext"
         }
         return candidate
+    }
+}
+
+internal fun buildHomeRecentSharedItems(
+    settings: AppSettings,
+    quickShareCount: Int,
+): List<FolderSummary> = buildList {
+    val recentCustom = buildList {
+        settings.safFolders.forEach { ref ->
+            add(
+                FolderSummary(
+                    id = ref.id,
+                    name = ref.name,
+                    isQuickShare = false,
+                    itemCount = null,
+                    subtitle = "Phone folder",
+                    targetPath = "/${ref.name}",
+                )
+            )
+        }
+        settings.sharedEntries.forEach { ref ->
+            val loc = VirtualStorage.normalizeVirtualPath(ref.parentPath)
+            add(
+                FolderSummary(
+                    id = ref.id,
+                    name = ref.name,
+                    isQuickShare = false,
+                    isSingleFile = !ref.isDirectory,
+                    itemCount = null,
+                    subtitle = if (ref.isDirectory) {
+                        if (loc == "/") "Phone folder" else "Folder in $loc"
+                    } else {
+                        if (loc == "/") "Shared file" else "File in $loc"
+                    },
+                    targetPath = if (ref.isDirectory) {
+                        if (loc == "/") "/${ref.name}" else "$loc/${ref.name}"
+                    } else {
+                        loc
+                    },
+                )
+            )
+        }
+    }
+    addAll(recentCustom.asReversed().take(5))
+    if (settings.includeQuickShare) {
+        add(
+            FolderSummary(
+                id = "quick_share",
+                name = "Quick Share",
+                isQuickShare = true,
+                itemCount = quickShareCount,
+                subtitle = "Built-in workspace",
+                targetPath = "/Quick Share",
+            )
+        )
     }
 }

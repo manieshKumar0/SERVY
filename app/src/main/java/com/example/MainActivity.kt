@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -256,6 +258,8 @@ class MainActivity : ComponentActivity() {
                                             uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                             uiState.server.hubTelemetry.clients.isNotEmpty(),
                                         onFilesBack = { viewModel.navigateBrowserBack() },
+                                        onShareFolderInFiles = { folderPickerLauncher.launch(null) },
+                                        onShareFilesInFiles = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                         onClearActivity = { viewModel.clearActivities() },
                                         applyStatusBarsPadding = false,
                                     )
@@ -275,8 +279,6 @@ class MainActivity : ComponentActivity() {
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
                                     onRefreshFiles = { viewModel.refreshFileBrowser() },
-                                    onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
-                                    onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
@@ -303,6 +305,8 @@ class MainActivity : ComponentActivity() {
                                         uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                         uiState.server.hubTelemetry.clients.isNotEmpty(),
                                     onFilesBack = { viewModel.navigateBrowserBack() },
+                                    onShareFolderInFiles = { folderPickerLauncher.launch(null) },
+                                    onShareFilesInFiles = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onClearActivity = { viewModel.clearActivities() },
                                     applyStatusBarsPadding = true,
                                 )
@@ -358,8 +362,6 @@ class MainActivity : ComponentActivity() {
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
                                 onRefreshFiles = { viewModel.refreshFileBrowser() },
-                                onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
-                                onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
@@ -390,6 +392,8 @@ private fun ServyTopBar(
     canNavigateBackInFiles: Boolean,
     hasActivities: Boolean,
     onFilesBack: () -> Unit,
+    onShareFolderInFiles: () -> Unit,
+    onShareFilesInFiles: () -> Unit,
     onClearActivity: () -> Unit,
     applyStatusBarsPadding: Boolean,
 ) {
@@ -495,7 +499,37 @@ private fun ServyTopBar(
                             .testTag(centerTag),
                     )
 
-                    if (selectedTab == AppTab.ACTIVITY && hasActivities) {
+                    if (selectedTab == AppTab.FILES) {
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = onShareFolderInFiles,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("browser_share_folder_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CreateNewFolder,
+                                    contentDescription = stringResource(R.string.cd_share_folder),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = onShareFilesInFiles,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("browser_share_file_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.UploadFile,
+                                    contentDescription = stringResource(R.string.cd_share_file),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    } else if (selectedTab == AppTab.ACTIVITY && hasActivities) {
                         IconButton(
                             onClick = onClearActivity,
                             modifier = Modifier
@@ -531,8 +565,6 @@ private fun TabContent(
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
     onOpenBrowserPath: (String) -> Unit,
     onRefreshFiles: () -> Unit,
-    onShareFolderInBrowser: () -> Unit,
-    onShareFilesInBrowser: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,
     onDismissBrowserMessage: () -> Unit,
     onThemeModeChange: (String) -> Unit,
@@ -559,8 +591,6 @@ private fun TabContent(
             snackbarHostState = snackbarHostState,
             onOpenPath = onOpenBrowserPath,
             onRefresh = onRefreshFiles,
-            onShareFolder = onShareFolderInBrowser,
-            onShareFiles = onShareFilesInBrowser,
             onUnshareItem = onUnshareItem,
             onDismissMessage = onDismissBrowserMessage,
             modifier = modifier,

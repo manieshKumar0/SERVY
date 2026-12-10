@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.server.ClientPeerSnapshot
 import com.example.server.DeviceHubRegistry
 import com.example.server.DeviceTabSnapshot
@@ -142,61 +145,60 @@ fun ActivityScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Hub Summary Bento Grid
+            // 1. Hub Summary Compact Strip (4 equal-size cards in one row)
             item(key = "summary_bento") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        TelemetryBentoCard(
-                            label = "ONLINE HOSTS",
-                            value = if (totalDevicesCount > 0) "$onlineDevicesCount / $totalDevicesCount" else if (isRunning) "1 / 1" else "0",
-                            subtext = when {
-                                isRunning && onlineDevicesCount > 1 -> "${onlineDevicesCount - 1} remote host${if (onlineDevicesCount - 1 == 1) "" else "s"} live"
-                                isRunning -> "Central hub online"
-                                totalDevicesCount > 0 -> "$totalDevicesCount registered offline"
-                                else -> "Server offline"
-                            },
-                            accentColor = if (onlineDevicesCount > 0) liveColor else null,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TelemetryBentoCard(
-                            label = "TOTAL SHARED",
-                            value = Formatter.formatShortFileSize(context, totalBytesSharedAll),
-                            subtext = buildString {
-                                append("${telemetry.totalTransfersCount} transfers")
-                                if (telemetry.phoneBytesUploaded > 0L) {
-                                    append(" · ${Formatter.formatShortFileSize(context, telemetry.phoneBytesUploaded)} in")
-                                }
-                            },
-                            accentColor = null,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        TelemetryBentoCard(
-                            label = "CONNECTED VIEWERS",
-                            value = if (liveClientsCount > 0) "$liveClientsCount live" else "${clients.size} seen",
-                            subtext = "${server.activeConnections} open socket${if (server.activeConnections == 1) "" else "s"} · ${server.activeSessions} auth",
-                            accentColor = if (liveClientsCount > 0) liveColor else null,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TelemetryBentoCard(
-                            label = "HUB SESSIONS",
-                            value = "${telemetry.lifetimeSessions}",
-                            subtext = if (isRunning && telemetry.hubStartedAtMs > 0L) {
-                                "Live ${formatElapsedClock(nowMs - telemetry.hubStartedAtMs)}"
-                            } else {
-                                "All-time host sessions"
-                            },
-                            accentColor = if (isRunning) MaterialTheme.colorScheme.tertiary else null,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
+                        .testTag("summary_bento_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TelemetryBentoCard(
+                        label = "HOSTS",
+                        value = if (totalDevicesCount > 0) "$onlineDevicesCount/$totalDevicesCount" else if (isRunning) "1/1" else "0",
+                        subtext = when {
+                            isRunning && onlineDevicesCount > 1 -> "${onlineDevicesCount - 1} remote"
+                            isRunning -> "Hub live"
+                            totalDevicesCount > 0 -> "$totalDevicesCount offline"
+                            else -> "Offline"
+                        },
+                        accentColor = if (onlineDevicesCount > 0) liveColor else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    TelemetryBentoCard(
+                        label = "SHARED",
+                        value = Formatter.formatShortFileSize(context, totalBytesSharedAll),
+                        subtext = "${telemetry.totalTransfersCount} transfers",
+                        accentColor = null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    TelemetryBentoCard(
+                        label = "VIEWERS",
+                        value = if (liveClientsCount > 0) "$liveClientsCount" else "${clients.size}",
+                        subtext = if (liveClientsCount > 0) "${server.activeConnections} active" else "Seen",
+                        accentColor = if (liveClientsCount > 0) liveColor else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    TelemetryBentoCard(
+                        label = "SESSIONS",
+                        value = "${telemetry.lifetimeSessions}",
+                        subtext = if (isRunning && telemetry.hubStartedAtMs > 0L) {
+                            formatElapsedClock(nowMs - telemetry.hubStartedAtMs)
+                        } else {
+                            "All-time"
+                        },
+                        accentColor = if (isRunning) MaterialTheme.colorScheme.tertiary else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
                 }
             }
 
@@ -391,34 +393,50 @@ private fun TelemetryBentoCard(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    lineHeight = 12.sp,
+                    letterSpacing = 0.2.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                ),
                 fontWeight = FontWeight.Bold,
                 color = accentColor ?: MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtext,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
