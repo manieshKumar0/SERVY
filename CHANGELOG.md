@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.7] - 2026-12-10
+
+**Build `#8`** — Pull-to-refresh on the Files tab.
+
+### Changed
+- **Files Tab Pull-to-Refresh:** Removed the top-bar refresh icon button from the **Files** tab and added Material 3 swipe-down pull-to-refresh (`PullToRefreshBox`) across both the file list and empty directory states.
+
+---
+
 ## [1.0.6] - 2026-12-10
 
 **Build `#7`** — Notification icon & description polish.

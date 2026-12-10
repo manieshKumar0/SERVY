@@ -16,7 +16,6 @@
     <string name="cd_back">Navigate back</string>
     <string name="cd_share_folder">Share folder from phone</string>
     <string name="cd_share_file">Share file from phone</string>
-    <string name="cd_refresh_files">Refresh files</string>
     <string name="cd_unshare_item">Remove from sharing</string>
     <string name="cd_clear_activity">Clear activity log</string>
     <string name="cd_qr_connect">QR code with current server IP address and session token</string>

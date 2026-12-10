@@ -41,7 +41,6 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.HorizontalDivider
@@ -248,7 +247,6 @@ class MainActivity : ComponentActivity() {
                                             uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                             uiState.server.hubTelemetry.clients.isNotEmpty(),
                                         onFilesBack = { viewModel.navigateBrowserBack() },
-                                        onFilesRefresh = { viewModel.refreshFileBrowser() },
                                         onClearActivity = { viewModel.clearActivities() },
                                         applyStatusBarsPadding = false,
                                     )
@@ -267,6 +265,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
+                                    onRefreshFiles = { viewModel.refreshFileBrowser() },
                                     onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
                                     onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
@@ -295,7 +294,6 @@ class MainActivity : ComponentActivity() {
                                         uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                         uiState.server.hubTelemetry.clients.isNotEmpty(),
                                     onFilesBack = { viewModel.navigateBrowserBack() },
-                                    onFilesRefresh = { viewModel.refreshFileBrowser() },
                                     onClearActivity = { viewModel.clearActivities() },
                                     applyStatusBarsPadding = true,
                                 )
@@ -350,6 +348,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
+                                onRefreshFiles = { viewModel.refreshFileBrowser() },
                                 onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
                                 onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
@@ -382,7 +381,6 @@ private fun ServyTopBar(
     canNavigateBackInFiles: Boolean,
     hasActivities: Boolean,
     onFilesBack: () -> Unit,
-    onFilesRefresh: () -> Unit,
     onClearActivity: () -> Unit,
     applyStatusBarsPadding: Boolean,
 ) {
@@ -488,21 +486,7 @@ private fun ServyTopBar(
                             .testTag(centerTag),
                     )
 
-                    if (selectedTab == AppTab.FILES) {
-                        IconButton(
-                            onClick = onFilesRefresh,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .minimumInteractiveComponentSize()
-                                .testTag("browser_refresh_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.cd_refresh_files),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else if (selectedTab == AppTab.ACTIVITY && hasActivities) {
+                    if (selectedTab == AppTab.ACTIVITY && hasActivities) {
                         IconButton(
                             onClick = onClearActivity,
                             modifier = Modifier
@@ -537,6 +521,7 @@ private fun TabContent(
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
     onOpenBrowserPath: (String) -> Unit,
+    onRefreshFiles: () -> Unit,
     onShareFolderInBrowser: () -> Unit,
     onShareFilesInBrowser: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,
@@ -564,6 +549,7 @@ private fun TabContent(
             browser = uiState.browser,
             snackbarHostState = snackbarHostState,
             onOpenPath = onOpenBrowserPath,
+            onRefresh = onRefreshFiles,
             onShareFolder = onShareFolderInBrowser,
             onShareFiles = onShareFilesInBrowser,
             onUnshareItem = onUnshareItem,

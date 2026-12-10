@@ -59,6 +59,7 @@ data class FileBrowserUiState(
     val currentPath: String = "/",
     val entries: List<EntryItem> = emptyList(),
     val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val canWrite: Boolean = false,
     val message: String? = null,
 )
@@ -509,10 +510,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshFileBrowser() {
+        if (browserState.value.isRefreshing) return
         viewModelScope.launch(Dispatchers.IO) {
-            latestSettings = prefs.settingsFlow.first()
-            refreshQuickShareCount()
-            loadDirectoryInternal(browserState.value.currentPath, keepMessage = false)
+            browserState.update { it.copy(isRefreshing = true) }
+            try {
+                delay(240)
+                latestSettings = prefs.settingsFlow.first()
+                refreshQuickShareCount()
+                loadDirectoryInternal(browserState.value.currentPath, keepMessage = false)
+            } finally {
+                browserState.update { it.copy(isRefreshing = false) }
+            }
         }
     }
 
@@ -566,6 +574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     currentPath = normalized,
                     entries = items,
                     isLoading = false,
+                    isRefreshing = false,
                     canWrite = canWritePath(normalized, mounts),
                     message = overrideMessage ?: if (keepMessage) prev.message else null,
                 )
@@ -579,6 +588,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentPath = "/",
                         entries = rootResult.getOrDefault(emptyList()),
                         isLoading = false,
+                        isRefreshing = false,
                         canWrite = canWritePath("/", mounts),
                         message = overrideMessage ?: err.message ?: "Folder not found",
                     )
@@ -588,6 +598,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prev.copy(
                         isOpen = true,
                         isLoading = false,
+                        isRefreshing = false,
                         entries = emptyList(),
                         message = overrideMessage ?: err.message ?: "Unable to read folder",
                     )
