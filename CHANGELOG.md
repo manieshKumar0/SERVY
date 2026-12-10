@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.2] - 2026-12-10
+
+**Build `#3`** — Settings About polish.
+
+### Changed
+- **Cleaner Settings → About Card:** Removed the internal `Build` row so **Settings → About** displays only the app `Version`.
+
+---
+
 ## [1.0.1] - 2026-12-10
 
 **Build `#2`** — Remote multi-device playback streaming & seeking speed upgrade.

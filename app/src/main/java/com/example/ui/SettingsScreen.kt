@@ -671,25 +671,6 @@ fun SettingsScreen(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.about_build_label),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "#${BuildConfig.VERSION_CODE}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.testTag("about_build_value"),
-                                )
-                            }
-
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                             Row(

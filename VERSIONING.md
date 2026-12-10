@@ -24,7 +24,7 @@ Whenever bumping the version, update all of these files together:
 2. **`README.md`** — Update the version badge (`Version-vX.Y.Z`), the GitHub Releases download filename (`Servy-vX.Y.Z.apk`), and release tag example (`vX.Y.Z`).
 3. **`CHANGELOG.md`** — Record all changes under `[X.Y.Z]` with the release date (`Added`, `Changed`, `Fixed`, `Security`, `Removed`), and keep an `[Unreleased]` section at the top for upcoming work.
 
-*(Note: The **Settings → About** card reads `BuildConfig.VERSION_NAME` and `BuildConfig.VERSION_CODE` automatically at build time—never hardcode version numbers in Kotlin or `strings.xml`.)*
+*(Note: The **Settings → About** card reads `BuildConfig.VERSION_NAME` automatically at build time—never hardcode version numbers in Kotlin or `strings.xml`.)*
 
 ---
 
