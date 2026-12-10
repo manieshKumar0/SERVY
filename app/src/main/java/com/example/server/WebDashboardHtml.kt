@@ -3596,6 +3596,7 @@ const mse = {
   videoEl: null,
   itemPath: '',
   lastSeekTarget: -1,
+  seekingAnchorLoaded: false,
   lookaheadSec: 22,
 };
 
@@ -3689,6 +3690,7 @@ function stopMseEngine() {
   mse.segEnds = [];
   mse.segBaseUrl = '';
   mse.lastSeekTarget = -1;
+  mse.seekingAnchorLoaded = false;
   if (mse.sb && mse.ms && mse.ms.readyState === 'open') {
     try { if (mse.sb.updating) mse.sb.abort(); } catch (_) {}
     try { mse.ms.removeSourceBuffer(mse.sb); } catch (_) {}
@@ -4693,11 +4695,13 @@ function mountVlcPlayer(item, url) {
     const horizon = anchorT + mse.lookaheadSec;
     flushReadyMseSegs(myMseGen, startIdx, horizon);
 
-    // Focus 100% bandwidth on the single seek anchor segment while seeking; ramp to 3 concurrent prefetches once anchored
-    const effMaxConcurrent = (mse.lastSeekTarget >= 0)
+    // Focus 100% bandwidth on a mid-stream seek anchor first; unlock parallel lookahead once anchor payload lands
+    const effMaxConcurrent = (mse.lastSeekTarget > 0 && !mse.seekingAnchorLoaded)
       ? 1
-      : ((mse.isRemote && vlc.playbackMode !== 'Transcode') ? 3 : mse.maxConcurrent);
-    if (mse.fetchingSeqs.size >= effMaxConcurrent || mse.queue.length >= 3 || mse.readySegs.size >= 4) return;
+      : (mse.lastSeekTarget === 0
+        ? (mse.isRemote ? 2 : 1)
+        : ((mse.isRemote && vlc.playbackMode !== 'Transcode') ? 4 : mse.maxConcurrent));
+    if (mse.fetchingSeqs.size >= effMaxConcurrent || mse.queue.length >= 3 || mse.readySegs.size >= 6) return;
 
     const toFetch = [];
     for (let i = startIdx; i < mse.segStarts.length; i++) {
@@ -4722,11 +4726,7 @@ function mountVlcPlayer(item, url) {
       return;
     }
 
-    for (const nextSeq of toFetch) {
-      mse.inFlightSeq = nextSeq;
-      const ctrl = new AbortController();
-      mse.fetchingSeqs.set(nextSeq, ctrl);
-      mse.fetchAbort = ctrl;
+    function fetchSegmentWithRetry(nextSeq, ctrl, attempt) {
       const segUrl = mse.segBaseUrl + '&delayMs=' + vlc.audioDelayMs + '&seq=' + nextSeq;
       fetch(segUrl, { signal: ctrl.signal })
         .then(r => {
@@ -4738,6 +4738,7 @@ function mountVlcPlayer(item, url) {
           mse.fetchingSeqs.delete(nextSeq);
           if (mse.fetchingSeqs.size === 0) mse.inFlightSeq = -1;
           const wasSeekAnchor = mse.lastSeekTarget >= 0 && findSegIndexAtTime(mse.segStarts, mse.segEnds, mse.lastSeekTarget) === nextSeq;
+          if (wasSeekAnchor && mse.lastSeekTarget > 0) mse.seekingAnchorLoaded = true;
           mse.readySegs.set(nextSeq, { buf: new Uint8Array(ab), wasSeekAnchor });
           const curAnchor = mse.lastSeekTarget >= 0 ? mse.lastSeekTarget : (v.currentTime || 0);
           const curStartIdx = findSegIndexAtTime(mse.segStarts, mse.segEnds, curAnchor);
@@ -4746,13 +4747,33 @@ function mountVlcPlayer(item, url) {
         })
         .catch(err => {
           if (mse.gen !== myMseGen) return;
+          if (err && err.name === 'AbortError') {
+            mse.fetchingSeqs.delete(nextSeq);
+            if (mse.fetchingSeqs.size === 0) mse.inFlightSeq = -1;
+            return;
+          }
+          if (attempt < 1 && !ctrl.signal.aborted) {
+            setTimeout(() => {
+              if (mse.gen === myMseGen && !ctrl.signal.aborted && mse.fetchingSeqs.get(nextSeq) === ctrl) {
+                fetchSegmentWithRetry(nextSeq, ctrl, attempt + 1);
+              }
+            }, 250);
+            return;
+          }
           mse.fetchingSeqs.delete(nextSeq);
           if (mse.fetchingSeqs.size === 0) mse.inFlightSeq = -1;
-          if (err && err.name === 'AbortError') return;
           if (vlc.playbackMode === 'Remux' && !vlc.useCompatVideo) {
             requestPlanAndStart(v.currentTime || 0, true);
           }
         });
+    }
+
+    for (const nextSeq of toFetch) {
+      mse.inFlightSeq = nextSeq;
+      const ctrl = new AbortController();
+      mse.fetchingSeqs.set(nextSeq, ctrl);
+      mse.fetchAbort = ctrl;
+      fetchSegmentWithRetry(nextSeq, ctrl, 0);
     }
   }
 
@@ -4796,12 +4817,13 @@ function mountVlcPlayer(item, url) {
     mse.segBaseUrl = plan.segBaseUrl;
     mse.isRemote = isRemoteDevice;
     mse.lookaheadSec = plan.mode === 'Transcode'
-      ? (isRemoteDevice ? 18 : 14)
-      : (isRemoteDevice ? 40 : 24);
+      ? (isRemoteDevice ? 22 : 14)
+      : (isRemoteDevice ? 48 : 24);
     mse.maxConcurrent = isRemoteDevice ? 2 : 1;
     mse.videoEl = v;
     mse.itemPath = item.path;
     mse.lastSeekTarget = Math.max(0, resumeSec || 0);
+    mse.seekingAnchorLoaded = false;
 
     const ms = new MediaSource();
     mse.ms = ms;
@@ -4858,8 +4880,11 @@ function mountVlcPlayer(item, url) {
                   clearInterval(mse.pumpTimer);
                   return;
                 }
+                if (vlc.backend === 'mse' && vlc.wantPlay && !v.paused && v.readyState <= 2) {
+                  snapToNearestBufferedWindow(v.currentTime || 0, 2.5);
+                }
                 pumpMse(myMseGen);
-              }, 350);
+              }, 220);
             },
           }, myMseGen);
         })
@@ -4965,6 +4990,7 @@ function mountVlcPlayer(item, url) {
     const clamped = Math.max(0, dur > 0 ? Math.min(dur - 0.1, targetSec) : targetSec);
     if (vlc.backend === 'mse' && mse.ms) {
       mse.lastSeekTarget = clamped;
+      mse.seekingAnchorLoaded = false;
       try { v.currentTime = clamped; } catch (_) {}
       if (isTimeBuffered(clamped)) {
         mse.lastSeekTarget = -1;
@@ -4974,12 +5000,19 @@ function mountVlcPlayer(item, url) {
         try { mse.fetchAbort.abort(); } catch (_) {}
         mse.fetchAbort = null;
       }
-      for (const ctrl of mse.fetchingSeqs.values()) {
-        try { ctrl.abort(); } catch (_) {}
+      const newStartIdx = findSegIndexAtTime(mse.segStarts, mse.segEnds, clamped);
+      for (const [seq, ctrl] of mse.fetchingSeqs.entries()) {
+        if (seq < newStartIdx || seq > newStartIdx + 3) {
+          try { ctrl.abort(); } catch (_) {}
+          mse.fetchingSeqs.delete(seq);
+        }
       }
-      mse.fetchingSeqs.clear();
-      mse.readySegs.clear();
-      mse.inFlightSeq = -1;
+      for (const seq of mse.readySegs.keys()) {
+        if (seq < newStartIdx || seq > newStartIdx + 5) {
+          mse.readySegs.delete(seq);
+        }
+      }
+      mse.inFlightSeq = mse.fetchingSeqs.size > 0 ? newStartIdx : -1;
       mse.queue = mse.queue.filter(op => op.type === 'remove');
       const curMseGen = mse.gen;
       pumpMse(curMseGen);
@@ -5301,7 +5334,7 @@ function mountVlcPlayer(item, url) {
         scrubSeekTimer = setTimeout(() => {
           scrubSeekTimer = null;
           if (scrubbing && scrubPendingSec >= 0) commitScrubSeek(scrubPendingSec);
-        }, 200);
+        }, 120);
       }
     }
   }
@@ -5404,7 +5437,7 @@ function mountVlcPlayer(item, url) {
     }
   });
   v.addEventListener('waiting', () => {
-    if (vlc.backend === 'mse' && mse.sb && mse.inFlightSeq === -1) {
+    if (vlc.backend === 'mse' && mse.sb) {
       const cur = v.currentTime || 0;
       if (snapToNearestBufferedWindow(cur, 2.5)) {
         return;
@@ -6617,7 +6650,7 @@ async function startHostServer(devId) {
 
       function pumpHostReads() {
         if (ws.readyState !== 1) return;
-        const limit = urgentQueue.length > 0 ? 6 : 4;
+        const limit = urgentQueue.length > 0 ? 8 : 6;
         while (activeReads < limit) {
           let job = null;
           while (urgentQueue.length > 0) {
@@ -6625,9 +6658,9 @@ async function startHostServer(devId) {
             if (!canceledReqs.has(candidate.reqId)) { job = candidate; break; }
           }
           if (!job) {
-            if (ws.bufferedAmount > 2 * 1024 * 1024) {
+            if (urgentQueue.length > 0 || ws.bufferedAmount > 768 * 1024) {
               if (!bgThrottleTimer) {
-                bgThrottleTimer = setTimeout(() => { bgThrottleTimer = null; pumpHostReads(); }, 25);
+                bgThrottleTimer = setTimeout(() => { bgThrottleTimer = null; pumpHostReads(); }, 18);
               }
               break;
             }
@@ -6683,6 +6716,9 @@ async function startHostServer(devId) {
             const keep = Array.from(canceledReqs).slice(-256);
             canceledReqs.clear();
             for (const k of keep) canceledReqs.add(k);
+          }
+          for (let i = urgentQueue.length - 1; i >= 0; i--) {
+            if (canceledReqs.has(urgentQueue[i].reqId)) urgentQueue.splice(i, 1);
           }
           for (let i = bgQueue.length - 1; i >= 0; i--) {
             if (canceledReqs.has(bgQueue[i].reqId)) bgQueue.splice(i, 1);

@@ -3119,6 +3119,239 @@ class SteelDropServerTest {
         assertTrue(html.contains("canceledReqs"))
         assertTrue(html.contains("urgentQueue"))
     }
+
+    @Test
+    fun remoteStreamingThroughputInitWarmupDirectPlayAndWsUnmasking() {
+        fun vintSize(n: Int): ByteArray = when {
+            n < 0x7F -> byteArrayOf((n or 0x80).toByte())
+            n < 0x3FFF -> byteArrayOf(((n shr 8) or 0x40).toByte(), (n and 0xFF).toByte())
+            else -> byteArrayOf(
+                ((n shr 24) or 0x10).toByte(),
+                ((n shr 16) and 0xFF).toByte(),
+                ((n shr 8) and 0xFF).toByte(),
+                (n and 0xFF).toByte(),
+            )
+        }
+        fun el(id: ByteArray, data: ByteArray): ByteArray = id + vintSize(data.size) + data
+        fun concat(vararg chunks: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (c in chunks) out.write(c)
+            return out.toByteArray()
+        }
+        fun uintEl(id: ByteArray, value: Long): ByteArray {
+            var v = value
+            val bytes = ArrayList<Byte>()
+            do {
+                bytes.add(0, (v and 0xFF).toByte())
+                v = v ushr 8
+            } while (v > 0L)
+            return el(id, bytes.toByteArray())
+        }
+
+        // 1. Multi-cluster MKV (t=0s, 4s, 8s, 12s) + 1.5 MB DirectPlay binary
+        val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), el(byteArrayOf(0x42, 0x82.toByte()), "matroska".toByteArray()))
+        val durationBytes = java.nio.ByteBuffer.allocate(8).putDouble(16_000.0).array()
+        val info = el(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            concat(uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L), el(byteArrayOf(0x44, 0x89.toByte()), durationBytes)),
+        )
+        val avcC = byteArrayOf(0x01, 0x64, 0x00, 0x1F, 0xFF.toByte(), 0xE1.toByte(), 0x00, 0x04, 0x67, 0x64, 0x00, 0x1F, 0x01, 0x00, 0x02, 0x68, 0xEE.toByte())
+        val aacAsc = byteArrayOf(0x11, 0x90.toByte())
+        val videoEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 1),
+                uintEl(byteArrayOf(0x83.toByte()), 1),
+                el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), avcC),
+                el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1280), uintEl(byteArrayOf(0xBA.toByte()), 720))),
+            ),
+        )
+        val aacEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 2),
+                uintEl(byteArrayOf(0x83.toByte()), 2),
+                el(byteArrayOf(0x86.toByte()), "A_AAC".toByteArray()),
+                el(byteArrayOf(0x63, 0xA2.toByte()), aacAsc),
+                el(byteArrayOf(0xE1.toByte()), concat(el(byteArrayOf(0xB5.toByte()), java.nio.ByteBuffer.allocate(4).putFloat(48000f).array()), uintEl(byteArrayOf(0x9F.toByte()), 2))),
+            ),
+        )
+        val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, aacEntry))
+        fun makeCluster(tsMs: Long): ByteArray {
+            val vBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x00, 0x00, 0x00, 0x02, 0x65, 0x01)))
+            val aBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x21, 0x10, 0x04, 0x60)))
+            return el(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75), concat(uintEl(byteArrayOf(0xE7.toByte()), tsMs), vBlock, aBlock))
+        }
+        val mkvBytes = concat(header, el(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), concat(info, tracks, makeCluster(0L), makeCluster(4000L), makeCluster(8000L), makeCluster(12000L))))
+        val directBytes = ByteArray(1536 * 1024) { ((it * 7 + 3) and 0xFF).toByte() }
+
+        val mkvReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val directReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val cancelledIds = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val nextId = java.util.concurrent.atomic.AtomicInteger(100)
+        val deferredPrefetch = java.util.concurrent.CompletableFuture<ByteArray?>()
+
+        val session = object : com.example.server.RemoteHostSession {
+            override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+            override fun stat(virtualPath: String): com.example.server.RemoteFileMeta? = when (virtualPath) {
+                "/Share/warmup.mkv" -> com.example.server.RemoteFileMeta("warmup.mkv", virtualPath, false, mkvBytes.size.toLong(), 1700000000000L, "video/x-matroska", "VIDEO")
+                "/Share/direct.mp4" -> com.example.server.RemoteFileMeta("direct.mp4", virtualPath, false, directBytes.size.toLong(), 1700000000000L, "video/mp4", "VIDEO")
+                "/Share/pending.bin" -> com.example.server.RemoteFileMeta("pending.bin", virtualPath, false, 10L * 1024L * 1024L, 1700000000000L, "video/mp4", "VIDEO")
+                else -> null
+            }
+            override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? {
+                val src = when (virtualPath) {
+                    "/Share/warmup.mkv" -> {
+                        mkvReads.incrementAndGet()
+                        mkvBytes
+                    }
+                    "/Share/direct.mp4" -> {
+                        directReads.incrementAndGet()
+                        directBytes
+                    }
+                    else -> return null
+                }
+                val s = start.toInt().coerceIn(0, src.size)
+                val e = endInclusive.toInt().coerceIn(s, src.size - 1)
+                return src.copyOfRange(s, e + 1)
+            }
+            override fun readRangeAsyncWithId(virtualPath: String, start: Long, endInclusive: Long, urgent: Boolean): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> {
+                val id = nextId.getAndIncrement()
+                if (virtualPath == "/Share/pending.bin" && !urgent) {
+                    return id to deferredPrefetch
+                }
+                return id to java.util.concurrent.CompletableFuture.completedFuture(readRange(virtualPath, start, endInclusive))
+            }
+            override fun readRangeAsync(virtualPath: String, start: Long, endInclusive: Long, urgent: Boolean) =
+                readRangeAsyncWithId(virtualPath, start, endInclusive, urgent).second
+            override fun cancelReadRequests(reqIds: List<Int>) {
+                cancelledIds.addAll(reqIds)
+            }
+            override fun ping() = true
+            override fun close() {}
+        }
+
+        val bridge = com.example.server.RemoteMediaBridge()
+        // 2. buildFmp4Init pre-warms seq 0 for REMUX so fetching seg 0 performs 0 extra RPCs
+        val initBytes = bridge.buildFmp4Init("laptop-turbo", session, "/Share/warmup.mkv", com.example.server.PlaybackMode.REMUX, 0, true)
+        assertNotNull(initBytes)
+        Thread.sleep(150)
+        val readsAfterInit = mkvReads.get()
+        val seg0 = bridge.buildFmp4Segment("laptop-turbo", session, "/Share/warmup.mkv", 0, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg0)
+        assertEquals("seg=0 must already be pre-warmed by buildFmp4Init", readsAfterInit, mkvReads.get())
+
+        // Wait for 2-segment REMUX lookahead (seg 1 and seg 2) and verify instant hits
+        Thread.sleep(150)
+        val readsBeforeSeg1And2 = mkvReads.get()
+        val seg1 = bridge.buildFmp4Segment("laptop-turbo", session, "/Share/warmup.mkv", 1, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        val seg2 = bridge.buildFmp4Segment("laptop-turbo", session, "/Share/warmup.mkv", 2, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg1)
+        assertNotNull(seg2)
+        assertEquals("seg=1 and seg=2 must hit 2-segment lookahead cache", readsBeforeSeg1And2, mkvReads.get())
+
+        // 3. DirectPlay head warmup pre-fetches blocks 1..2 so reading at 600 KB requires 0 new RPCs
+        bridge.warmDirectPlayHead("laptop-turbo", session, "/Share/direct.mp4")
+        Thread.sleep(100)
+        val readsAfterWarm = directReads.get()
+        assertTrue("warmDirectPlayHead should pre-fetch blocks 1..2", readsAfterWarm >= 2)
+        val headFollow = bridge.readCachedRange("laptop-turbo", session, "/Share/direct.mp4", session.stat("/Share/direct.mp4")!!, 600L * 1024L, 1024)
+        assertArrayEquals(directBytes.copyOfRange(600 * 1024, 600 * 1024 + 1024), headFollow)
+        assertEquals(readsAfterWarm, directReads.get())
+
+        // 4. Far seek jump cancels stale in-flight prefetches via stream epoch check
+        val pendingMeta = session.stat("/Share/pending.bin")!!
+        bridge.readCachedRange("laptop-turbo", session, "/Share/pending.bin", pendingMeta, 0L, 16)
+        bridge.noteRequestedSegment("laptop-turbo", session, "/Share/pending.bin", 1)
+        bridge.noteRequestedSegment("laptop-turbo", session, "/Share/pending.bin", 25)
+        assertTrue("Seek jump must cancel in-flight background prefetches", cancelledIds.isNotEmpty())
+        deferredPrefetch.complete(ByteArray(16))
+
+        // 5. WebSocketHostSession 4-byte unrolled XOR unmasking handles non-multiple-of-4 binary payload
+        val hubReg = com.example.server.DeviceHubRegistry(phoneNameProvider = { "Test Phone" })
+        val devCreated = hubReg.registerDevice("Test Laptop") as com.example.server.DeviceHubRegistry.RegisterResult.Ok
+        val clientToServerOut = java.io.PipedOutputStream()
+        val serverIn = java.io.PipedInputStream(clientToServerOut)
+        val serverToClientOut = java.io.PipedOutputStream()
+        val clientIn = java.io.PipedInputStream(serverToClientOut)
+        fun writeMaskedWsFrame(out: java.io.OutputStream, opcode: Int, payload: ByteArray) {
+            out.write(0x80 or (opcode and 0x0F))
+            val mask = byteArrayOf(0x37, 0xA2.toByte(), 0x5C, 0x91.toByte())
+            when {
+                payload.size < 126 -> out.write(0x80 or payload.size)
+                payload.size < 65536 -> {
+                    out.write(0x80 or 126)
+                    out.write((payload.size ushr 8) and 0xFF)
+                    out.write(payload.size and 0xFF)
+                }
+                else -> error("Unexpected large frame in test")
+            }
+            out.write(mask)
+            val masked = ByteArray(payload.size) { idx ->
+                ((payload[idx].toInt() and 0xFF) xor (mask[idx and 3].toInt() and 0xFF)).toByte()
+            }
+            out.write(masked)
+            out.flush()
+        }
+        val wsSession = com.example.server.WebSocketHostSession(
+            deviceId = devCreated.snapshot.id,
+            input = serverIn,
+            output = serverToClientOut,
+            registry = hubReg,
+            hostIp = "127.0.0.1",
+            userAgentHint = "Test",
+        )
+        val wsThread = Thread({ wsSession.runLoop() }, "test-ws-session").apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            val helloJson = """{"type":"hello","hostSecret":"${devCreated.hostSecret}","roots":["Movies"]}"""
+            writeMaskedWsFrame(clientToServerOut, 0x1, helloJson.toByteArray(Charsets.UTF_8))
+            // Drain welcome frame from clientIn
+            assertTrue(clientIn.read() != -1)
+            val welcomeLenByte = clientIn.read() and 0x7F
+            val welcomeLen = if (welcomeLenByte == 126) ((clientIn.read() shl 8) or clientIn.read()) else welcomeLenByte
+            for (k in 0 until welcomeLen) clientIn.read()
+
+            // Trigger readRangeAsync on wsSession, read JSON reqId from serverToClientOut, reply with 21-byte binary frame (8B hdr + 13B unaligned payload)
+            val expectedBytes = ByteArray(13) { idx -> (idx * 17 + 5).toByte() }
+            val readFut = wsSession.readRangeAsync("/Movies/clip.bin", 0L, 12L, urgent = true)
+            val fB1 = clientIn.read()
+            assertTrue(fB1 != -1)
+            val fLen7 = clientIn.read() and 0x7F
+            val fLen = if (fLen7 == 126) ((clientIn.read() shl 8) or clientIn.read()) else fLen7
+            val reqBytes = ByteArray(fLen)
+            var rOff = 0
+            while (rOff < fLen) {
+                val n = clientIn.read(reqBytes, rOff, fLen - rOff)
+                if (n <= 0) break
+                rOff += n
+            }
+            val reqJson = String(reqBytes, Charsets.UTF_8)
+            val reqId = Regex("\"reqId\"\\s*:\\s*(\\d+)").find(reqJson)!!.groupValues[1].toInt()
+            val binReply = ByteArray(8 + expectedBytes.size)
+            binReply[0] = ((reqId ushr 24) and 0xFF).toByte()
+            binReply[1] = ((reqId ushr 16) and 0xFF).toByte()
+            binReply[2] = ((reqId ushr 8) and 0xFF).toByte()
+            binReply[3] = (reqId and 0xFF).toByte()
+            binReply[6] = 0
+            binReply[7] = 0
+            System.arraycopy(expectedBytes, 0, binReply, 8, expectedBytes.size)
+            writeMaskedWsFrame(clientToServerOut, 0x2, binReply)
+
+            val actualBytes = readFut.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertArrayEquals(expectedBytes, actualBytes)
+        } finally {
+            wsSession.close()
+            wsThread.join(1000)
+        }
+
+        // 6. Verify WebDashboardHtml includes seekingAnchorLoaded, retry-before-downgrade, and tightened host backpressure
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("seekingAnchorLoaded"))
+        assertTrue(html.contains("fetchSegmentWithRetry"))
+        assertTrue(html.contains("ws.bufferedAmount > 768 * 1024"))
+    }
 }
-
-

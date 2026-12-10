@@ -106,7 +106,7 @@ class LocalHttpServer(
     private val activitySeq = AtomicInteger(0)
     private val sessionRng = SecureRandom()
     private val transcodeVideoSemaphore = Semaphore(2, true)
-    private val audioHlsSemaphore = Semaphore(4, true)
+    private val audioHlsSemaphore = Semaphore(8, true)
     private val zipSemaphore = Semaphore(3, true)
     private val previewSemaphore = Semaphore(6, true)
     private val speedTestSemaphore = Semaphore(8, true)
@@ -2534,6 +2534,9 @@ class LocalHttpServer(
                         pos += toWrite
                         remaining -= toWrite
                         batchedBytes += toWrite
+                        if (batchedBytes >= 512L * 1024L) {
+                            output.flush()
+                        }
                         if (batchedBytes >= 1024L * 1024L) {
                             recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                             batchedBytes = 0L
@@ -2874,6 +2877,7 @@ class LocalHttpServer(
         val segments = if (plan.mode != PlaybackMode.DIRECT_PLAY) {
             remoteMediaBridge.getSegments(deviceId, session, filePath)
         } else {
+            remoteMediaBridge.warmDirectPlayHead(deviceId, session, filePath)
             emptyList()
         }
         val modeLabel = when (plan.mode) {

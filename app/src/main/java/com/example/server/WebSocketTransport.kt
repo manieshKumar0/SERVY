@@ -440,8 +440,28 @@ internal class WebSocketHostSession(
         val len = lenLong.toInt()
         val payload = if (len > 0) readExact(len) else ByteArray(0)
         if (maskKey != null && len > 0) {
-            for (i in 0 until len) {
-                payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+            val m0 = maskKey[0].toInt() and 0xFF
+            val m1 = maskKey[1].toInt() and 0xFF
+            val m2 = maskKey[2].toInt() and 0xFF
+            val m3 = maskKey[3].toInt() and 0xFF
+            var i = 0
+            val fastEnd = len - 3
+            while (i < fastEnd) {
+                payload[i] = ((payload[i].toInt() and 0xFF) xor m0).toByte()
+                payload[i + 1] = ((payload[i + 1].toInt() and 0xFF) xor m1).toByte()
+                payload[i + 2] = ((payload[i + 2].toInt() and 0xFF) xor m2).toByte()
+                payload[i + 3] = ((payload[i + 3].toInt() and 0xFF) xor m3).toByte()
+                i += 4
+            }
+            while (i < len) {
+                val m = when (i and 3) {
+                    0 -> m0
+                    1 -> m1
+                    2 -> m2
+                    else -> m3
+                }
+                payload[i] = ((payload[i].toInt() and 0xFF) xor m).toByte()
+                i++
             }
         }
         return WsFrame(fin, opcode, payload)
