@@ -103,36 +103,6 @@ Choose either method on the other device's browser:
 
 ---
 
-## Building & Releasing
-
-Servy follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`).
-
-### Local Debug Build & Unit Tests
-
-```bash
-./gradlew testDebugUnitTest
-./gradlew lintDebug
-./gradlew assembleDebug
-```
-
-### Signed Release Bundle (Google Play)
-
-Provide your upload keystore credentials via environment variables (never committed to git):
-
-```bash
-export KEYSTORE_PATH=/path/to/upload-key.jks
-export STORE_PASSWORD=your_store_password
-export KEY_PASSWORD=your_key_password
-
-./gradlew bundleRelease
-```
-
-### Automated GitHub Releases
-
-Pushing a SemVer tag (for example `git tag v1.0.0 && git push origin v1.0.0`) triggers `.github/workflows/release.yml` to run unit tests and Android Lint, build the `.apk` (and signed `.aab` if `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` repository secrets are configured), and publish the GitHub Release automatically.
-
----
-
 ## License
 
 Licensed under the [MIT License](LICENSE).
