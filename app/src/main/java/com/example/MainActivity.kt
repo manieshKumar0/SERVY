@@ -80,7 +80,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.service.ServerStatus
 import com.example.storage.EntryItem
 import com.example.ui.ActivityScreen
@@ -97,6 +100,7 @@ import com.example.ui.theme.SteelLive
 import com.example.ui.theme.SteelLiveContainer
 import com.example.ui.theme.SteelLiveDarkContainer
 import com.example.ui.theme.SteelLiveLight
+import kotlinx.coroutines.launch
 
 private data class NavTabSpec(
     val tab: AppTab,
@@ -120,6 +124,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.monitorNetworkWhileForeground()
+            }
+        }
         setContent {
             val context = LocalContext.current
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()

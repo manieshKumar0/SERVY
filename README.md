@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.0.7-1F6FEB?style=flat-square" alt="Version v1.0.7" />
+    <img src="https://img.shields.io/badge/Version-v1.0.8-1F6FEB?style=flat-square" alt="Version v1.0.8" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.0.7`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.0.8`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.0.7.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.0.8.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.

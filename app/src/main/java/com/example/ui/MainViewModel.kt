@@ -1,7 +1,12 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -23,6 +28,7 @@ import com.example.storage.EntryItem
 import com.example.storage.MimeTypes
 import com.example.storage.VirtualStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +40,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -213,6 +221,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         quickShareCountFlow.value = count
     }
 
+    suspend fun monitorNetworkWhileForeground() {
+        val cm = runCatching {
+            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull()
+        val callback = if (cm != null) {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    syncLocalAddressesQuietly()
+                }
+
+                override fun onLost(network: Network) {
+                    syncLocalAddressesQuietly()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    syncLocalAddressesQuietly()
+                }
+            }
+        } else {
+            null
+        }
+        if (cm != null && callback != null) {
+            runCatching {
+                cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+            }
+        }
+        try {
+            while (currentCoroutineContext().isActive) {
+                withContext(Dispatchers.IO) {
+                    syncLocalAddressesQuietly()
+                }
+                delay(2_500)
+            }
+        } finally {
+            if (cm != null && callback != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
+    private fun syncLocalAddressesQuietly() {
+        val found = NetworkUtils.getLocalAddresses(appContext)
+        if (found != ServerStateHolder.state.value.addresses) {
+            ServerStateHolder.refreshAddresses(found)
+        }
+    }
+
     fun toggleServer() {
         val current = ServerStateHolder.state.value.status
         if (current == ServerStatus.RUNNING || current == ServerStatus.STARTING) {
@@ -222,7 +277,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appContext.startService(stopIntent)
         } else {
             viewModelScope.launch(Dispatchers.IO) {
-                ServerStateHolder.refreshAddresses(NetworkUtils.getLocalAddresses(appContext))
+                val found = NetworkUtils.getLocalAddresses(appContext)
+                ServerStateHolder.refreshAddresses(found)
+                if (found.isEmpty()) {
+                    _snackbarEvents.tryEmit("Enable Wi-Fi or Hotspot before starting the server")
+                    return@launch
+                }
                 val startIntent = Intent(appContext, ServerService::class.java).apply {
                     action = ServerService.ACTION_START
                 }

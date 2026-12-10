@@ -145,6 +145,11 @@ object NetworkUtils {
             lowerName.startsWith("sit") ||
             lowerName.startsWith("ip6tnl") ||
             lowerName.startsWith("gre") ||
+            lowerName.startsWith("wwan") ||
+            lowerName.startsWith("seth_") ||
+            lowerName.startsWith("ip_vti") ||
+            lowerName.startsWith("xfrm") ||
+            lowerName.startsWith("ipsec") ||
             lowerName == "lo"
 
     private fun classifyInterface(name: String, ip: String): InterfaceKind {

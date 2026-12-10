@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.8] - 2026-12-10
+
+**Build `#9`** — Guard Start Server until a local network is detected.
+
+### Changed
+- **Network-Gated Start Server Button:** Kept **Start Server** grey and disabled (`enabled = false`) whenever no Wi-Fi, Hotspot, or local LAN interface is detected, while automatically monitoring foreground network changes so the button enables as soon as Wi-Fi or Hotspot connects (and keeps **Stop Server** enabled whenever the server is running).
+
+---
+
 ## [1.0.7] - 2026-12-10
 
 **Build `#8`** — Pull-to-refresh on the Files tab.

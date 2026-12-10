@@ -3354,4 +3354,63 @@ class SteelDropServerTest {
         assertTrue(html.contains("fetchSegmentWithRetry"))
         assertTrue(html.contains("ws.bufferedAmount > 768 * 1024"))
     }
+
+    @Test
+    fun `start server button stays disabled until wifi or hotspot detected and stays enabled while running`() {
+        val offlineState = com.example.service.ServerRuntimeState(
+            status = com.example.service.ServerStatus.STOPPED,
+            addresses = emptyList(),
+        )
+        assertFalse(
+            com.example.ui.isServerToggleEnabled(
+                status = offlineState.status,
+                hasLocalNetwork = offlineState.activeAddress != null,
+            )
+        )
+
+        val wifiState = offlineState.copy(
+            addresses = listOf(
+                com.example.network.NetworkAddressInfo(
+                    ip = "192.168.1.42",
+                    interfaceName = "wlan0",
+                    kind = com.example.network.InterfaceKind.WIFI,
+                )
+            ),
+        )
+        assertTrue(
+            com.example.ui.isServerToggleEnabled(
+                status = wifiState.status,
+                hasLocalNetwork = wifiState.activeAddress != null,
+            )
+        )
+
+        val hotspotState = offlineState.copy(
+            addresses = listOf(
+                com.example.network.NetworkAddressInfo(
+                    ip = "192.168.43.1",
+                    interfaceName = "ap0",
+                    kind = com.example.network.InterfaceKind.HOTSPOT,
+                )
+            ),
+        )
+        assertTrue(
+            com.example.ui.isServerToggleEnabled(
+                status = hotspotState.status,
+                hasLocalNetwork = hotspotState.activeAddress != null,
+            )
+        )
+
+        assertFalse(
+            com.example.ui.isServerToggleEnabled(
+                status = com.example.service.ServerStatus.STARTING,
+                hasLocalNetwork = true,
+            )
+        )
+        assertTrue(
+            com.example.ui.isServerToggleEnabled(
+                status = com.example.service.ServerStatus.RUNNING,
+                hasLocalNetwork = false,
+            )
+        )
+    }
 }

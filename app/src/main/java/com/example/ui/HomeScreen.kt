@@ -428,6 +428,9 @@ private fun ServerControlCard(
                 }
             }
 
+            val hasLocalNetwork = activeAddr != null
+            val canToggleServer = isServerToggleEnabled(uiState.server.status, hasLocalNetwork)
+
             val btnContainer by animateColorAsState(
                 targetValue = if (isRunning) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primary,
                 label = "btnContainer",
@@ -439,11 +442,13 @@ private fun ServerControlCard(
 
             Button(
                 onClick = onToggleServer,
-                enabled = !isStarting,
+                enabled = canToggleServer,
                 shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = btnContainer,
                     contentColor = btnContent,
+                    disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -897,3 +902,6 @@ private fun copyToClipboard(context: Context, text: String, sensitive: Boolean =
     }
     cm.setPrimaryClip(clip)
 }
+
+internal fun isServerToggleEnabled(status: ServerStatus, hasLocalNetwork: Boolean): Boolean =
+    status != ServerStatus.STARTING && (status == ServerStatus.RUNNING || hasLocalNetwork)
