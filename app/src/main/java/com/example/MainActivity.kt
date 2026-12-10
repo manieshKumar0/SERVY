@@ -144,19 +144,12 @@ class MainActivity : ComponentActivity() {
 
             SteelDropTheme(darkTheme = isDarkTheme) {
                 val snackbarHostState = remember { SnackbarHostState() }
-                var pickFolderForBrowserPath by remember { mutableStateOf(false) }
 
                 val folderPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree(),
                 ) { uri ->
-                    val intoBrowser = pickFolderForBrowserPath
-                    pickFolderForBrowserPath = false
                     if (uri != null) {
-                        if (intoBrowser) {
-                            viewModel.shareFolderAtCurrentPath(uri)
-                        } else {
-                            viewModel.addSafFolder(uri)
-                        }
+                        viewModel.shareFolderAtCurrentPath(uri)
                     }
                 }
 
@@ -270,18 +263,11 @@ class MainActivity : ComponentActivity() {
                                     onSelectAddress = { viewModel.selectAddress(it) },
                                     onRotateQr = { viewModel.rotateQrToken() },
                                     onRevokeSessions = { viewModel.revokeSessions() },
-                                    onAddFolder = {
-                                        pickFolderForBrowserPath = false
-                                        folderPickerLauncher.launch(null)
-                                    },
                                     onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                     onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
-                                    onShareFolderInBrowser = {
-                                        pickFolderForBrowserPath = true
-                                        folderPickerLauncher.launch(null)
-                                    },
+                                    onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
                                     onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
@@ -360,18 +346,11 @@ class MainActivity : ComponentActivity() {
                                 onSelectAddress = { viewModel.selectAddress(it) },
                                 onRotateQr = { viewModel.rotateQrToken() },
                                 onRevokeSessions = { viewModel.revokeSessions() },
-                                onAddFolder = {
-                                    pickFolderForBrowserPath = false
-                                    folderPickerLauncher.launch(null)
-                                },
                                 onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                 onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
-                                onShareFolderInBrowser = {
-                                    pickFolderForBrowserPath = true
-                                    folderPickerLauncher.launch(null)
-                                },
+                                onShareFolderInBrowser = { folderPickerLauncher.launch(null) },
                                 onShareFilesInBrowser = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
@@ -554,7 +533,6 @@ private fun TabContent(
     onSelectAddress: (Int) -> Unit,
     onRotateQr: () -> Unit,
     onRevokeSessions: () -> Unit,
-    onAddFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
@@ -576,7 +554,6 @@ private fun TabContent(
             onSelectAddress = onSelectAddress,
             onRotateQr = onRotateQr,
             onRevokeSessions = onRevokeSessions,
-            onAddFolder = onAddFolder,
             onRemoveSafFolder = onRemoveSafFolder,
             onToggleQuickShare = onToggleQuickShare,
             onOpenFiles = onOpenFiles,

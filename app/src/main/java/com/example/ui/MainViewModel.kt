@@ -110,34 +110,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            settings.safFolders.forEach { ref ->
-                add(
-                    FolderSummary(
-                        id = ref.id,
-                        name = ref.name,
-                        isQuickShare = false,
-                        itemCount = null,
-                        subtitle = "Phone folder",
+            val recentCustom = buildList {
+                settings.safFolders.forEach { ref ->
+                    add(
+                        FolderSummary(
+                            id = ref.id,
+                            name = ref.name,
+                            isQuickShare = false,
+                            itemCount = null,
+                            subtitle = "Phone folder",
+                        )
                     )
-                )
-            }
-            settings.sharedEntries.forEach { ref ->
-                val loc = VirtualStorage.normalizeVirtualPath(ref.parentPath)
-                add(
-                    FolderSummary(
-                        id = ref.id,
-                        name = ref.name,
-                        isQuickShare = false,
-                        isSingleFile = !ref.isDirectory,
-                        itemCount = null,
-                        subtitle = if (ref.isDirectory) {
-                            if (loc == "/") "Phone folder" else "Folder in $loc"
-                        } else {
-                            if (loc == "/") "Shared file" else "File in $loc"
-                        },
+                }
+                settings.sharedEntries.forEach { ref ->
+                    val loc = VirtualStorage.normalizeVirtualPath(ref.parentPath)
+                    add(
+                        FolderSummary(
+                            id = ref.id,
+                            name = ref.name,
+                            isQuickShare = false,
+                            isSingleFile = !ref.isDirectory,
+                            itemCount = null,
+                            subtitle = if (ref.isDirectory) {
+                                if (loc == "/") "Phone folder" else "Folder in $loc"
+                            } else {
+                                if (loc == "/") "Shared file" else "File in $loc"
+                            },
+                        )
                     )
-                )
+                }
             }
+            addAll(recentCustom.asReversed().take(5))
         }
         MainUiState(
             settings = settings,
@@ -247,10 +250,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching { appContext.startService(intent) }
         _snackbarEvents.tryEmit("Signed out all connected browsers")
-    }
-
-    fun addSafFolder(treeUri: Uri) {
-        shareFolderIntoPath(treeUri, "/", refreshBrowser = false)
     }
 
     fun shareFolderAtCurrentPath(treeUri: Uri) {

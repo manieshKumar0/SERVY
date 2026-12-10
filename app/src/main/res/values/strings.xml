@@ -6,7 +6,6 @@
     <string name="notif_stop_action">Stop Server</string>
     <string name="cd_toggle_server">Toggle local file server</string>
     <string name="cd_copy_url">Copy server address</string>
-    <string name="cd_add_folder">Add shared folder</string>
     <string name="cd_remove_folder">Remove shared folder</string>
     <string name="cd_refresh_network">Refresh network address</string>
     <string name="cd_open_in_browser">Open in browser</string>

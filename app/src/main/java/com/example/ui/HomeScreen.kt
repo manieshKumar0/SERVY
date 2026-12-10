@@ -44,12 +44,10 @@ import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
@@ -108,7 +106,6 @@ fun HomeScreen(
     onSelectAddress: (Int) -> Unit,
     onRotateQr: () -> Unit = {},
     onRevokeSessions: () -> Unit = {},
-    onAddFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (FolderSummary?) -> Unit,
@@ -183,7 +180,6 @@ fun HomeScreen(
                     folders = uiState.folders,
                     includeQuickShare = uiState.settings.includeQuickShare,
                     hasOtherShares = uiState.settings.safFolders.isNotEmpty() || uiState.settings.sharedEntries.isNotEmpty(),
-                    onAddFolder = onAddFolder,
                     onRemoveSafFolder = onRemoveSafFolder,
                     onToggleQuickShare = onToggleQuickShare,
                     onOpenFiles = onOpenFiles,
@@ -783,7 +779,6 @@ private fun SharedFoldersSection(
     folders: List<FolderSummary>,
     includeQuickShare: Boolean,
     hasOtherShares: Boolean,
-    onAddFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (FolderSummary?) -> Unit,
@@ -803,129 +798,91 @@ private fun SharedFoldersSection(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (!includeQuickShare) {
-                    TextButton(onClick = { onToggleQuickShare(true) }) {
-                        Text("Quick Share", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                TextButton(
-                    onClick = onAddFolder,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("add_folder_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.cd_add_folder),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add Folder", style = MaterialTheme.typography.labelLarge)
+            if (!includeQuickShare) {
+                TextButton(onClick = { onToggleQuickShare(true) }) {
+                    Text("Quick Share", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
         if (folders.isNotEmpty()) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    folders.forEachIndexed { index, folder ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                folders.forEachIndexed { index, folder ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenFiles(folder) }
+                            .padding(vertical = 12.dp)
+                            .testTag("open_folder_${folder.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (folder.isSingleFile) Icons.AutoMirrored.Outlined.InsertDriveFile else Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val detail = if (folder.itemCount != null) {
+                                "${folder.subtitle} · ${folder.itemCount} items"
+                            } else {
+                                folder.subtitle
+                            }
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenFiles(folder) }
-                                .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
-                                .testTag("open_folder_${folder.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (folder.isSingleFile) Icons.AutoMirrored.Outlined.InsertDriveFile else Icons.Outlined.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = folder.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val detail = if (folder.itemCount != null) {
-                                    "${folder.subtitle} · ${folder.itemCount} items"
-                                } else {
-                                    folder.subtitle
-                                }
-                                Text(
-                                    text = detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (!folder.isQuickShare) {
+                            IconButton(
+                                onClick = { onRemoveSafFolder(folder.id) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("remove_folder_button_${folder.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_remove_folder),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-
-                            if (!folder.isQuickShare) {
-                                IconButton(
-                                    onClick = { onRemoveSafFolder(folder.id) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("remove_folder_button_${folder.id}"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.cd_remove_folder),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else if (hasOtherShares && includeQuickShare) {
-                                IconButton(
-                                    onClick = { onToggleQuickShare(false) },
-                                    modifier = Modifier.minimumInteractiveComponentSize(),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.cd_remove_folder),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                        } else if (hasOtherShares && includeQuickShare) {
+                            IconButton(
+                                onClick = { onToggleQuickShare(false) },
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_remove_folder),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
                 }
             }
-        }
-
-        OutlinedButton(
-            onClick = { onOpenFiles(null) },
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("manage_files_button"),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.FolderOpen,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
+        } else {
+            Text(
+                text = "No shared items yet. Share a folder or file from the Files tab.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            Text("Manage Files on Phone", style = MaterialTheme.typography.labelLarge)
         }
     }
 }

@@ -10,6 +10,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.0.5] - 2026-12-10
+
+**Build `#6`** — Streamlined Home Shared Items list.
+
+### Changed
+- **Home Shared Items Section:** Removed the redundant `+ Add Folder` button from **Home → Shared Items** (use the **Files** tab to share folders and files), keeping **Quick Share** at the top by default followed by up to 5 most recently added items in newest-first order.
+
+---
+
+## [1.0.4] - 2026-12-10
+
+**Build `#5`** — Removed duplicate Files tab share buttons.
+
+### Changed
+- **Files Tab Empty State:** Removed the duplicate **Share Folder** and **Share Files** buttons from the empty state since **Folder** and **File** actions are already pinned in the top toolbar.
+
+---
+
+## [1.0.3] - 2026-12-10
+
+**Build `#4`** — Pure list UI cleanup on Home & Files.
+
+### Changed
+- **Flat List Style for Shared Items & Files Tab:** Removed the outer rounded box containers on both the **Home → Shared Items** list and the **Files** tab so folders and files render directly as clean, divider-separated list rows with their details.
+- **Removed Redundant Manage Files Button:** Removed the **Manage Files on Phone** button beneath **Shared Items** on the **Home** tab (tapping any shared folder or using the bottom **Files** tab still opens the file browser).
+
+---
+
 ## [1.0.2] - 2026-12-10
 
 **Build `#3`** — Settings About polish.
