@@ -714,6 +714,7 @@ class LocalHttpServer(
                     clientIp = clientIp,
                     clientLabel = clientLabel,
                     socketChannel = socketChannel,
+                    overrideFileName = query["name"],
                 )
             }
 
@@ -802,7 +803,7 @@ class LocalHttpServer(
                 val rawPaths = query["paths"] ?: query["path"] ?: ""
                 val paths = rawPaths.split('|').filter { it.isNotBlank() }
                 withPermit(zipSemaphore, 3_000L, output) {
-                    serveZip(paths, output, clientIp, clientLabel)
+                    serveZip(paths, output, clientIp, clientLabel, overrideFileName = query["name"])
                 }
             }
 
@@ -959,6 +960,7 @@ class LocalHttpServer(
         clientIp: String,
         clientLabel: String = "",
         socketChannel: SocketChannel? = null,
+        overrideFileName: String? = null,
     ): Boolean {
         val handle = storage.openStream(filePath)
         if (handle == null) {
@@ -970,8 +972,13 @@ class LocalHttpServer(
         handle.use { h ->
             val total = h.length
             val mime = h.mimeType
-            val cleanHeaderName = sanitizeHeaderFileName(h.name)
-            val encodedName = URLEncoder.encode(h.name, "UTF-8").replace("+", "%20")
+            val resolvedName = if (asAttachment && !overrideFileName.isNullOrBlank()) {
+                overrideFileName.trim()
+            } else {
+                h.name
+            }
+            val cleanHeaderName = sanitizeHeaderFileName(resolvedName).ifBlank { sanitizeHeaderFileName(h.name) }
+            val encodedName = URLEncoder.encode(resolvedName, "UTF-8").replace("+", "%20")
             val activeWeb = !asAttachment && isActiveWebContent(h.name, mime)
             val disposition = if (asAttachment) {
                 "attachment; filename=\"$cleanHeaderName\"; filename*=UTF-8''$encodedName"
@@ -1190,18 +1197,27 @@ class LocalHttpServer(
         return true
     }
 
-    private fun serveZip(paths: List<String>, output: OutputStream, clientIp: String, clientLabel: String = ""): Boolean {
+    private fun serveZip(
+        paths: List<String>,
+        output: OutputStream,
+        clientIp: String,
+        clientLabel: String = "",
+        overrideFileName: String? = null,
+    ): Boolean {
         if (paths.isEmpty()) {
             writeJson(output, 400, MiniJson.obj("error" to "No paths specified"))
             return true
         }
         val firstStat = storage.stat(paths.first())
-        val baseName = if (paths.size == 1 && firstStat != null) firstStat.name else "Servy_Files"
+        val rawDefault = if (paths.size == 1 && firstStat != null) firstStat.name else "Servy_Files"
+        val customBase = overrideFileName?.trim()?.removeSuffix(".zip")?.removeSuffix(".ZIP")?.takeIf { it.isNotBlank() }
+        val baseName = customBase ?: rawDefault
         val safeName = sanitizeHeaderFileName(baseName).ifBlank { "Servy_Files" }
+        val encodedZipName = URLEncoder.encode("$baseName.zip", "UTF-8").replace("+", "%20")
         val sb = StringBuilder()
         sb.append("HTTP/1.1 200 OK\r\n")
         sb.append("Content-Type: application/zip\r\n")
-        sb.append("Content-Disposition: attachment; filename=\"").append(safeName).append(".zip\"\r\n")
+        sb.append("Content-Disposition: attachment; filename=\"").append(safeName).append(".zip\"; filename*=UTF-8''").append(encodedZipName).append("\r\n")
         sb.append("Cache-Control: no-store\r\n")
         appendSecurityHeaders(sb)
         sb.append("Connection: close\r\n\r\n")
@@ -2203,6 +2219,7 @@ class LocalHttpServer(
                     output = output,
                     clientIp = clientIp,
                     clientLabel = clientLabel,
+                    overrideFileName = query["name"],
                 )
             }
 
@@ -2357,7 +2374,7 @@ class LocalHttpServer(
                     return true
                 }
                 withPermit(zipSemaphore, 3_000L, output) {
-                    serveRemoteZip(deviceId, session, validPaths, output, clientIp, clientLabel)
+                    serveRemoteZip(deviceId, session, validPaths, output, clientIp, clientLabel, overrideFileName = query["name"])
                 }
             }
 
@@ -2446,6 +2463,7 @@ class LocalHttpServer(
         output: OutputStream,
         clientIp: String,
         clientLabel: String = "",
+        overrideFileName: String? = null,
     ): Boolean {
         val meta = session.stat(filePath)
         if (meta == null || meta.isDirectory) {
@@ -2454,8 +2472,13 @@ class LocalHttpServer(
         val actionLabel = if (asAttachment) "Download" else "Stream"
         val total = meta.size
         val mime = meta.mimeType.ifBlank { "application/octet-stream" }
-        val cleanHeaderName = sanitizeHeaderFileName(meta.name)
-        val encodedName = URLEncoder.encode(meta.name, "UTF-8").replace("+", "%20")
+        val resolvedName = if (asAttachment && !overrideFileName.isNullOrBlank()) {
+            overrideFileName.trim()
+        } else {
+            meta.name
+        }
+        val cleanHeaderName = sanitizeHeaderFileName(resolvedName).ifBlank { sanitizeHeaderFileName(meta.name) }
+        val encodedName = URLEncoder.encode(resolvedName, "UTF-8").replace("+", "%20")
         val activeWeb = !asAttachment && isActiveWebContent(meta.name, mime)
         val disposition = if (asAttachment) {
             "attachment; filename=\"$cleanHeaderName\"; filename*=UTF-8''$encodedName"
@@ -3275,15 +3298,19 @@ class LocalHttpServer(
         output: OutputStream,
         clientIp: String,
         clientLabel: String = "",
+        overrideFileName: String? = null,
     ): Boolean {
         val firstStat = session.stat(paths.first())
             ?: return respondRemoteNotFoundOrOffline(deviceId, output, "File not found")
-        val baseName = if (paths.size == 1) firstStat.name else "Remote_Files"
+        val rawDefault = if (paths.size == 1) firstStat.name else "Remote_Files"
+        val customBase = overrideFileName?.trim()?.removeSuffix(".zip")?.removeSuffix(".ZIP")?.takeIf { it.isNotBlank() }
+        val baseName = customBase ?: rawDefault
         val safeName = sanitizeHeaderFileName(baseName).ifBlank { "Remote_Files" }
+        val encodedZipName = URLEncoder.encode("$baseName.zip", "UTF-8").replace("+", "%20")
         val sb = StringBuilder()
         sb.append("HTTP/1.1 200 OK\r\n")
         sb.append("Content-Type: application/zip\r\n")
-        sb.append("Content-Disposition: attachment; filename=\"").append(safeName).append(".zip\"\r\n")
+        sb.append("Content-Disposition: attachment; filename=\"").append(safeName).append(".zip\"; filename*=UTF-8''").append(encodedZipName).append("\r\n")
         sb.append("Cache-Control: no-store\r\n")
         appendSecurityHeaders(sb)
         sb.append("Connection: close\r\n\r\n")

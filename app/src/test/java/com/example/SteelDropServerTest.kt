@@ -3473,4 +3473,53 @@ class SteelDropServerTest {
             )
         }
     }
+
+    @Test
+    fun `downloads stream directly without finalizing stall or RAM blob buffering and support custom filename override`() {
+        val html = WebDashboardHtml.HTML
+        assertFalse(html.contains("Finalizing file..."))
+        assertFalse(html.contains("new Blob(chunkBlobs"))
+        assertFalse(html.contains("new Blob(chunks"))
+        assertTrue(html.contains("function hasDiskPickerSupport()"))
+        assertTrue(html.contains("function startDirectBrowserDownload("))
+        assertTrue(html.contains("writable.getWriter()"))
+
+        val rootDir = tempFolder.newFolder("dl_stream_root")
+        File(rootDir, "movie.mkv").writeText("hello-stream-content")
+        val mount = StorageMount(id = "m1", name = "Movies", rootDir = rootDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = false,
+                passcode = "",
+            ),
+            storage = storage,
+            canWriteProvider = { false },
+        )
+        server.start()
+        try {
+            val conn = URL("http://127.0.0.1:${server.actualPort}/api/download?path=%2Fmovie.mkv&name=Custom%20Clip.mkv")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            assertEquals(200, conn.responseCode)
+            val disp = conn.getHeaderField("Content-Disposition")
+            assertNotNull(disp)
+            assertTrue("Expected custom filename in Content-Disposition, got $disp", disp.contains("Custom Clip.mkv"))
+            assertEquals("hello-stream-content", conn.inputStream.bufferedReader().readText())
+            conn.disconnect()
+
+            val zipConn = URL("http://127.0.0.1:${server.actualPort}/api/zip?paths=%2Fmovie.mkv&name=MyArchive.zip")
+                .openConnection() as HttpURLConnection
+            zipConn.requestMethod = "GET"
+            assertEquals(200, zipConn.responseCode)
+            val zipDisp = zipConn.getHeaderField("Content-Disposition")
+            assertNotNull(zipDisp)
+            assertTrue("Expected custom ZIP filename in Content-Disposition, got $zipDisp", zipDisp.contains("MyArchive.zip"))
+            zipConn.disconnect()
+        } finally {
+            server.close()
+        }
+    }
 }

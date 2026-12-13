@@ -10,6 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.1] - 2026-12-13
+
+**Build `#14`** — Real-time disk-write progress and instant native browser download streaming.
+
+### Fixed
+- **Windows Post-100% "Finalizing file..." Stall:** Replaced serial single-chunk `writable.write()` awaits and network-ahead progress counting with a coalesced pipelined `writable.getWriter()` loop (`8 MB` batching + `writer.ready` backpressure) whose progress bar (`0%–99.9%`) and speed track actual committed disk writes, removing the trailing buffer backlog and the post-100% `"Finalizing file..."` stage.
+- **Linux / Brave Late Save Prompt & Double Download:** Removed the in-memory `chunkBlobs` `Blob` buffer fallback so browsers without `showSaveFilePicker` (such as Brave default on Linux, Firefox, and HTTP mode) immediately start a real direct `/api/download` or `/api/zip` browser stream at byte 0—prompting for save location before downloading (when enabled in browser settings) and writing straight to disk with zero duplicate copy.
+
+### Added
+- **Custom Download Filename Support (`?name=`):** Added optional `?name=` query override to `/api/download` and `/api/zip` (both local and remote device hub routes) with UTF-8 `Content-Disposition` encoding.
+
+---
+
 ## [1.1.0] - 2026-12-13
 
 **Build `#13`** — Background & lock-screen server persistence hardening.

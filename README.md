@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.1.0-1F6FEB?style=flat-square" alt="Version v1.1.0" />
+    <img src="https://img.shields.io/badge/Version-v1.1.1-1F6FEB?style=flat-square" alt="Version v1.1.1" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.1.0`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.1.1`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.1.0.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.1.1.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.
@@ -70,9 +70,9 @@ Choose either method on the other device's browser:
 ### Step 5 — Download, Upload & Stream Media in the Browser
 - **Browse & Filter:** Switch between **All**, **Video**, **Audio**, **Images**, and **Docs**, use **Filter...** to search, or switch between list and grid views.
 - **Download Files or Folders:**
-  - Click any file download button to pull it at high speed over parallel LAN streams.
-  - Click **Download Zip** on any folder to download the entire directory as a ZIP stream.
-  - Open the **Transfers** tab in the browser to watch live transfer speeds, cancel active downloads, check history, or run **Test LAN Speed**.
+  - Click any file download button to save directly to disk—browsers with File System Access (Chrome/Edge) prompt for your folder/path up front and stream 6 parallel chunks straight to disk with live write progress, while browsers like Brave (default) or Firefox stream immediately via the browser's download manager at byte 0 with zero RAM buffering.
+  - Click **Download Zip** on any folder to stream the entire directory as a ZIP archive.
+  - Open the **Transfers** tab in the browser to monitor active multi-stream disk transfers, cancel queued transfers, check history, or run **Test LAN Speed**.
 - **Upload to Your Phone:**
   - By default, **Read-Only Mode** is on to prevent accidental remote edits. To allow uploads, go to **Settings** on your phone, turn off **Read-Only Mode**, and tap **Apply Settings**.
   - Then drag & drop files/folders onto the browser dashboard, or click **Upload** / **Folder**.

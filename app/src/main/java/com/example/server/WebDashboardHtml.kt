@@ -2871,9 +2871,11 @@ function computeTxMetrics(tx) {
     ? (fmtBytes(tx.loadedBytes) + ' / ' + fmtBytes(tx.totalBytes))
     : fmtBytes(tx.loadedBytes);
   const etaText = isLive
-    ? (isFinite(tx.etaSec) && tx.etaSec > 0 ? (fmtTime(tx.etaSec) + ' left') : (tx.status === 'saving' ? 'Finalizing file...' : 'Calculating...'))
+    ? (isFinite(tx.etaSec) && tx.etaSec >= 1 ? (fmtTime(tx.etaSec) + ' left') : (tx.loadedBytes > 0 ? '< 1s left' : 'Starting...'))
     : tx.statusText;
-  const pctLabel = tx.totalBytes > 0 ? (pct.toFixed(1) + '%') : (tx.status === 'done' ? '100%' : 'Streaming');
+  const pctLabel = tx.status === 'done'
+    ? '100%'
+    : (tx.totalBytes > 0 ? (Math.min(99.9, pct).toFixed(1) + '%') : 'Streaming');
   return { pct, isLive, speedText, sizeText, etaText, pctLabel };
 }
 
@@ -3111,6 +3113,29 @@ el('dlPickFolderBtn').onclick = async () => {
   }
 };
 
+function hasDiskPickerSupport() {
+  return (typeof window.showDirectoryPicker === 'function') || (typeof window.showSaveFilePicker === 'function');
+}
+
+function buildDirectDownloadUrl(item, chosenName, fallbackUrl) {
+  const base = fallbackUrl || (item.isDirectory
+    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+    : apiUrl('/download?path=' + encodeURIComponent(item.path)));
+  const wanted = (chosenName || '').trim();
+  const baseDefault = item.isDirectory && !String(item.name || '').toLowerCase().endsWith('.zip')
+    ? (item.name + '.zip')
+    : item.name;
+  if (wanted && wanted !== baseDefault) {
+    return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'name=' + encodeURIComponent(wanted);
+  }
+  return base;
+}
+
+function startDirectBrowserDownload(item, chosenName, fallbackUrl) {
+  const directUrl = buildDirectDownloadUrl(item, chosenName, fallbackUrl);
+  triggerNativeDownload(directUrl, chosenName || item.name);
+}
+
 el('dlConfirmStart').onclick = async () => {
   const p = state.pendingDl;
   if (!p) return;
@@ -3140,8 +3165,13 @@ el('dlConfirmStart').onclick = async () => {
   if (!el('mediaModal').classList.contains('hidden')) {
     el('modalClose').click();
   }
-  switchMainTab('transfers');
 
+  if (!fileHandle) {
+    startDirectBrowserDownload(item, chosenName, fallbackUrl);
+    return;
+  }
+
+  switchMainTab('transfers');
   if (!item.isDirectory && item.size > 0) {
     runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl);
   } else {
@@ -3159,6 +3189,14 @@ function requestDownloadConfirm(item, fallbackUrl, event) {
     ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
     : apiUrl('/download?path=' + encodeURIComponent(item.path)));
 
+  // Browsers without File System Access (e.g. Brave default on Linux, Firefox, Safari, HTTP)
+  // stream directly via the browser download manager so it asks path up front (at 0%) and
+  // writes straight to disk without buffering gigabytes into RAM first.
+  if (!hasDiskPickerSupport()) {
+    startDirectBrowserDownload(item, defaultName, resolvedFallback);
+    return;
+  }
+
   state.pendingDl = {
     item: item,
     defaultName: defaultName,
@@ -3174,13 +3212,25 @@ function requestDownloadConfirm(item, fallbackUrl, event) {
 }
 
 async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
+  if (!fileHandle) {
+    startDirectBrowserDownload(item, chosenName, fallbackUrl);
+    return;
+  }
   const zipUrl = fallbackUrl || (item.isDirectory
     ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
     : apiUrl('/download?path=' + encodeURIComponent(item.path)));
-  const destLabel = fileHandle
-    ? ('Disk: ' + chosenName)
-    : 'Default Downloads Folder';
+  const destLabel = 'Disk: ' + chosenName;
   const ctrl = new AbortController();
+  let writable = null;
+  let writer = null;
+  try {
+    writable = await fileHandle.createWritable({ keepExistingData: false });
+    writer = writable.getWriter();
+  } catch (_) {
+    if (writable) await writable.abort().catch(() => {});
+    startDirectBrowserDownload(item, chosenName, fallbackUrl);
+    return;
+  }
   const tx = createTransferJob({
     name: chosenName || item.name,
     path: item.path,
@@ -3193,10 +3243,8 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
     totalBytes: item.size || 0,
     ctrl: ctrl,
   });
-  let writable = null;
-  const chunks = fileHandle ? null : [];
+  const pendingWrites = new Set();
   try {
-    if (fileHandle) writable = await fileHandle.createWritable();
     const resp = await fetch(zipUrl, { signal: ctrl.signal });
     if (resp.status === 401) {
       init();
@@ -3209,33 +3257,29 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
       if (step.done) break;
       const chunk = step.value;
       if (chunk && chunk.byteLength > 0) {
-        if (writable) await writable.write(chunk);
-        else chunks.push(new Blob([chunk]));
-        recordTransferSample(tx, chunk.byteLength);
+        await writer.ready;
+        if (tx._canceled) break;
+        const len = chunk.byteLength;
+        const wp = writer.write(chunk).then(() => {
+          pendingWrites.delete(wp);
+          if (!tx._canceled) recordTransferSample(tx, len);
+        }, err => {
+          pendingWrites.delete(wp);
+          throw err;
+        });
+        pendingWrites.add(wp);
       }
     }
     if (tx._canceled) {
-      if (writable) await writable.abort().catch(() => {});
-      if (chunks) chunks.length = 0;
+      await writer.abort().catch(() => {});
       if (!tx._finished) finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
       return;
     }
-    tx.status = 'saving';
-    tx.statusText = 'Saving file to disk...';
-    renderTransfersPage(true);
-    if (writable) {
-      await writable.close();
-    } else {
-      const finalBlob = new Blob(chunks, { type: item.mimeType || 'application/zip' });
-      chunks.length = 0;
-      const blobUrl = URL.createObjectURL(finalBlob);
-      triggerNativeDownload(blobUrl, chosenName || item.name);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-    }
+    if (pendingWrites.size) await Promise.all(Array.from(pendingWrites));
+    await writer.close();
     finishTransferJob(tx, 'done', 'Completed', tx.loadedBytes);
   } catch (err) {
-    if (writable) await writable.abort().catch(() => {});
-    if (chunks) chunks.length = 0;
+    await writer.abort().catch(() => {});
     if (tx._canceled) {
       if (tx.status === 'active' || tx.status === 'saving') {
         finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
@@ -3326,6 +3370,10 @@ async function fetchRangeChunkBytes(dlUrl, start, end, signal, onProgress) {
 }
 
 async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
+  if (!fileHandle) {
+    startDirectBrowserDownload(item, chosenName, fallbackUrl);
+    return;
+  }
   const dlUrl = apiUrl('/download?path=' + encodeURIComponent(item.path));
   const resolvedFallback = fallbackUrl || dlUrl;
   const total = item.size;
@@ -3337,9 +3385,18 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     parts.push({ start: off, end: Math.min(total - 1, off + chunkSize - 1) });
   }
   const streamCount = Math.min(6, Math.max(1, parts.length));
-  const destLabel = fileHandle
-    ? ('Disk: ' + (state.savedDirHandle ? (state.savedDirHandle.name + '/' + chosenName) : chosenName))
-    : 'Default Downloads Folder';
+  const destLabel = 'Disk: ' + (state.savedDirHandle ? (state.savedDirHandle.name + '/' + chosenName) : chosenName);
+
+  let writable = null;
+  let writer = null;
+  try {
+    writable = await fileHandle.createWritable({ keepExistingData: false });
+    writer = writable.getWriter();
+  } catch (_) {
+    if (writable) await writable.abort().catch(() => {});
+    startDirectBrowserDownload(item, chosenName, fallbackUrl);
+    return;
+  }
 
   const ctrl = new AbortController();
   const tx = createTransferJob({
@@ -3356,13 +3413,15 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   });
 
   let nextPart = 0;
-  let writable = null;
   const readyChunks = new Map();
   let nextWriteIdx = 0;
   let flushPromise = null;
   let writeError = null;
+  let diskCommittedBytes = 0;
+  const pendingWrites = new Set();
   const windowWaiters = [];
-  const chunkBlobs = fileHandle ? null : new Array(parts.length);
+  const MAX_COALESCE_BYTES = 8 * 1024 * 1024;
+  const MAX_READY_WINDOW = 6;
 
   function notifyWaiters() {
     while (windowWaiters.length) {
@@ -3370,18 +3429,62 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
       fn();
     }
   }
+  ctrl.signal.addEventListener('abort', notifyWaiters, { once: true });
   function waitWindowOpen(idx) {
-    if (idx - nextWriteIdx < 10 || tx._canceled || writeError) return Promise.resolve();
+    if (idx - nextWriteIdx < MAX_READY_WINDOW || tx._canceled || writeError) return Promise.resolve();
     return new Promise(resolve => windowWaiters.push(resolve));
   }
   async function drainSequentialWrites() {
     while (!tx._canceled && !writeError) {
-      const buf = readyChunks.get(nextWriteIdx);
-      if (!buf) break;
+      const first = readyChunks.get(nextWriteIdx);
+      if (!first) break;
       readyChunks.delete(nextWriteIdx);
-      await writable.write(buf);
       nextWriteIdx++;
+
+      const batch = [first];
+      let batchBytes = first.byteLength;
+      while (batchBytes < MAX_COALESCE_BYTES && readyChunks.has(nextWriteIdx)) {
+        const nxt = readyChunks.get(nextWriteIdx);
+        readyChunks.delete(nextWriteIdx);
+        nextWriteIdx++;
+        batch.push(nxt);
+        batchBytes += nxt.byteLength;
+      }
       notifyWaiters();
+
+      let payload;
+      if (batch.length === 1) {
+        payload = batch[0];
+      } else {
+        payload = new Uint8Array(batchBytes);
+        let offset = 0;
+        for (let i = 0; i < batch.length; i++) {
+          payload.set(batch[i], offset);
+          offset += batch[i].byteLength;
+        }
+      }
+
+      await writer.ready;
+      if (tx._canceled || writeError) break;
+
+      const writeLen = payload.byteLength;
+      const wp = writer.write(payload).then(() => {
+        pendingWrites.delete(wp);
+        if (!tx._canceled && !writeError) {
+          diskCommittedBytes += writeLen;
+          const nextShown = total > 1 ? Math.min(diskCommittedBytes, total - 1) : diskCommittedBytes;
+          const delta = nextShown - tx.loadedBytes;
+          if (delta > 0) recordTransferSample(tx, delta);
+        }
+      }, err => {
+        pendingWrites.delete(wp);
+        if (!writeError) {
+          writeError = err;
+          ctrl.abort();
+          notifyWaiters();
+        }
+      });
+      pendingWrites.add(wp);
     }
   }
   function kickWriter() {
@@ -3401,33 +3504,21 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   }
 
   try {
-    if (fileHandle) {
-      writable = await fileHandle.createWritable();
-    }
     const workers = Array.from({ length: streamCount }, async () => {
       while (!tx._canceled && !writeError) {
         const idx = nextPart++;
         if (idx >= parts.length) break;
-        if (writable) {
-          await waitWindowOpen(idx);
-          if (tx._canceled || writeError) break;
-        }
+        await waitWindowOpen(idx);
+        if (tx._canceled || writeError) break;
         const part = parts[idx];
         let bytes = null;
         let lastErr = null;
         for (let attempt = 0; attempt < 4 && !tx._canceled && !writeError; attempt++) {
-          let attemptRead = 0;
           try {
-            bytes = await fetchRangeChunkBytes(dlUrl, part.start, part.end, ctrl.signal, delta => {
-              attemptRead += delta;
-              recordTransferSample(tx, delta);
-            });
+            bytes = await fetchRangeChunkBytes(dlUrl, part.start, part.end, ctrl.signal, () => {});
             lastErr = null;
             break;
           } catch (err) {
-            if (attemptRead > 0) {
-              tx.loadedBytes = Math.max(0, tx.loadedBytes - attemptRead);
-            }
             lastErr = err;
             if (tx._canceled || writeError || (err && err.name === 'AbortError')) throw err;
             if (err && err.message === 'Authentication required') throw err;
@@ -3439,52 +3530,32 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
         if (lastErr) throw lastErr;
         if (tx._canceled || writeError) break;
 
-        if (writable) {
-          readyChunks.set(idx, bytes);
-          bytes = null;
-          kickWriter();
-        } else {
-          chunkBlobs[idx] = new Blob([bytes]);
-          bytes = null;
-        }
+        readyChunks.set(idx, bytes);
+        bytes = null;
+        kickWriter();
       }
     });
 
     await Promise.all(workers);
-    if (writable) {
-      if (flushPromise) await flushPromise;
-      await kickWriter();
-      if (writeError) throw writeError;
-    }
+    if (flushPromise) await flushPromise;
+    await kickWriter();
+    if (pendingWrites.size) await Promise.all(Array.from(pendingWrites));
+    if (writeError) throw writeError;
 
     if (tx._canceled) {
       readyChunks.clear();
       notifyWaiters();
-      if (writable) await writable.abort().catch(() => {});
-      if (chunkBlobs) chunkBlobs.length = 0;
+      await writer.abort().catch(() => {});
       if (!tx._finished) finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
       return;
     }
 
-    tx.status = 'saving';
-    tx.statusText = 'Saving file to disk...';
-    renderTransfersPage(true);
-
-    if (writable) {
-      await writable.close();
-    } else {
-      const finalBlob = new Blob(chunkBlobs, { type: item.mimeType || 'application/octet-stream' });
-      chunkBlobs.length = 0;
-      const blobUrl = URL.createObjectURL(finalBlob);
-      triggerNativeDownload(blobUrl, chosenName || item.name);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-    }
+    await writer.close();
     finishTransferJob(tx, 'done', 'Completed', total);
   } catch (err) {
     readyChunks.clear();
     notifyWaiters();
-    if (writable) await writable.abort().catch(() => {});
-    if (chunkBlobs) chunkBlobs.length = 0;
+    await writer.abort().catch(() => {});
     if (tx._canceled) {
       if (tx.status === 'active' || tx.status === 'saving') {
         finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
