@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                 ) {
+                    viewModel.refreshBackgroundHealth()
                     viewModel.toggleServer()
                 }
 
@@ -604,6 +605,8 @@ private fun TabContent(
         AppTab.SETTINGS -> SettingsScreen(
             settings = uiState.settings,
             certFingerprint = uiState.server.certFingerprint,
+            isIgnoringBatteryOptimizations = uiState.server.isIgnoringBatteryOptimizations,
+            hasNotificationPermission = uiState.server.hasNotificationPermission,
             snackbarHostState = snackbarHostState,
             onThemeModeChange = onThemeModeChange,
             onSave = onSaveSettings,

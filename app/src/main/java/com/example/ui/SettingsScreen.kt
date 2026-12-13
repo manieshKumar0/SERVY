@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
@@ -50,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +78,8 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     settings: AppSettings,
     certFingerprint: String?,
+    isIgnoringBatteryOptimizations: Boolean = true,
+    hasNotificationPermission: Boolean = true,
     snackbarHostState: SnackbarHostState,
     onThemeModeChange: (String) -> Unit = {},
     onSave: (
@@ -87,6 +93,7 @@ fun SettingsScreen(
     ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDarkActive = LocalServyDarkTheme.current
     val currentRevealedPin = settings.passcodeDisplayMasked.orEmpty()
@@ -531,6 +538,77 @@ fun SettingsScreen(
                                     onCheckedChange = { includeQuickShare = it },
                                     modifier = Modifier.testTag("quick_share_switch"),
                                 )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            val bgNeedsAttention = !hasNotificationPermission || !isIgnoringBatteryOptimizations
+                            val bgHint = stringResource(R.string.bg_tip_unrestricted)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("battery_background_row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            !hasNotificationPermission -> Icons.Outlined.NotificationsOff
+                                            !isIgnoringBatteryOptimizations -> Icons.Outlined.BatteryAlert
+                                            else -> Icons.Outlined.BatteryChargingFull
+                                        },
+                                        contentDescription = null,
+                                        tint = if (bgNeedsAttention) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Keep Running When Locked",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            text = when {
+                                                !hasNotificationPermission -> "Notifications blocked · allow in App Info"
+                                                !isIgnoringBatteryOptimizations -> "Battery optimized · set to Unrestricted"
+                                                else -> "Unrestricted · stays active across apps & lock screen"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (bgNeedsAttention) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        openAppBatterySettings(context)
+                                        if (bgNeedsAttention) {
+                                            val msg = if (!hasNotificationPermission) {
+                                                "Enable Notifications in App Info"
+                                            } else {
+                                                bgHint
+                                            }
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("battery_settings_button"),
+                                ) {
+                                    Text(if (bgNeedsAttention) "Configure" else "Manage")
+                                }
                             }
 
                             Button(

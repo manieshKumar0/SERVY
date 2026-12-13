@@ -1,14 +1,17 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
@@ -148,6 +151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 latestSettings = prefs.settingsFlow.first()
                 val found = NetworkUtils.getLocalAddresses(appContext)
                 ServerStateHolder.refreshAddresses(found)
+                refreshBackgroundHealth()
                 if (ServerStateHolder.state.value.status == ServerStatus.RUNNING) {
                     val intent = Intent(appContext, ServerService::class.java).apply {
                         action = ServerService.ACTION_REFRESH_NETWORK
@@ -171,6 +175,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ServerStateHolder.update { it.copy(isRefreshingNetwork = false) }
             }
         }
+    }
+
+    fun refreshBackgroundHealth() {
+        val ignoringBattery = runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(appContext.packageName) ?: true
+        }.getOrDefault(true)
+        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        ServerStateHolder.updateBackgroundHealth(
+            isIgnoringBatteryOptimizations = ignoringBattery,
+            hasNotificationPermission = notifGranted,
+        )
     }
 
     private fun refreshQuickShareCount() {
@@ -209,6 +232,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             while (currentCoroutineContext().isActive) {
                 withContext(Dispatchers.IO) {
                     syncLocalAddressesQuietly()
+                    refreshBackgroundHealth()
                 }
                 delay(2_500)
             }

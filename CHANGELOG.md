@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.0] - 2026-12-13
+
+**Build `#13`** — Background & lock-screen server persistence hardening.
+
+### Added
+- **Background Protection Health & Quick Fix:** Live detection of battery optimization exemption and notification permission status (`ServerStateHolder.updateBackgroundHealth`), surfacing a conditional **Home** warning banner (`Fix`) and a **Settings → Keep Running When Locked** row (`Configure` / `Manage`) that open Servy's App Info battery settings directly without requesting restricted Play permissions.
+- **Sticky Restart & Swipe-Away Resilience:** Persisted server running intent and port synchronously via `SharedPreferences` (`desired_running`, `desired_port`) so `START_STICKY` restarts (`intent == null`) reliably restore the same server port & TLS identity, and added `android:stopWithTask="false"` plus `onTaskRemoved()` lock/notification re-confirmation.
+- **Android 15+ Foreground Service Timeout Handling:** Added `onTimeout(startId, fgsType)` to gracefully stop the HTTP server, clear running state, and display a helpful pause message when Android reaches its `dataSync` foreground execution limit.
+
+### Changed
+- **WakeLock & Wi-Fi Lock Renewal:** Switched both `PARTIAL_WAKE_LOCK` and `WIFI_MODE_FULL_HIGH_PERF` locks to non-reference-counted mode and added periodic lock verification and 30-minute WakeLock renewal during active foreground service monitoring.
+
+---
+
 ## [1.0.11] - 2026-12-10
 
 **Build `#12`** — Centered Activity summary tile contents.

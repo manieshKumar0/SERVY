@@ -34,4 +34,6 @@
     <string name="pin_current_label">Current PIN</string>
     <string name="pin_input_label">Browser PIN</string>
     <string name="cd_servy_logo">Servy app icon</string>
+    <string name="server_timeout_paused">Paused after Android\'s 6-hour background limit. Tap Start Server to resume.</string>
+    <string name="bg_tip_unrestricted">In App Info, tap Battery → Unrestricted (No restrictions)</string>
 </resources>

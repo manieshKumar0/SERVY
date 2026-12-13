@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.core.net.toUri
@@ -44,11 +45,13 @@ import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -172,6 +175,17 @@ fun HomeScreen(
                             runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
                         }
                     },
+                    onFixBackgroundProtection = {
+                        openAppBatterySettings(context)
+                        val hint = if (!uiState.server.hasNotificationPermission) {
+                            "Enable Notifications in App Info to keep Servy running"
+                        } else {
+                            context.getString(R.string.bg_tip_unrestricted)
+                        }
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(hint)
+                        }
+                    },
                 )
             }
 
@@ -204,6 +218,7 @@ private fun ServerControlCard(
     onCopyText: (String, String) -> Unit,
     onOpenBrowser: (String) -> Unit,
     onOpenHotspotSettings: () -> Unit,
+    onFixBackgroundProtection: () -> Unit,
 ) {
     val context = LocalContext.current
     val addresses = uiState.server.addresses
@@ -472,6 +487,66 @@ private fun ServerControlCard(
                             },
                             style = MaterialTheme.typography.titleMedium,
                         )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = needsBackgroundProtectionBanner(
+                    hasNotificationPermission = uiState.server.hasNotificationPermission,
+                    isIgnoringBatteryOptimizations = uiState.server.isIgnoringBatteryOptimizations,
+                ),
+            ) {
+                val notifDenied = !uiState.server.hasNotificationPermission
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("background_protection_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (notifDenied) Icons.Outlined.NotificationsOff else Icons.Outlined.BatteryAlert,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = if (notifDenied) "Notifications blocked" else "May pause when locked",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (notifDenied) {
+                                    "Allow notifications so Android keeps the server alive"
+                                } else {
+                                    "Set Battery to Unrestricted to stay active across apps"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = onFixBackgroundProtection,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("fix_background_button"),
+                        ) {
+                            Text("Fix")
+                        }
                     }
                 }
             }
@@ -905,3 +980,22 @@ private fun copyToClipboard(context: Context, text: String, sensitive: Boolean =
 
 internal fun isServerToggleEnabled(status: ServerStatus, hasLocalNetwork: Boolean): Boolean =
     status != ServerStatus.STARTING && (status == ServerStatus.RUNNING || hasLocalNetwork)
+
+internal fun needsBackgroundProtectionBanner(
+    hasNotificationPermission: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
+): Boolean = !hasNotificationPermission || !isIgnoringBatteryOptimizations
+
+internal fun openAppBatterySettings(context: Context) {
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null),
+    )
+    runCatching {
+        context.startActivity(appDetailsIntent)
+    }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+}

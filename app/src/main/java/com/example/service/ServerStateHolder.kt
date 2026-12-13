@@ -38,6 +38,8 @@ data class ServerRuntimeState(
     val errorMessage: String? = null,
     val isRefreshingNetwork: Boolean = false,
     val lastNetworkRefreshedAtMs: Long = 0L,
+    val isIgnoringBatteryOptimizations: Boolean = true,
+    val hasNotificationPermission: Boolean = true,
 ) {
     val activeAddress: NetworkAddressInfo?
         get() = addresses.getOrNull(selectedAddressIndex) ?: addresses.firstOrNull()
@@ -105,5 +107,23 @@ object ServerStateHolder {
 
     fun clearActivities() {
         _state.update { it.copy(recentActivities = emptyList()) }
+    }
+
+    fun updateBackgroundHealth(
+        isIgnoringBatteryOptimizations: Boolean,
+        hasNotificationPermission: Boolean,
+    ) {
+        _state.update { current ->
+            if (current.isIgnoringBatteryOptimizations == isIgnoringBatteryOptimizations &&
+                current.hasNotificationPermission == hasNotificationPermission
+            ) {
+                current
+            } else {
+                current.copy(
+                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                    hasNotificationPermission = hasNotificationPermission,
+                )
+            }
+        }
     }
 }

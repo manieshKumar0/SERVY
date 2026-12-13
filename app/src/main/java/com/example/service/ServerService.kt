@@ -51,6 +51,11 @@ class ServerService : Service() {
         const val ACTION_CLEAR_HISTORY = "com.example.action.CLEAR_HISTORY"
         private const val CHANNEL_ID = "steeldrop_server"
         private const val NOTIFICATION_ID = 1042
+        private const val PREFS_SERVICE_STATE = "servy_service_state"
+        private const val KEY_DESIRED_RUNNING = "desired_running"
+        private const val KEY_DESIRED_PORT = "desired_port"
+        private const val WAKELOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
+        private const val WAKELOCK_RENEW_INTERVAL_MS = 30L * 60L * 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,6 +64,7 @@ class ServerService : Service() {
     private var httpServer: LocalHttpServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lastWakeLockAcquireAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var deviceRegistry: DeviceHubRegistry? = null
 
@@ -82,34 +88,43 @@ class ServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                setDesiredRunning(false)
                 stopServerAndSelf()
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
+                setDesiredRunning(true)
                 startForegroundCompat(getString(R.string.notif_restarting_server))
                 restartServer()
+                return START_STICKY
             }
             ACTION_REFRESH_NETWORK -> {
                 if (httpServer != null) {
                     serviceScope.launch { onNetChanged() }
+                    return START_STICKY
                 } else {
                     stopSelf()
+                    return START_NOT_STICKY
                 }
             }
             ACTION_ROTATE_QR -> {
                 val srv = httpServer
                 if (srv != null) {
                     srv.rotateQrToken()
+                    return START_STICKY
                 } else {
                     stopSelf()
+                    return START_NOT_STICKY
                 }
             }
             ACTION_REVOKE_SESSIONS -> {
                 val srv = httpServer
                 if (srv != null) {
                     srv.revokeAllSessions()
+                    return START_STICKY
                 } else {
                     stopSelf()
+                    return START_NOT_STICKY
                 }
             }
             ACTION_CLEAR_HISTORY -> {
@@ -117,15 +132,68 @@ class ServerService : Service() {
                 ServerStateHolder.clearActivities()
                 if (httpServer == null) {
                     stopSelf()
+                    return START_NOT_STICKY
                 }
-                return START_NOT_STICKY
+                return START_STICKY
             }
-            ACTION_START, null -> {
+            ACTION_START -> {
+                setDesiredRunning(true)
                 startForegroundCompat(getString(R.string.notif_starting_server))
                 startServer(preservePort = false)
+                return START_STICKY
+            }
+            null -> {
+                // System START_STICKY restart after memory kill: always promote to foreground first,
+                // then verify desired_running synchronously before restoring the server on the same port.
+                startForegroundCompat(getString(R.string.notif_starting_server))
+                if (!isDesiredRunning()) {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val savedPort = getSavedDesiredPort().takeIf { it in 1024..65535 }
+                startServer(preservePort = savedPort != null, preservedPort = savedPort)
+                return START_STICKY
+            }
+            else -> {
+                return if (httpServer != null || isDesiredRunning()) START_STICKY else START_NOT_STICKY
             }
         }
-        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (isDesiredRunning() && httpServer != null) {
+            acquireLocks()
+            val text = if (ServerStateHolder.state.value.displayUrl != null) {
+                getString(R.string.notif_serving_active)
+            } else {
+                getString(R.string.notif_waiting_network)
+            }
+            startForegroundCompat(text)
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            super.onTimeout(startId, fgsType)
+        }
+        setDesiredRunning(false)
+        stopServerInternal()
+        ServerStateHolder.update {
+            it.copy(
+                status = ServerStatus.STOPPED,
+                certFingerprint = null,
+                sessionToken = null,
+                qrTokenExpiresAtMs = 0L,
+                activeConnections = 0,
+                activeSessions = 0,
+                onlineDevicesCount = 0,
+                errorMessage = getString(R.string.server_timeout_paused),
+            )
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -134,6 +202,27 @@ class ServerService : Service() {
         serviceScope.cancel()
         super.onDestroy()
     }
+
+    private fun serviceStatePrefs() =
+        applicationContext.getSharedPreferences(PREFS_SERVICE_STATE, Context.MODE_PRIVATE)
+
+    private fun setDesiredRunning(running: Boolean, port: Int? = null) {
+        runCatching {
+            val editor = serviceStatePrefs().edit().putBoolean(KEY_DESIRED_RUNNING, running)
+            if (!running) {
+                editor.remove(KEY_DESIRED_PORT)
+            } else if (port != null && port in 1024..65535) {
+                editor.putInt(KEY_DESIRED_PORT, port)
+            }
+            editor.commit()
+        }
+    }
+
+    private fun isDesiredRunning(): Boolean =
+        runCatching { serviceStatePrefs().getBoolean(KEY_DESIRED_RUNNING, false) }.getOrDefault(false)
+
+    private fun getSavedDesiredPort(): Int =
+        runCatching { serviceStatePrefs().getInt(KEY_DESIRED_PORT, -1) }.getOrDefault(-1)
 
     private fun startForegroundCompat(subtitle: String) {
         val notification = buildNotification(subtitle)
@@ -280,6 +369,7 @@ class ServerService : Service() {
 
                 server.start()
                 httpServer = server
+                setDesiredRunning(true, port = server.actualPort)
                 acquireLocks()
 
                 ServerStateHolder.update { current ->
@@ -312,6 +402,7 @@ class ServerService : Service() {
                 updateNotification(notifText)
                 startHotspotIpMonitor()
             } catch (t: Throwable) {
+                setDesiredRunning(false)
                 stopServerInternal()
                 ServerStateHolder.update {
                     it.copy(
@@ -322,12 +413,14 @@ class ServerService : Service() {
                         errorMessage = t.message ?: "Unable to start server on port",
                     )
                 }
+                ServiceCompat.stopForeground(this@ServerService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
     }
 
     private fun stopServerAndSelf() {
+        setDesiredRunning(false)
         val lastPort = httpServer?.actualPort ?: ServerStateHolder.state.value.lastBoundPort
         stopServerInternal()
         serviceScope.launch {
@@ -387,6 +480,13 @@ class ServerService : Service() {
                     lastIps = currentIps
                     onNetChanged()
                 }
+                val now = System.currentTimeMillis()
+                if (wakeLock?.isHeld != true ||
+                    wifiLock?.isHeld != true ||
+                    now - lastWakeLockAcquireAtMs >= WAKELOCK_RENEW_INTERVAL_MS
+                ) {
+                    acquireLocks()
+                }
             }
         }
     }
@@ -394,8 +494,11 @@ class ServerService : Service() {
     private fun acquireLocks() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Servy::ServerWakeLock")
-                .apply { acquire(6L * 60 * 60 * 1000) }
+            val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Servy::ServerWakeLock").apply {
+                setReferenceCounted(false)
+            }.also { wakeLock = it }
+            wl.acquire(WAKELOCK_TIMEOUT_MS)
+            lastWakeLockAcquireAtMs = System.currentTimeMillis()
         }
         runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -405,7 +508,12 @@ class ServerService : Service() {
                 @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wifiLock = wm.createWifiLock(mode, "Servy::WifiLock").apply { acquire() }
+            val wfl = wifiLock ?: wm.createWifiLock(mode, "Servy::WifiLock").apply {
+                setReferenceCounted(false)
+            }.also { wifiLock = it }
+            if (!wfl.isHeld) {
+                wfl.acquire()
+            }
         }
     }
 
@@ -413,6 +521,7 @@ class ServerService : Service() {
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
             wakeLock = null
+            lastWakeLockAcquireAtMs = 0L
         }
         runCatching {
             if (wifiLock?.isHeld == true) wifiLock?.release()

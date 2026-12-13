@@ -3427,4 +3427,50 @@ class SteelDropServerTest {
         val items = com.example.ui.buildHomeRecentSharedItems(settings, quickShareCount = 2)
         assertEquals(listOf("Newest.mp4", "FolderA", "Older.mkv", "Quick Share"), items.map { it.name })
     }
+
+    @Test
+    fun `background health state toggles protection banner visibility accurately`() {
+        val prevState = com.example.service.ServerStateHolder.state.value
+        try {
+            assertFalse(
+                com.example.ui.needsBackgroundProtectionBanner(
+                    hasNotificationPermission = true,
+                    isIgnoringBatteryOptimizations = true,
+                )
+            )
+            assertTrue(
+                com.example.ui.needsBackgroundProtectionBanner(
+                    hasNotificationPermission = false,
+                    isIgnoringBatteryOptimizations = true,
+                )
+            )
+            assertTrue(
+                com.example.ui.needsBackgroundProtectionBanner(
+                    hasNotificationPermission = true,
+                    isIgnoringBatteryOptimizations = false,
+                )
+            )
+
+            com.example.service.ServerStateHolder.updateBackgroundHealth(
+                isIgnoringBatteryOptimizations = false,
+                hasNotificationPermission = true,
+            )
+            val restricted = com.example.service.ServerStateHolder.state.value
+            assertFalse(restricted.isIgnoringBatteryOptimizations)
+            assertTrue(restricted.hasNotificationPermission)
+
+            com.example.service.ServerStateHolder.updateBackgroundHealth(
+                isIgnoringBatteryOptimizations = true,
+                hasNotificationPermission = true,
+            )
+            val unrestricted = com.example.service.ServerStateHolder.state.value
+            assertTrue(unrestricted.isIgnoringBatteryOptimizations)
+            assertTrue(unrestricted.hasNotificationPermission)
+        } finally {
+            com.example.service.ServerStateHolder.updateBackgroundHealth(
+                isIgnoringBatteryOptimizations = prevState.isIgnoringBatteryOptimizations,
+                hasNotificationPermission = prevState.hasNotificationPermission,
+            )
+        }
+    }
 }
