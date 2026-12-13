@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Refresh
@@ -542,7 +543,8 @@ fun SettingsScreen(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                            val bgNeedsAttention = !hasNotificationPermission || !isIgnoringBatteryOptimizations
+                            val batteryNeedsAttention = !isIgnoringBatteryOptimizations
+                            val notifNeedsAttention = !hasNotificationPermission
                             val bgHint = stringResource(R.string.bg_tip_unrestricted)
                             Row(
                                 modifier = Modifier
@@ -559,13 +561,13 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Icon(
-                                        imageVector = when {
-                                            !hasNotificationPermission -> Icons.Outlined.NotificationsOff
-                                            !isIgnoringBatteryOptimizations -> Icons.Outlined.BatteryAlert
-                                            else -> Icons.Outlined.BatteryChargingFull
+                                        imageVector = if (batteryNeedsAttention) {
+                                            Icons.Outlined.BatteryAlert
+                                        } else {
+                                            Icons.Outlined.BatteryChargingFull
                                         },
                                         contentDescription = null,
-                                        tint = if (bgNeedsAttention) {
+                                        tint = if (batteryNeedsAttention) {
                                             MaterialTheme.colorScheme.tertiary
                                         } else {
                                             MaterialTheme.colorScheme.primary
@@ -573,17 +575,17 @@ fun SettingsScreen(
                                     )
                                     Column {
                                         Text(
-                                            text = "Keep Running When Locked",
+                                            text = "Background Battery",
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = when {
-                                                !hasNotificationPermission -> "Notifications blocked · allow in App Info"
-                                                !isIgnoringBatteryOptimizations -> "Battery optimized · set to Unrestricted"
-                                                else -> "Unrestricted · stays active across apps & lock screen"
+                                            text = if (batteryNeedsAttention) {
+                                                "Battery optimized · tap Configure and select Unrestricted"
+                                            } else {
+                                                "Unrestricted · stays active across apps & lock screen"
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (bgNeedsAttention) {
+                                            color = if (batteryNeedsAttention) {
                                                 MaterialTheme.colorScheme.tertiary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -593,21 +595,82 @@ fun SettingsScreen(
                                 }
                                 TextButton(
                                     onClick = {
-                                        openAppBatterySettings(context)
-                                        if (bgNeedsAttention) {
-                                            val msg = if (!hasNotificationPermission) {
-                                                "Enable Notifications in App Info"
-                                            } else {
-                                                bgHint
-                                            }
-                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        DeviceSettingsNavigator.openAppBatterySettings(context)
+                                        if (batteryNeedsAttention) {
+                                            scope.launch { snackbarHostState.showSnackbar(bgHint) }
                                         }
                                     },
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("battery_settings_button"),
                                 ) {
-                                    Text(if (bgNeedsAttention) "Configure" else "Manage")
+                                    Text(if (batteryNeedsAttention) "Configure" else "Manage")
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notification_settings_row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (notifNeedsAttention) {
+                                            Icons.Outlined.NotificationsOff
+                                        } else {
+                                            Icons.Outlined.NotificationsActive
+                                        },
+                                        contentDescription = null,
+                                        tint = if (notifNeedsAttention) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Notifications",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            text = if (notifNeedsAttention) {
+                                                "Blocked · allow notifications so Android keeps server alive"
+                                            } else {
+                                                "Allowed · foreground server notification enabled"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (notifNeedsAttention) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        DeviceSettingsNavigator.openAppNotificationSettings(context)
+                                        if (notifNeedsAttention) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Turn on Allow notifications for Servy")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("notification_settings_button"),
+                                ) {
+                                    Text(if (notifNeedsAttention) "Allow" else "Manage")
                                 }
                             }
 

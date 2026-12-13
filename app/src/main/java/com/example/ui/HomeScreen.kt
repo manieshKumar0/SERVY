@@ -5,11 +5,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.core.net.toUri
-import android.provider.Settings
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -169,21 +167,23 @@ fun HomeScreen(
                         }
                     },
                     onOpenHotspotSettings = {
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                        }.onFailure {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-                        }
+                        DeviceSettingsNavigator.openHotspotSettings(context)
+                    },
+                    onOpenWifiSettings = {
+                        DeviceSettingsNavigator.openWifiSettings(context)
                     },
                     onFixBackgroundProtection = {
-                        openAppBatterySettings(context)
-                        val hint = if (!uiState.server.hasNotificationPermission) {
-                            "Enable Notifications in App Info to keep Servy running"
+                        if (!uiState.server.hasNotificationPermission) {
+                            DeviceSettingsNavigator.openAppNotificationSettings(context)
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Turn on Allow notifications for Servy")
+                            }
                         } else {
-                            context.getString(R.string.bg_tip_unrestricted)
-                        }
-                        coroutineScope.launch {
-                            snackbarHostState.showSnackbar(hint)
+                            DeviceSettingsNavigator.openAppBatterySettings(context)
+                            val hint = context.getString(R.string.bg_tip_unrestricted)
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar(hint)
+                            }
                         }
                     },
                 )
@@ -218,6 +218,7 @@ private fun ServerControlCard(
     onCopyText: (String, String) -> Unit,
     onOpenBrowser: (String) -> Unit,
     onOpenHotspotSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
     onFixBackgroundProtection: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -370,11 +371,28 @@ private fun ServerControlCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(
-                        onClick = onOpenHotspotSettings,
-                        contentPadding = PaddingValues(0.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Open Network Settings")
+                        TextButton(
+                            onClick = onOpenHotspotSettings,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_hotspot_settings_button"),
+                        ) {
+                            Text("Hotspot Settings")
+                        }
+                        TextButton(
+                            onClick = onOpenWifiSettings,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_wifi_settings_button"),
+                        ) {
+                            Text("Wi-Fi Settings")
+                        }
                     }
                 }
             }
@@ -987,15 +1005,5 @@ internal fun needsBackgroundProtectionBanner(
 ): Boolean = !hasNotificationPermission || !isIgnoringBatteryOptimizations
 
 internal fun openAppBatterySettings(context: Context) {
-    val appDetailsIntent = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.fromParts("package", context.packageName, null),
-    )
-    runCatching {
-        context.startActivity(appDetailsIntent)
-    }.onFailure {
-        runCatching {
-            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }
-    }
+    DeviceSettingsNavigator.openAppBatterySettings(context)
 }

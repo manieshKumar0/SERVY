@@ -3544,5 +3544,61 @@ class SteelDropServerTest {
         val dirPickerIdx = pickBtnSection.indexOf("window.showDirectoryPicker")
         assertTrue(saveFileIdx in 0 until dirPickerIdx)
     }
+
+    @Test
+    fun `device settings navigator targets direct hotspot, notification, and battery optimization screens before generic fallbacks`() {
+        val hotspotSpecs = com.example.ui.DeviceSettingsNavigator.hotspotSettingsSpecs()
+        val firstWirelessIdx = hotspotSpecs.indexOfFirst { it.action == android.provider.Settings.ACTION_WIRELESS_SETTINGS }
+        val firstTetherIdx = hotspotSpecs.indexOfFirst {
+            it.action == "android.settings.WIFI_AP_SETTINGS" ||
+                it.action == "android.settings.TETHER_SETTINGS" ||
+                (it.className?.contains("Tether", ignoreCase = true) == true) ||
+                (it.className?.contains("WifiAp", ignoreCase = true) == true)
+        }
+        assertTrue(firstTetherIdx in 0 until firstWirelessIdx)
+
+        val wifiSpecs = com.example.ui.DeviceSettingsNavigator.wifiSettingsSpecs()
+        assertEquals(android.provider.Settings.ACTION_WIFI_SETTINGS, wifiSpecs.first().action)
+
+        val notifSpecsOPlus = com.example.ui.DeviceSettingsNavigator.notificationSettingsSpecs(
+            packageName = "com.aistudio.steeldrop.k7m2xp",
+            uid = 10420,
+            sdkInt = android.os.Build.VERSION_CODES.TIRAMISU,
+        )
+        assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS, notifSpecsOPlus.first().action)
+        assertEquals(
+            "com.aistudio.steeldrop.k7m2xp",
+            notifSpecsOPlus.first().extras[android.provider.Settings.EXTRA_APP_PACKAGE],
+        )
+        val notifFallbackIdx = notifSpecsOPlus.indexOfFirst {
+            it.action == android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        }
+        assertTrue(notifFallbackIdx > 0)
+
+        val genericBatterySpecs = com.example.ui.DeviceSettingsNavigator.batterySettingsSpecs(
+            packageName = "com.aistudio.steeldrop.k7m2xp",
+            manufacturer = "Google",
+            brand = "google",
+        )
+        val ignoreBatteryIdx = genericBatterySpecs.indexOfFirst {
+            it.action == android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+        }
+        val appDetailsIdx = genericBatterySpecs.indexOfFirst {
+            it.action == android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        }
+        assertEquals(0, ignoreBatteryIdx)
+        assertTrue(ignoreBatteryIdx < appDetailsIdx)
+
+        val xiaomiBatterySpecs = com.example.ui.DeviceSettingsNavigator.batterySettingsSpecs(
+            packageName = "com.aistudio.steeldrop.k7m2xp",
+            appLabel = "Servy",
+            manufacturer = "Xiaomi",
+            brand = "Redmi",
+        )
+        assertEquals("com.miui.powerkeeper", xiaomiBatterySpecs.first().packageName)
+        assertEquals("com.miui.powerkeeper.ui.HiddenAppsConfigActivity", xiaomiBatterySpecs.first().className)
+        assertEquals("com.aistudio.steeldrop.k7m2xp", xiaomiBatterySpecs.first().extras["package_name"])
+    }
 }
+
 

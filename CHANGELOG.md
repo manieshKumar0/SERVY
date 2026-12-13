@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.3] - 2026-12-13
+
+**Build `#16`** — Direct Android Settings deep links for Hotspot, Notifications, and Background Battery.
+
+### Changed
+- **Direct Hotspot & Wi-Fi Shortcuts (`HomeScreen`):** Added `DeviceSettingsNavigator` and replaced generic `ACTION_WIRELESS_SETTINGS` with direct Hotspot & Tethering (`WIFI_AP_SETTINGS`, `TETHER_SETTINGS`, AOSP/OneUI/MIUI/ColorOS `TetherSettingsActivity`) and dedicated **Hotspot Settings** + **Wi-Fi Settings** actions when offline.
+- **Direct Notifications & Background Battery Settings (`HomeScreen` & `SettingsScreen`):** Split background protection in Settings into separate **Background Battery** (opens Battery Optimization / MIUI per-app battery saver directly instead of App Info) and **Notifications** (`ACTION_APP_NOTIFICATION_SETTINGS` for Servy directly), and routed the Home banner `Fix` button straight to Notifications when blocked or Battery Optimization when restricted.
+
+---
+
 ## [1.1.2] - 2026-12-13
 
 **Build `#15`** — Centered Servy container dialogs & cleaner browser save-location prompting.
