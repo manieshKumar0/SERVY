@@ -10,6 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.2] - 2026-12-13
+
+**Build `#15`** — Centered Servy container dialogs & cleaner browser save-location prompting.
+
+### Changed
+- **Download Save Picker Priority:** Updated the download confirmation dialog (`dlConfirmModal`) to prioritize `window.showSaveFilePicker` over `window.showDirectoryPicker({ mode: 'readwrite' })`, avoiding Chromium's top-center `"Allow this site to edit files?"` folder-permission bubble during file downloads.
+- **Unified Centered Modal Containers:** Standardized all Servy web modals (`webSettingsModal`, `promptModal`, `noticeModal`, `dlConfirmModal`) with `.modal-backdrop.modal-center`, responsive viewport clamping, subtle entrance animation, close buttons, backdrop dismissal, and `Escape` key handling.
+
+### Fixed
+- **Browser-Default `alert()` Popups Removed:** Replaced native browser `alert()` calls in Multi-Device Hub controls (`addNewDeviceTab`, `renameCurrentDevice`, `removeCurrentDevice`) with Servy's centered `#noticeModal` (`openNotice()`).
+
+---
+
 ## [1.1.1] - 2026-12-13
 
 **Build `#14`** — Real-time disk-write progress and instant native browser download streaming.

@@ -3522,4 +3522,27 @@ class SteelDropServerTest {
             server.close()
         }
     }
+
+    @Test
+    fun `web dashboard uses centered container modals instead of native browser popups and prefers save file picker`() {
+        val html = WebDashboardHtml.HTML
+        val nativePopupRegex = Regex("\\b(alert|confirm|prompt)\\s*\\(")
+        assertFalse(
+            "Found raw browser alert/confirm/prompt call in WebDashboardHtml",
+            nativePopupRegex.containsMatchIn(html),
+        )
+        assertTrue(html.contains(".modal-backdrop.modal-center"))
+        assertTrue(html.contains("id=\"noticeModal\""))
+        assertTrue(html.contains("function openNotice("))
+        assertTrue(html.contains("function openPrompt("))
+        assertTrue(html.contains("await openNotice('Unable to Add Device'"))
+
+        val pickBtnSectionStart = html.indexOf("el('dlPickFolderBtn').onclick")
+        assertTrue(pickBtnSectionStart > 0)
+        val pickBtnSection = html.substring(pickBtnSectionStart, (pickBtnSectionStart + 1200).coerceAtMost(html.length))
+        val saveFileIdx = pickBtnSection.indexOf("window.showSaveFilePicker")
+        val dirPickerIdx = pickBtnSection.indexOf("window.showDirectoryPicker")
+        assertTrue(saveFileIdx in 0 until dirPickerIdx)
+    }
 }
+

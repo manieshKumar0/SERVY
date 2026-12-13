@@ -407,6 +407,13 @@ button {
   justify-content: center;
   padding: 12px;
 }
+.modal-backdrop.modal-center {
+  z-index: 70;
+  background: rgba(17, 20, 24, 0.54);
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
 .modal-bar {
   width: 100%;
   max-width: none;
@@ -951,16 +958,29 @@ html[data-theme="dark"] .lock-logo-dark { display: inline-block; }
 .err-text { color: var(--danger); font-size: 12px; margin-bottom: 10px; }
 
 .dialog-card {
-  width: 100%;
-  max-width: 400px;
+  width: min(100%, 420px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  margin: auto;
   background: var(--white);
   border: 1px solid var(--s200);
   border-radius: 16px;
-  padding: 20px;
+  padding: 22px;
   color: var(--s800);
-  box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.34);
+  animation: dialogPopIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes dialogPopIn {
+  from { opacity: 0; transform: scale(0.96) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 .dialog-card h3 { font-size: 16px; margin-bottom: 10px; }
+.dialog-body {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--s600);
+  margin-bottom: 18px;
+}
 .dialog-input {
   width: 100%;
   height: 40px;
@@ -1877,7 +1897,7 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
   <button id="audioClose" class="modal-btn" style="padding:0 8px;">&times;</button>
 </div>
 
-<div id="webSettingsModal" class="modal-backdrop hidden" style="background:rgba(17,20,24,0.52);align-items:center;">
+<div id="webSettingsModal" class="modal-backdrop modal-center hidden" role="dialog" aria-modal="true" aria-label="Servy Web Settings">
   <div class="dialog-card">
     <div class="settings-head">
       <h3 style="margin:0;">Servy Web Settings</h3>
@@ -1951,18 +1971,34 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
   </div>
 </div>
 
-<div id="promptModal" class="modal-backdrop hidden" style="background:rgba(17,20,24,0.45);align-items:center;">
+<div id="promptModal" class="modal-backdrop modal-center hidden" role="dialog" aria-modal="true" aria-labelledby="promptTitle">
   <div class="dialog-card">
-    <h3 id="promptTitle"></h3>
+    <div class="settings-head" style="margin-bottom:10px;">
+      <h3 id="promptTitle" style="margin:0;"></h3>
+      <button id="promptClose" class="btn-icon" type="button" title="Close" style="width:30px;height:30px;">&times;</button>
+    </div>
     <input id="promptInput" class="dialog-input" type="text">
     <div class="dialog-actions">
-      <button id="promptCancel" class="btn btn-soft">Cancel</button>
-      <button id="promptOk" class="btn btn-primary">Confirm</button>
+      <button id="promptCancel" class="btn btn-soft" type="button">Cancel</button>
+      <button id="promptOk" class="btn btn-primary" type="button">Confirm</button>
     </div>
   </div>
 </div>
 
-<div id="dlConfirmModal" class="modal-backdrop hidden" style="background:rgba(17,20,24,0.55);align-items:center;">
+<div id="noticeModal" class="modal-backdrop modal-center hidden" role="dialog" aria-modal="true" aria-labelledby="noticeTitle">
+  <div class="dialog-card">
+    <div class="settings-head" style="margin-bottom:10px;">
+      <h3 id="noticeTitle" style="margin:0;">Notice</h3>
+      <button id="noticeClose" class="btn-icon" type="button" title="Close" style="width:30px;height:30px;">&times;</button>
+    </div>
+    <p id="noticeBody" class="dialog-body"></p>
+    <div class="dialog-actions">
+      <button id="noticeOk" class="btn btn-primary" type="button">OK</button>
+    </div>
+  </div>
+</div>
+
+<div id="dlConfirmModal" class="modal-backdrop modal-center hidden" role="dialog" aria-modal="true" aria-label="Choose Save Location and Confirm">
   <div class="dialog-card dl-confirm-card">
     <div class="settings-head" style="margin-bottom:10px;">
       <h3 style="margin:0;">Choose Save Location &amp; Confirm</h3>
@@ -3046,27 +3082,31 @@ function renderTransfersPage(forceRebuild = false) {
 function updateDlConfirmUi() {
   const p = state.pendingDl;
   if (!p) return;
-  const hasDirPicker = typeof window.showDirectoryPicker === 'function';
   const hasFilePicker = typeof window.showSaveFilePicker === 'function';
+  const hasDirPicker = typeof window.showDirectoryPicker === 'function';
 
   const pickBtn = el('dlPickFolderBtn');
   if (p.pickedFileHandle) {
     el('dlLocDisplay').textContent = 'Selected file: ' + p.pickedFileHandle.name;
-    el('dlLocNote').textContent = 'Servy will write chunks directly to this exact file on disk.';
-    pickBtn.textContent = 'Change...';
-  } else if (state.savedDirHandle && !p.item.isDirectory) {
+    el('dlLocNote').textContent = 'Servy will stream chunks straight into this file on disk.';
+    pickBtn.textContent = 'Change Location';
+  } else if (!hasFilePicker && state.savedDirHandle && !p.item.isDirectory) {
     el('dlLocDisplay').textContent = 'Folder: ' + state.savedDirHandle.name;
     el('dlLocNote').textContent = 'Confirmed transfers stream straight into this folder on disk (zero RAM buffer).';
     pickBtn.textContent = 'Change Folder';
-  } else if (hasDirPicker || hasFilePicker) {
-    el('dlLocDisplay').textContent = 'Choose save location on Confirm';
-    el('dlLocNote').textContent = 'Click "Choose Folder" to remember a destination folder, or click Confirm to pick where to save.';
-    pickBtn.textContent = hasDirPicker ? 'Choose Folder' : 'Pick Location';
+  } else if (hasFilePicker) {
+    el('dlLocDisplay').textContent = 'Choose save path on Confirm';
+    el('dlLocNote').textContent = 'Click "Choose Location" now or click Confirm & Download to pick where to save.';
+    pickBtn.textContent = 'Choose Location';
+  } else if (hasDirPicker) {
+    el('dlLocDisplay').textContent = 'Choose save folder on Confirm';
+    el('dlLocNote').textContent = 'Click "Choose Folder" to pick a destination folder.';
+    pickBtn.textContent = 'Choose Folder';
   } else {
     el('dlLocDisplay').textContent = 'Default Downloads Folder';
     el('dlLocNote').textContent = !window.isSecureContext
-      ? 'Folder picker requires HTTPS. 6-Stream Turbo runs inside Transfers and saves cleanly upon completion.'
-      : 'Custom folder picker is disabled in this browser. 6-Stream Turbo runs inside Transfers and saves cleanly upon completion.';
+      ? 'Location picker requires HTTPS. Direct download runs cleanly without buffering.'
+      : 'Custom location picker is disabled in this browser. Direct download saves cleanly to Downloads.';
     pickBtn.textContent = 'About Location';
   }
 }
@@ -3086,7 +3126,17 @@ el('dlPickFolderBtn').onclick = async () => {
   const p = state.pendingDl;
   if (!p) return;
   const chosenName = el('dlSaveNameInput').value.trim() || p.defaultName;
-  if (typeof window.showDirectoryPicker === 'function') {
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      p.pickedFileHandle = await window.showSaveFilePicker({ suggestedName: chosenName });
+      state.savedDirHandle = null;
+      updateDlConfirmUi();
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        el('dlLocNote').textContent = 'Save location picker could not be opened: ' + err.message;
+      }
+    }
+  } else if (typeof window.showDirectoryPicker === 'function') {
     try {
       const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
       state.savedDirHandle = dirHandle;
@@ -3097,19 +3147,10 @@ el('dlPickFolderBtn').onclick = async () => {
         el('dlLocNote').textContent = 'Folder access could not be opened: ' + err.message;
       }
     }
-  } else if (typeof window.showSaveFilePicker === 'function') {
-    try {
-      p.pickedFileHandle = await window.showSaveFilePicker({ suggestedName: chosenName });
-      updateDlConfirmUi();
-    } catch (err) {
-      if (err && err.name !== 'AbortError') {
-        el('dlLocNote').textContent = 'Save location picker could not be opened: ' + err.message;
-      }
-    }
   } else {
     el('dlLocNote').textContent = !window.isSecureContext
-      ? 'Browsers require HTTPS (or Chrome/Edge with File System Access enabled) to pick arbitrary OS folders. On HTTP or Brave default, files save to Downloads after 6-Stream Turbo finishes.'
-      : 'Brave disables showSaveFilePicker by default (brave://flags/#file-system-access-api). Downloads automatically go to your Downloads folder after 6-Stream Turbo completes.';
+      ? 'Browsers require HTTPS (or Chrome/Edge with File System Access enabled) to pick arbitrary OS folders. On HTTP or Brave default, files save directly to Downloads.'
+      : 'Brave disables showSaveFilePicker by default (brave://flags/#file-system-access-api). Downloads automatically stream to your Downloads folder.';
   }
 };
 
@@ -3144,18 +3185,17 @@ el('dlConfirmStart').onclick = async () => {
   let fileHandle = p.pickedFileHandle || null;
 
   if (!fileHandle) {
-    if (state.savedDirHandle && !item.isDirectory) {
-      try {
-        fileHandle = await state.savedDirHandle.getFileHandle(chosenName, { create: true });
-      } catch (_) {
-        state.savedDirHandle = null;
-      }
-    }
-    if (!fileHandle && typeof window.showSaveFilePicker === 'function') {
+    if (typeof window.showSaveFilePicker === 'function') {
       try {
         fileHandle = await window.showSaveFilePicker({ suggestedName: chosenName });
       } catch (err) {
         if (err && err.name === 'AbortError') return;
+      }
+    } else if (state.savedDirHandle && !item.isDirectory) {
+      try {
+        fileHandle = await state.savedDirHandle.getFileHandle(chosenName, { create: true });
+      } catch (_) {
+        state.savedDirHandle = null;
       }
     }
   }
@@ -5861,6 +5901,16 @@ el('audioNext').onclick = () => playAudioAt(state.audioIdx + 1);
 el('audioClose').onclick = () => { el('audioEl').pause(); el('audioEl').src = ''; el('audioBar').classList.add('hidden'); };
 
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (!el('dlConfirmModal').classList.contains('hidden')) {
+      closeDlConfirmModal();
+      return;
+    }
+    if (!el('webSettingsModal').classList.contains('hidden')) {
+      el('webSettingsModal').classList.add('hidden');
+      return;
+    }
+  }
   if (el('mediaModal').classList.contains('hidden')) return;
   const v = el('vlcVideo');
   if (e.key === 'Escape') { el('modalClose').click(); return; }
@@ -5909,15 +5959,62 @@ function openPrompt(title, defaultValue) {
     el('promptModal').classList.remove('hidden');
     el('promptInput').focus();
     el('promptInput').select();
+    let settled = false;
     const done = val => {
+      if (settled) return;
+      settled = true;
       el('promptModal').classList.add('hidden');
+      window.removeEventListener('keydown', onKey);
       resolve(val);
     };
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        done(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
     el('promptCancel').onclick = () => done(null);
+    el('promptClose').onclick = () => done(null);
+    el('promptModal').onclick = e => {
+      if (e.target === el('promptModal')) done(null);
+    };
     el('promptOk').onclick = () => done(el('promptInput').value.trim());
     el('promptInput').onkeydown = e => {
-      if (e.key === 'Enter') done(el('promptInput').value.trim());
-      if (e.key === 'Escape') done(null);
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        done(el('promptInput').value.trim());
+      }
+    };
+  });
+}
+
+function openNotice(title, message, okLabel) {
+  return new Promise(resolve => {
+    el('noticeTitle').textContent = title || 'Notice';
+    el('noticeBody').textContent = message || '';
+    el('noticeOk').textContent = okLabel || 'OK';
+    el('noticeModal').classList.remove('hidden');
+    el('noticeOk').focus();
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      el('noticeModal').classList.add('hidden');
+      window.removeEventListener('keydown', onKey);
+      resolve();
+    };
+    const onKey = e => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        e.preventDefault();
+        done();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    el('noticeOk').onclick = done;
+    el('noticeClose').onclick = done;
+    el('noticeModal').onclick = e => {
+      if (e.target === el('noticeModal')) done();
     };
   });
 }
@@ -6891,7 +6988,7 @@ async function addNewDeviceTab() {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.device) {
-    alert(data.error || 'Unable to add device tab');
+    await openNotice('Unable to Add Device', data.error || 'Unable to add device tab.');
     return;
   }
   if (data.hostSecret) {
@@ -6914,7 +7011,7 @@ async function renameCurrentDevice(dev) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert(err.error || 'Unable to rename device');
+    await openNotice('Unable to Rename Device', err.error || 'Unable to rename device.');
     return;
   }
   await refreshDevices(false);
@@ -6931,7 +7028,7 @@ async function removeCurrentDevice(dev) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert(err.error || 'Unable to remove device');
+    await openNotice('Unable to Remove Device', err.error || 'Unable to remove device.');
     return;
   }
   localStorage.removeItem('servy_host_secret_' + dev.id);

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.steeldrop.k7m2xp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "1.1.1"
+    versionCode = 15
+    versionName = "1.1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
