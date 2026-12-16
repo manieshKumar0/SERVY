@@ -306,11 +306,11 @@ class LocalHttpServer(
             rawSocket.tcpNoDelay = true
             runCatching {
                 rawSocket.sendBufferSize = 4 * 1024 * 1024
-                rawSocket.receiveBufferSize = 2 * 1024 * 1024
+                rawSocket.receiveBufferSize = 4 * 1024 * 1024
             }
 
             val rawIn = rawSocket.getInputStream()
-            val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 512 * 1024)
+            val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 1024 * 1024)
             if (config.encrypted && config.tlsIdentity != null) {
                 val firstByte = rawIn.read()
                 if (firstByte == -1) return
@@ -327,7 +327,7 @@ class LocalHttpServer(
                     channel.handshake()
                     val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                     serveConnection(
-                        BufferedInputStream(channel.inputStream, 64 * 1024),
+                        BufferedInputStream(channel.inputStream, 512 * 1024),
                         channel.outputStream,
                         clientIp,
                         isTls = true,
@@ -348,7 +348,7 @@ class LocalHttpServer(
                 rawSocket.soTimeout = 35_000
                 val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                 serveConnection(
-                    BufferedInputStream(rawIn, 64 * 1024),
+                    BufferedInputStream(rawIn, 512 * 1024),
                     rawOut,
                     clientIp,
                     isTls = false,
@@ -441,6 +441,7 @@ class LocalHttpServer(
                 input = input,
                 output = output,
                 clientIp = clientIp,
+                clientLabel = clientLabel,
                 isTls = isTls,
                 socketChannel = socketChannel,
                 setSocketTimeoutMs = setSocketTimeoutMs,
@@ -459,11 +460,11 @@ class LocalHttpServer(
         input: BufferedInputStream,
         output: OutputStream,
         clientIp: String,
+        clientLabel: String = parseClientLabel(headers["user-agent"]),
         isTls: Boolean,
         socketChannel: SocketChannel?,
         setSocketTimeoutMs: (Int) -> Unit,
     ): Boolean {
-        val clientLabel = parseClientLabel(headers["user-agent"])
         val rawContentLength = headers["content-length"]?.trim()
         val contentLength = if (rawContentLength != null) {
             val parsed = rawContentLength.toLongOrNull()
@@ -827,31 +828,36 @@ class LocalHttpServer(
                     return !isChunked
                 }
                 val contentType = headers["content-type"].orEmpty()
-                if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
-                    handleMultipartUpload(targetDir, contentType, contentLength, isChunked, input, output, clientIp, clientLabel)
-                } else {
-                    val rawName = query["name"]
-                        ?: headers["x-file-name"]?.let { decodeUrl(it) }
-                        ?: "upload_${System.currentTimeMillis()}"
-                    val uploadInput: InputStream = if (isChunked) ChunkedInputStream(input) else input
-                    val expectedLen = if (isChunked) -1L else contentLength
-                    val res = storage.saveUploadedFile(
-                        parentVirtualPath = targetDir,
-                        rawFileName = rawName,
-                        input = uploadInput,
-                        contentLength = expectedLen,
-                    )
-                    if (res.isSuccess) {
-                        val entry = res.getOrThrow()
-                        onBytesTransferred(entry.size)
-                        recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
-                        writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
-                        true
+                setSocketTimeoutMs(60_000)
+                try {
+                    if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
+                        handleMultipartUpload(targetDir, contentType, contentLength, isChunked, input, output, clientIp, clientLabel)
                     } else {
-                        if (!isChunked) drainBody(input, contentLength)
-                        writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Upload failed")))
-                        !isChunked
+                        val rawName = query["name"]
+                            ?: headers["x-file-name"]?.let { decodeUrl(it) }
+                            ?: "upload_${System.currentTimeMillis()}"
+                        val uploadInput: InputStream = if (isChunked) ChunkedInputStream(input) else input
+                        val expectedLen = if (isChunked) -1L else contentLength
+                        val res = storage.saveUploadedFile(
+                            parentVirtualPath = targetDir,
+                            rawFileName = rawName,
+                            input = uploadInput,
+                            contentLength = expectedLen,
+                        )
+                        if (res.isSuccess) {
+                            val entry = res.getOrThrow()
+                            onBytesTransferred(entry.size)
+                            recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
+                            writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
+                            true
+                        } else {
+                            if (!isChunked) drainBody(input, contentLength)
+                            writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Upload failed")))
+                            !isChunked
+                        }
                     }
+                } finally {
+                    setSocketTimeoutMs(35_000)
                 }
             }
 
@@ -1049,7 +1055,11 @@ class LocalHttpServer(
                                 }
                             } catch (t: Throwable) {
                                 if (t is java.nio.channels.ClosedChannelException ||
-                                    (t is java.io.IOException && t.message?.contains("Broken pipe", ignoreCase = true) == true)
+                                    t is java.net.SocketException ||
+                                    (t is java.io.IOException && (
+                                        t.message?.contains("Broken pipe", ignoreCase = true) == true ||
+                                            t.message?.contains("Connection reset", ignoreCase = true) == true
+                                        ))
                                 ) {
                                     throw t
                                 }
@@ -1103,6 +1113,7 @@ class LocalHttpServer(
                                 }
                             }
                         }
+                        var completedCleanly = false
                         try {
                             while (remaining > 0L) {
                                 val chunk = readyQueue.take()
@@ -1119,15 +1130,21 @@ class LocalHttpServer(
                                 if (chunk.data.size == BUFFER_2M_SIZE) {
                                     freePool.offer(chunk.data)
                                 }
-                                if (chunk.eof) break
+                                if (chunk.eof) {
+                                    completedCleanly = true
+                                    break
+                                }
                             }
+                            if (remaining <= 0L) completedCleanly = true
                         } finally {
                             canceled.set(true)
                             while (true) {
                                 val orphan = readyQueue.poll() ?: break
                                 returnBuffer2M(orphan.data)
                             }
-                            producer.cancel(true)
+                            if (!completedCleanly) {
+                                producer.cancel(true)
+                            }
                             runCatching { stream.close() }
                             while (true) {
                                 val unused = freePool.poll() ?: break
@@ -2522,7 +2539,8 @@ class LocalHttpServer(
             var pos = start
             var remaining = contentLen
             var batchedBytes = 0L
-            var nextFuture: java.util.concurrent.CompletableFuture<ByteArray?>? = null
+            data class QueuedSlab(val reqId: Int, val fut: java.util.concurrent.CompletableFuture<ByteArray?>)
+            val slabQueue = java.util.ArrayDeque<QueuedSlab>(3)
             try {
                 if (!asAttachment && parsedRange != null && contentLen <= 2L * 1024L * 1024L) {
                     // Route exact media probe/seek range through RemoteFileBlockCache so repeated
@@ -2561,41 +2579,58 @@ class LocalHttpServer(
                         }
                     }
                 } else {
-                    // Explicit attachment download: keep 2 MB double-buffered pipelining for peak speed
-                    val slabSize = 2L * 1024L * 1024L
-                    if (remaining > 0L) {
-                        val firstSlab = minOf(remaining, slabSize)
-                        nextFuture = session.readRangeAsync(filePath, pos, pos + firstSlab - 1L)
-                    }
-                    while (remaining > 0L && nextFuture != null) {
-                        val curFuture = nextFuture
-                        val curSlab = minOf(remaining, slabSize)
-                        val nextPos = pos + curSlab
-                        val nextRemaining = remaining - curSlab
-                        nextFuture = if (nextRemaining > 0L) {
-                            val nextSlab = minOf(nextRemaining, slabSize)
-                            session.readRangeAsync(filePath, nextPos, nextPos + nextSlab - 1L)
-                        } else {
-                            null
+                    // Explicit attachment download: sliding 4 MB 3-slab urgent pipelining (12 MB in flight)
+                    val slabSize = 4L * 1024L * 1024L
+                    val prefetchDepth = 3
+                    val targetEnd = start + contentLen
+                    var prefetchPos = pos
+                    fun enqueuePrefetch() {
+                        while (slabQueue.size < prefetchDepth && prefetchPos < targetEnd) {
+                            val curSlab = minOf(targetEnd - prefetchPos, slabSize)
+                            val (reqId, fut) = session.readRangeAsyncWithId(
+                                filePath,
+                                prefetchPos,
+                                prefetchPos + curSlab - 1L,
+                                urgent = true,
+                            )
+                            slabQueue.addLast(QueuedSlab(reqId, fut))
+                            prefetchPos += curSlab
                         }
-
+                    }
+                    enqueuePrefetch()
+                    while (remaining > 0L && slabQueue.isNotEmpty()) {
+                        val head = slabQueue.removeFirst()
+                        enqueuePrefetch()
                         val bytes = runCatching {
-                            curFuture.get(25_000L, TimeUnit.MILLISECONDS)
-                        }.getOrNull() ?: throw IOException("Remote device stream interrupted")
+                            head.fut.get(25_000L, TimeUnit.MILLISECONDS)
+                        }.getOrNull() ?: run {
+                            head.fut.cancel(false)
+                            throw IOException("Remote device stream interrupted")
+                        }
                         if (bytes.isEmpty()) break
                         val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
                         output.write(bytes, 0, toWrite)
                         pos += toWrite
                         remaining -= toWrite
                         batchedBytes += toWrite
-                        if (batchedBytes >= 2L * 1024L * 1024L) {
+                        if (batchedBytes >= 4L * 1024L * 1024L) {
                             recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                             batchedBytes = 0L
                         }
                     }
                 }
             } finally {
-                nextFuture?.cancel(false)
+                if (slabQueue.isNotEmpty()) {
+                    val cancelIds = ArrayList<Int>(slabQueue.size)
+                    while (slabQueue.isNotEmpty()) {
+                        val q = slabQueue.removeFirst()
+                        q.fut.cancel(false)
+                        if (q.reqId > 0) cancelIds.add(q.reqId)
+                    }
+                    if (cancelIds.isNotEmpty()) {
+                        runCatching { session.cancelReadRequests(cancelIds) }
+                    }
+                }
                 if (batchedBytes > 0L) {
                     recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                 }
@@ -3487,7 +3522,13 @@ class LocalHttpServer(
         boundary: String,
     ) : InputStream() {
         private val marker = ("\r\n--$boundary").toByteArray(Charsets.ISO_8859_1)
-        private val buf = ByteArray(maxOf(64 * 1024, initialPrefix.size + marker.size + 1024))
+        private val badChar = IntArray(256) { marker.size }.apply {
+            for (i in 0 until marker.lastIndex) {
+                this[marker[i].toInt() and 0xFF] = marker.lastIndex - i
+            }
+        }
+        private val buf = ByteArray(maxOf(512 * 1024, initialPrefix.size + marker.size + 1024))
+        private var head = 0
         private var tail = 0
         private var eof = false
         private var foundMarker = false
@@ -3513,19 +3554,20 @@ class LocalHttpServer(
                     fillBuffer()
                     scanForMarker()
                 }
+                val avail = tail - head
                 val safeLimit = if (foundMarker || eof) {
-                    tail
+                    avail
                 } else {
-                    (tail - (marker.size - 1)).coerceAtLeast(0)
+                    (avail - (marker.size - 1)).coerceAtLeast(0)
                 }
                 if (safeLimit > 0) {
                     val toCopy = minOf(len, safeLimit)
-                    System.arraycopy(buf, 0, b, off, toCopy)
-                    val remaining = tail - toCopy
-                    if (remaining > 0) {
-                        System.arraycopy(buf, toCopy, buf, 0, remaining)
+                    System.arraycopy(buf, head, b, off, toCopy)
+                    head += toCopy
+                    if (head == tail) {
+                        head = 0
+                        tail = 0
                     }
-                    tail = remaining
                     return toCopy
                 }
                 if (foundMarker || eof) return -1
@@ -3533,6 +3575,15 @@ class LocalHttpServer(
         }
 
         private fun fillBuffer() {
+            if (eof) return
+            if (head > 0 && (buf.size - tail) < (buf.size / 2)) {
+                val avail = tail - head
+                if (avail > 0) {
+                    System.arraycopy(buf, head, buf, 0, avail)
+                }
+                head = 0
+                tail = avail
+            }
             while (!eof && tail < buf.size) {
                 val n = source.read(buf, tail, buf.size - tail)
                 if (n <= 0) {
@@ -3540,30 +3591,33 @@ class LocalHttpServer(
                     break
                 }
                 tail += n
-                if (tail >= marker.size) break
+                if (tail - head >= marker.size) break
             }
         }
 
         private fun scanForMarker() {
-            val idx = indexOfBytes(buf, tail, marker)
+            val idx = indexOfBytes(buf, head, tail, marker)
             if (idx >= 0) {
                 foundMarker = true
                 tail = idx
             }
         }
 
-        private fun indexOfBytes(haystack: ByteArray, limit: Int, needle: ByteArray): Int {
-            if (needle.isEmpty() || limit < needle.size) return -1
-            val lastStart = limit - needle.size
-            val first = needle[0]
-            var i = 0
-            while (i <= lastStart) {
-                if (haystack[i] == first) {
-                    var j = 1
-                    while (j < needle.size && haystack[i + j] == needle[j]) j++
-                    if (j == needle.size) return i
+        private fun indexOfBytes(haystack: ByteArray, start: Int, limit: Int, needle: ByteArray): Int {
+            val nLen = needle.size
+            if (nLen == 0 || limit - start < nLen) return -1
+            val lastIdx = nLen - 1
+            val lastByte = needle[lastIdx]
+            var i = start
+            val maxStart = limit - nLen
+            while (i <= maxStart) {
+                val c = haystack[i + lastIdx]
+                if (c == lastByte) {
+                    var j = lastIdx - 1
+                    while (j >= 0 && haystack[i + j] == needle[j]) j--
+                    if (j < 0) return i
                 }
-                i++
+                i += badChar[c.toInt() and 0xFF]
             }
             return -1
         }

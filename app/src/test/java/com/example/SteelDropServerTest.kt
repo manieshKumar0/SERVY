@@ -3810,7 +3810,138 @@ class SteelDropServerTest {
             com.example.ui.visibleActivitySectionsFor(com.example.ui.ActivityDetailSection.TRANSFERS),
         )
     }
+
+    @Test
+    fun `large file transfer optimizations pipeline 4MB urgent remote slabs, buffered 3MB+ uploads, and 16MB browser chunks`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("function getOptimalChunkSize("))
+        assertTrue(html.contains("16 * 1024 * 1024"))
+        assertTrue(html.contains("MAX_READY_BYTES = 128 * 1024 * 1024"))
+        assertTrue(html.contains("MAX_IN_FLIGHT_WRITES = 2"))
+        assertTrue(html.contains("id=\"dlConfirmDirectBtn\""))
+        assertTrue(html.contains("Completing disk write..."))
+
+        // 1. Verify large (>3 MB) raw & multipart uploads save cleanly via 2 MB BufferedOutputStream + BMH MultipartPartInputStream
+        val uploadDir = tempFolder.newFolder("large_upload_dir")
+        val remoteSourceSize = 9 * 1024 * 1024 + 512 * 1024 // 9.5 MB (> 2 slabs of 4 MB)
+        val remotePayload = ByteArray(remoteSourceSize) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+
+        val recordedSlabs = java.util.Collections.synchronizedList(mutableListOf<Triple<Long, Long, Boolean>>())
+        val registry = com.example.server.DeviceHubRegistry()
+        val regRes = registry.registerDevice("Laptop-Host", "laptop")
+        assertTrue(regRes is com.example.server.DeviceHubRegistry.RegisterResult.Ok)
+        val okReg = regRes as com.example.server.DeviceHubRegistry.RegisterResult.Ok
+
+        val remoteSession = object : com.example.server.RemoteHostSession {
+            override fun listDirectory(virtualPath: String) = Result.success(
+                com.example.server.RemoteListResult(
+                    path = virtualPath,
+                    entries = listOf(
+                        com.example.server.RemoteFileMeta(
+                            name = "movie-9mb.bin",
+                            path = "/Share/movie-9mb.bin",
+                            isDirectory = false,
+                            size = remotePayload.size.toLong(),
+                            lastModified = 1000L,
+                            mimeType = "application/octet-stream",
+                            mediaKind = "OTHER",
+                        )
+                    ),
+                )
+            )
+            override fun stat(virtualPath: String) =
+                if (virtualPath == "/Share/movie-9mb.bin") {
+                    com.example.server.RemoteFileMeta(
+                        name = "movie-9mb.bin",
+                        path = "/Share/movie-9mb.bin",
+                        isDirectory = false,
+                        size = remotePayload.size.toLong(),
+                        lastModified = 1000L,
+                        mimeType = "application/octet-stream",
+                        mediaKind = "OTHER",
+                    )
+                } else null
+            override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? =
+                remotePayload.copyOfRange(start.toInt(), endInclusive.toInt() + 1)
+            override fun readRangeAsyncWithId(
+                virtualPath: String,
+                start: Long,
+                endInclusive: Long,
+                urgent: Boolean,
+            ): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> {
+                recordedSlabs.add(Triple(start, endInclusive, urgent))
+                val slice = remotePayload.copyOfRange(start.toInt(), endInclusive.toInt() + 1)
+                return recordedSlabs.size to java.util.concurrent.CompletableFuture.completedFuture(slice)
+            }
+            override fun ping() = true
+            override fun close() {}
+        }
+        val attachRes = registry.attachHostSession(
+            deviceId = okReg.snapshot.id,
+            hostSecret = okReg.hostSecret,
+            roots = listOf("Share"),
+            session = remoteSession,
+        )
+        assertTrue(attachRes is com.example.server.DeviceHubRegistry.AttachResult.Ok)
+
+        val mount = StorageMount(id = "up1", name = "Uploads", rootDir = uploadDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = false,
+                passcode = "",
+                allowRemoteWrites = true,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            deviceRegistry = registry,
+        )
+        server.start()
+        try {
+            // Test A: Remote attachment download uses 4 MB slabs with urgent = true and preserves exact bytes
+            val remoteDlConn = URL("http://127.0.0.1:${server.actualPort}/api/d/${okReg.snapshot.id}/download?path=%2FShare%2Fmovie-9mb.bin")
+                .openConnection() as HttpURLConnection
+            assertEquals(200, remoteDlConn.responseCode)
+            val downloaded = remoteDlConn.inputStream.readBytes()
+            remoteDlConn.disconnect()
+            assertTrue("Downloaded 9.5 MB remote file bytes must match exactly", java.util.Arrays.equals(remotePayload, downloaded))
+            assertEquals(3, recordedSlabs.size)
+            assertTrue("All remote attachment slabs must use urgent = true", recordedSlabs.all { it.third })
+            assertEquals(4L * 1024L * 1024L, recordedSlabs[0].second - recordedSlabs[0].first + 1L)
+            assertEquals(4L * 1024L * 1024L, recordedSlabs[1].second - recordedSlabs[1].first + 1L)
+
+            // Test B: Multipart upload (>3.5 MB) preserves exact bytes via Boyer-Moore-Horspool boundary scanner
+            val upPayload = ByteArray(3 * 1024 * 1024 + 500_000) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+            val boundary = "ServyTestBoundaryXYZ987"
+            val headBytes = ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large_up.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+            val tailBytes = ("\r\n--$boundary--\r\n").toByteArray(Charsets.ISO_8859_1)
+            val upConn = URL("http://127.0.0.1:${server.actualPort}/api/upload?path=%2F")
+                .openConnection() as HttpURLConnection
+            upConn.requestMethod = "POST"
+            upConn.doOutput = true
+            upConn.setRequestProperty("Host", "127.0.0.1:${server.actualPort}")
+            upConn.setRequestProperty("Origin", "http://127.0.0.1:${server.actualPort}")
+            upConn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            upConn.setFixedLengthStreamingMode((headBytes.size + upPayload.size + tailBytes.size).toLong())
+            upConn.outputStream.use { os ->
+                os.write(headBytes)
+                os.write(upPayload)
+                os.write(tailBytes)
+            }
+            assertEquals(200, upConn.responseCode)
+            upConn.disconnect()
+
+            val savedFile = File(uploadDir, "large_up.bin")
+            assertTrue(savedFile.exists())
+            assertTrue("Uploaded 3.5 MB multipart file bytes must match exactly", java.util.Arrays.equals(upPayload, savedFile.readBytes()))
+        } finally {
+            server.close()
+        }
+    }
 }
+
 
 
 

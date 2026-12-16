@@ -48,9 +48,9 @@ class TlsStreamChannel(
     }
 
     private val wrapLock = Any()
-    private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(64 * 1024))
-    private var netOut: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(256 * 1024))
-    private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize.coerceAtLeast(64 * 1024))
+    private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(256 * 1024))
+    private var netOut: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(512 * 1024))
+    private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize.coerceAtLeast(256 * 1024))
     private val emptyBuf: ByteBuffer = ByteBuffer.allocate(0)
 
     init {

@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import com.example.data.AppSettings
+import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -15,6 +16,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.FileChannel
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -66,6 +68,7 @@ class VirtualStorage(
     private val getExcludedPaths = excludedPathsProvider
     private val writeLock = Any()
     private val safCacheLock = Any()
+    private val safQueryLocks = ConcurrentHashMap<String, Any>()
     private data class SafDirCacheEntry(val timestampMs: Long, val children: List<SafChild>)
     private data class SafTargetCacheEntry(val timestampMs: Long, val node: ResolvedTarget.SafNode)
     private val safDirCache = object : LinkedHashMap<String, SafDirCacheEntry>(64, 0.75f, true) {
@@ -462,7 +465,39 @@ class VirtualStorage(
             private var pfd: ParcelFileDescriptor? = null
             private var stream: InputStream? = null
 
+            private fun closeActive() {
+                runCatching { stream?.close() }
+                runCatching { pfd?.close() }
+                stream = null
+                pfd = null
+            }
+
+            override fun openFileChannel(offset: Long): FileChannel? {
+                closeActive()
+                val descriptor = cr.openFileDescriptor(uri, "r") ?: return null
+                val fis = FileInputStream(descriptor.fileDescriptor)
+                val ch = fis.channel
+                val seekable = runCatching {
+                    val sz = ch.size()
+                    if (sz > 0L) {
+                        if (offset > 0L) ch.position(offset)
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (!seekable) {
+                    runCatching { fis.close() }
+                    runCatching { descriptor.close() }
+                    return null
+                }
+                pfd = descriptor
+                stream = fis
+                return ch
+            }
+
             override fun openInputStream(offset: Long): InputStream {
+                closeActive()
                 val descriptor = cr.openFileDescriptor(uri, "r")
                 if (descriptor != null) {
                     pfd = descriptor
@@ -496,8 +531,7 @@ class VirtualStorage(
             }
 
             override fun close() {
-                runCatching { stream?.close() }
-                runCatching { pfd?.close() }
+                closeActive()
             }
         }
     }
@@ -622,8 +656,10 @@ class VirtualStorage(
                 val temp = File(resolved.file, ".upload_${System.nanoTime()}_$cleanName")
                 val target: File
                 try {
-                    FileOutputStream(temp).use { out ->
-                        copyBounded(input, out, contentLength, onProgress, spaceCheckDir = resolved.file)
+                    FileOutputStream(temp).use { rawOut ->
+                        BufferedOutputStream(rawOut, 2 * 1024 * 1024).use { out ->
+                            copyBounded(input, out, contentLength, onProgress, spaceCheckDir = resolved.file)
+                        }
                     }
                     synchronized(writeLock) {
                         target = uniqueLocalFile(resolved.file, cleanName)
@@ -664,8 +700,10 @@ class VirtualStorage(
                 }
                 var totalWritten = 0L
                 try {
-                    cr.openOutputStream(createdUri, "w")?.use { out ->
-                        totalWritten = copyBounded(input, out, contentLength, onProgress)
+                    cr.openOutputStream(createdUri, "w")?.use { rawOut ->
+                        BufferedOutputStream(rawOut, 2 * 1024 * 1024).use { out ->
+                            totalWritten = copyBounded(input, out, contentLength, onProgress)
+                        }
                     } ?: throw IOException("Could not open SAF output stream")
                 } catch (t: Throwable) {
                     runCatching { DocumentsContract.deleteDocument(cr, createdUri) }
@@ -960,7 +998,7 @@ class VirtualStorage(
         val nowMs = System.currentTimeMillis()
         synchronized(safCacheLock) {
             val cachedNode = safTargetCache[targetCacheKey]
-            if (cachedNode != null && (nowMs - cachedNode.timestampMs) <= 15_000L) {
+            if (cachedNode != null && (nowMs - cachedNode.timestampMs) <= 60_000L) {
                 return cachedNode.node
             }
         }
@@ -1018,54 +1056,64 @@ class VirtualStorage(
         val now = System.currentTimeMillis()
         synchronized(safCacheLock) {
             val cached = safDirCache[cacheKey]
-            if (cached != null && (now - cached.timestampMs) <= 15_000L) {
+            if (cached != null && (now - cached.timestampMs) <= 60_000L) {
                 return cached.children
             }
         }
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        val result = mutableListOf<SafChild>()
-        cr.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(idIdx) ?: continue
-                val name = cursor.getString(nameIdx) ?: continue
-                if (name.startsWith(".")) continue
-                val rawMime = cursor.getString(mimeIdx) ?: "application/octet-stream"
-                val isDir = rawMime == DocumentsContract.Document.MIME_TYPE_DIR
-                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                val resolvedMime = if (isDir) "inode/directory" else {
-                    if (rawMime == "application/octet-stream") MimeTypes.fromFileName(name) else rawMime
+        val keyLock = safQueryLocks.getOrPut(cacheKey) { Any() }
+        synchronized(keyLock) {
+            val nowLocked = System.currentTimeMillis()
+            synchronized(safCacheLock) {
+                val cached = safDirCache[cacheKey]
+                if (cached != null && (nowLocked - cached.timestampMs) <= 60_000L) {
+                    return cached.children
                 }
-                result.add(
-                    SafChild(
-                        docId = docId,
-                        docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
-                        name = name,
-                        isDirectory = isDir,
-                        size = size,
-                        lastModified = mod,
-                        mimeType = resolvedMime,
-                    )
-                )
             }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+            val result = mutableListOf<SafChild>()
+            cr.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val name = cursor.getString(nameIdx) ?: continue
+                    if (name.startsWith(".")) continue
+                    val rawMime = cursor.getString(mimeIdx) ?: "application/octet-stream"
+                    val isDir = rawMime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val resolvedMime = if (isDir) "inode/directory" else {
+                        if (rawMime == "application/octet-stream") MimeTypes.fromFileName(name) else rawMime
+                    }
+                    result.add(
+                        SafChild(
+                            docId = docId,
+                            docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
+                            name = name,
+                            isDirectory = isDir,
+                            size = size,
+                            lastModified = mod,
+                            mimeType = resolvedMime,
+                        )
+                    )
+                }
+            }
+            synchronized(safCacheLock) {
+                safDirCache[cacheKey] = SafDirCacheEntry(System.currentTimeMillis(), result)
+            }
+            return result
         }
-        synchronized(safCacheLock) {
-            safDirCache[cacheKey] = SafDirCacheEntry(System.currentTimeMillis(), result)
-        }
-        return result
     }
 
     private fun normalizedPrefix(segments: List<String>): String =
@@ -1106,7 +1154,7 @@ class VirtualStorage(
         onProgress: (Long) -> Unit,
         spaceCheckDir: File? = null,
     ): Long {
-        val buf = ByteArray(1024 * 1024)
+        val buf = ByteArray(2 * 1024 * 1024)
         var total = 0L
         var bytesSinceSpaceCheck = 0L
         while (contentLength < 0 || total < contentLength) {

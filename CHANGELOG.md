@@ -10,6 +10,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.1] - 2026-12-16
+
+**Build `#19`** — Sustained multi-gigabyte (8–10 GB+) LAN transfer throughput without mid-transfer pauses or 99.9% finalizing hangs.
+
+### Added
+- **Direct Stream Action in Download Dialog (`WebDashboardHtml`):** Added a **Direct Stream** button alongside **Confirm & Download** inside `#dlConfirmModal` so users saving huge files on Windows/Chromium can skip browser `.crswap` post-write security scanning at 100% whenever desired.
+- **Seekable SAF Zero-Copy Channel (`VirtualStorage`):** Implemented `openFileChannel()` on `openUriStreamHandle()` when a SAF `ParcelFileDescriptor` is backed by a seekable file, unlocking kernel `FileChannel.transferTo` on SAF mounts in HTTP mode with safe active-descriptor cleanup.
+
+### Changed
+- **Adaptive 16 MB Chunking & Byte-Budgeted Reorder Window (`WebDashboardHtml`):**
+  - Scaled browser multi-stream chunk size up to **16 MB** (`getOptimalChunkSize()`) for transfers `>= 2 GB`, cutting HTTP/TLS/SAF round trips by ~4x, and eliminated redundant intermediate `Uint8Array` coalescing copies for chunks `>= 2 MB`.
+  - Replaced the fixed `MAX_READY_WINDOW = 6` cap with a byte-budgeted **128 MB / 24-part** sliding reorder window (`MAX_READY_BYTES`) so healthy streams never stall behind a momentary single-stream hiccup.
+  - Lowered chunk stall timeouts from `9000 ms` to `3500 ms` (headers) / `4000 ms` (body) with fast backoff retries (`[60, 160, 320, 600, 1000]` ms) and `cache: 'no-store'`.
+- **Server Socket, TLS, Upload & Remote Hub Pipelining (`LocalHttpServer`, `VirtualStorage`, `TlsStreamChannel`, `WebSocketTransport`):**
+  - Wrapped local and SAF upload streams in **2 MB `BufferedOutputStream`** (`2 MB` copy buffer), raised socket buffers (`4 MB` `SO_RCVBUF`, `512 KB` `BufferedInputStream`, `1 MB` `BufferedOutputStream`), raised TLS `ByteBuffer` sizes (`256 KB` / `512 KB`), and extended `POST /api/upload` socket timeout to `60s`.
+  - Upgraded `MultipartPartInputStream` to a `512 KB` lazy-compacted buffer with a **Boyer-Moore-Horspool** boundary scanner.
+  - Added `60s` SAF directory/node cache TTL with per-directory query coalescing, avoided interrupting `readAheadExecutor` threads on clean EOF completions, and avoided redundant per-request `User-Agent` parsing.
+  - Upgraded remote host (`+ Add Device`) attachment downloads to **4 MB** slabs with **3-deep urgent sliding prefetch (`12 MB` in flight)**, `MAX_FRAME_BYTES = 12 MB`, and `16 MB` WebSocket backpressure pacing.
+
+### Fixed
+- **99.9% Tail Flush & Disk Queue Bloat (`WebDashboardHtml`):** Strictly capped in-flight `FileSystemWritableFileStream.writer.write()` calls to **2** (`MAX_IN_FLIGHT_WRITES = 2`) in both single-file and ZIP disk-picker transfers so dirty OS page buffers never accumulate behind `writer.close()`, and updated `saving` status display to show `Completing disk write...` instead of a misleading `< 1s left`.
+
+---
+
 ## [1.2.0] - 2026-12-16
 
 **Build `#18`** — Zero-blink instant track switching, true direct 4K HEVC playback without false transcoding, and Activity summary preview + filterable All Activity inner page.

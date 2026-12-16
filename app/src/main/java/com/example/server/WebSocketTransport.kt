@@ -74,7 +74,7 @@ internal class WebSocketHostSession(
         private const val OPCODE_CLOSE = 0x8
         private const val OPCODE_PING = 0x9
         private const val OPCODE_PONG = 0xA
-        private const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+        private const val MAX_FRAME_BYTES = 12 * 1024 * 1024
         private const val RPC_TIMEOUT_MS = 25_000L
         private const val STAT_CACHE_TTL_MS = 15_000L
     }
