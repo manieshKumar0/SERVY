@@ -44,8 +44,8 @@ internal class RemoteMediaBridge {
     internal var extraMimeDecodable: ((String) -> Boolean)? = null
 
     private val cacheLock = Any()
-    private val fileBlockCaches = object : LinkedHashMap<String, RemoteFileBlockCache>(6, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RemoteFileBlockCache>): Boolean = size > 3
+    private val fileBlockCaches = object : LinkedHashMap<String, RemoteFileBlockCache>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RemoteFileBlockCache>): Boolean = size > 2
     }
     private val mkvMetaCache = object : LinkedHashMap<String, MkvContainerMeta>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MkvContainerMeta>): Boolean = size > 16
@@ -62,8 +62,8 @@ internal class RemoteMediaBridge {
     private val avcConfigCache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean = size > 16
     }
-    private val segmentByteCache = object : LinkedHashMap<String, ByteArray>(40, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean = size > 32
+    private val segmentByteCache = object : LinkedHashMap<String, ByteArray>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean = size > 16
     }
     private val inFlightSegments = ConcurrentHashMap<String, CompletableFuture<ByteArray?>>()
     private val lastRequestedSeqByStream = ConcurrentHashMap<String, Int>()
@@ -246,10 +246,13 @@ internal class RemoteMediaBridge {
             val cancelIds = ArrayList<Int>()
             synchronized(blocksLock) {
                 val prev = lastRequestedBlock
+                val isMetadataProbe = isPinnedBlock(blockIndex) && seqStreak > 0 && prev >= 4L && !isPinnedBlock(prev)
                 val isStartupFromTail = blockIndex == 0L && (prev == -1L || (isPinnedBlock(prev) && seqStreak == 0))
                 val isSequential = blockIndex in (prev + 1L)..(prev + 2L) || isStartupFromTail
-                val isJump = prev != -1L && !isSequential && kotlin.math.abs(blockIndex - prev) > 3L
-                lastRequestedBlock = blockIndex
+                val isJump = !isMetadataProbe && prev != -1L && !isSequential && kotlin.math.abs(blockIndex - prev) > 3L
+                if (!isMetadataProbe) {
+                    lastRequestedBlock = blockIndex
+                }
 
                 if (isJump) {
                     seekEpoch++
@@ -377,9 +380,9 @@ internal class RemoteMediaBridge {
 
         companion object {
             const val BLOCK_SIZE = 512L * 1024L
-            private const val MAX_BLOCKS_PER_FILE = 192
-            private const val MAX_PINNED_BLOCKS = 32
-            private const val MAX_PREFETCH_DEPTH = 8L
+            private const val MAX_BLOCKS_PER_FILE = 80
+            private const val MAX_PINNED_BLOCKS = 24
+            private const val MAX_PREFETCH_DEPTH = 5L
             private const val BLOCK_TIMEOUT_MS = 25_000L
         }
     }
@@ -731,12 +734,7 @@ internal class RemoteMediaBridge {
                     val vTrackNum = mkv.tracks.firstOrNull { it.trackType == 1 }?.trackNumber ?: 0L
                     MediaSegmentIndex.fromMkvCues(mkv.cues, inspectRes.durationMs, vTrackNum)
                 } else {
-                    // Never scan the entire remote file linearly over WS for missing Cues;
-                    // uniform segments + parallel 10% cluster warmup + interpolation binary seeking start & seek fast.
-                    if (meta.size > 32L * 1024L * 1024L && inspectRes.durationMs > 120_000L) {
-                        val blockCache = getOrCreateBlockCache(deviceId, session, filePath, meta)
-                        warmUpClusterAnchorsAsync(session, blockCache, mkv, meta.size)
-                    }
+                    // Never scan or burst-probe at startup over WS; uniform segments + staggered post-start anchor warmup.
                     MediaSegmentIndex.uniform(inspectRes.durationMs)
                 }
             }
@@ -756,9 +754,41 @@ internal class RemoteMediaBridge {
 
     fun warmDirectPlayHead(deviceId: String, session: RemoteHostSession, filePath: String) {
         val meta = session.stat(filePath) ?: return
-        if (meta.isDirectory || meta.size <= RemoteFileBlockCache.BLOCK_SIZE) return
+        if (meta.isDirectory || meta.size <= 0L) return
         val cache = getOrCreateBlockCache(deviceId, session, filePath, meta)
-        cache.warmBlocksAsync(fromBlock = 1L, count = 2)
+        cache.warmBlocksAsync(fromBlock = 0L, count = 3)
+    }
+
+    fun prewarmRemuxStartup(
+        deviceId: String,
+        session: RemoteHostSession,
+        filePath: String,
+        startSec: Double,
+        audioOrdinal: Int,
+        copyAudioDirectly: Boolean,
+        segments: List<MediaSegmentEntry>,
+    ) {
+        if (segments.isEmpty()) return
+        val meta = session.stat(filePath) ?: return
+        val targetUs = (startSec.coerceAtLeast(0.0) * 1_000_000.0).toLong()
+        val seqIdx = if (targetUs <= 50_000L) {
+            0
+        } else {
+            val found = segments.indexOfFirst { targetUs < it.endUs }
+            (if (found >= 0) found else segments.lastIndex).coerceIn(0, segments.lastIndex)
+        }
+        scheduleNextSegmentPrefetch(
+            deviceId = deviceId,
+            session = session,
+            filePath = filePath,
+            meta = meta,
+            segments = segments,
+            nextSeqIndex = seqIdx,
+            mode = PlaybackMode.REMUX,
+            audioOrdinal = audioOrdinal,
+            copyAudioDirectly = copyAudioDirectly,
+            audioDelayMs = 0,
+        )
     }
 
     private fun streamKeyFor(deviceId: String, session: RemoteHostSession, filePath: String): String =
@@ -780,6 +810,15 @@ internal class RemoteMediaBridge {
             val meta = session.stat(filePath) ?: return
             getOrCreateBlockCache(deviceId, session, filePath, meta).cancelStalePrefetches()
         }
+        // Trigger background MKV cluster anchor discovery only after initial playback is underway
+        if (seqIndex >= 1) {
+            val meta = session.stat(filePath) ?: return
+            val mkv = loadOrGetMkvMeta(deviceId, session, filePath, meta)
+            if (mkv != null && mkv.cues.isEmpty() && meta.size > 32L * 1024L * 1024L) {
+                val blockCache = getOrCreateBlockCache(deviceId, session, filePath, meta)
+                warmUpClusterAnchorsAsync(session, blockCache, mkv, meta.size)
+            }
+        }
     }
 
     private fun warmUpClusterAnchorsAsync(
@@ -793,22 +832,36 @@ internal class RemoteMediaBridge {
         if (span <= 8L * 1024L * 1024L) return
         val initialEpoch = blockCache.currentSeekEpoch()
         val probeLen = 96L * 1024L
-        val fractions = intArrayOf(10, 20, 30, 40, 50, 60, 70, 80, 90)
-        for (pct in fractions) {
-            if (!blockCache.matchesSession(session) || blockCache.currentSeekEpoch() != initialEpoch) break
-            val probeStart = (mkv.segmentDataOffset + (span * pct) / 100L)
-                .coerceIn(mkv.segmentDataOffset, (fileSize - probeLen).coerceAtLeast(mkv.segmentDataOffset))
-            val probeEnd = minOf(fileSize - 1L, probeStart + probeLen - 1L)
-            runCatching {
-                session.readRangeAsync(blockCache.filePath, probeStart, probeEnd, urgent = false)
-                    .thenAccept { bytes ->
-                        if (bytes != null && bytes.size >= 16) {
-                            val found = findValidClusterInBuffer(bytes, probeStart, mkv.timecodeScaleNs, fileSize)
-                            if (found != null) {
-                                blockCache.recordCluster(found.second / 1_000L, found.first)
-                            }
-                        }
+        val fractions = intArrayOf(20, 40, 60, 80, 10, 30, 50, 70, 90)
+        runCatching {
+            prefetchExecutor.execute {
+                var idx = 0
+                while (idx < fractions.size) {
+                    if (!blockCache.matchesSession(session) || blockCache.currentSeekEpoch() != initialEpoch) break
+                    val futures = ArrayList<CompletableFuture<Void>>(2)
+                    for (slot in 0 until 2) {
+                        if (idx >= fractions.size) break
+                        val pct = fractions[idx++]
+                        val probeStart = (mkv.segmentDataOffset + (span * pct) / 100L)
+                            .coerceIn(mkv.segmentDataOffset, (fileSize - probeLen).coerceAtLeast(mkv.segmentDataOffset))
+                        val probeEnd = minOf(fileSize - 1L, probeStart + probeLen - 1L)
+                        val f = runCatching {
+                            session.readRangeAsync(blockCache.filePath, probeStart, probeEnd, urgent = false)
+                                .thenAccept { bytes ->
+                                    if (bytes != null && bytes.size >= 16) {
+                                        val found = findValidClusterInBuffer(bytes, probeStart, mkv.timecodeScaleNs, fileSize)
+                                        if (found != null) {
+                                            blockCache.recordCluster(found.second / 1_000L, found.first)
+                                        }
+                                    }
+                                }
+                        }.getOrNull()
+                        if (f != null) futures.add(f)
                     }
+                    for (f in futures) {
+                        runCatching { f.get(4_000L, TimeUnit.MILLISECONDS) }
+                    }
+                }
             }
         }
     }
@@ -820,6 +873,7 @@ internal class RemoteMediaBridge {
         mode: PlaybackMode,
         audioOrdinal: Int,
         copyAudioDirectly: Boolean,
+        startSeq: Int = 0,
     ): ByteArray? {
         val meta = session.stat(filePath) ?: return null
         val inspectRes = inspect(deviceId, session, filePath) ?: return null
@@ -885,22 +939,37 @@ internal class RemoteMediaBridge {
             audio = audioCfg,
             durationMs = inspectRes.durationMs,
         )
-        // Pre-warm segment 0 immediately on REMUX while browser appends init.mp4 into SourceBuffer
+        // Pre-warm target start segment (and next) on REMUX while browser appends init.mp4 into SourceBuffer
         if (mode == PlaybackMode.REMUX) {
             val segments = getSegments(deviceId, session, filePath)
             if (segments.isNotEmpty()) {
+                val safeSeq = startSeq.coerceIn(0, segments.lastIndex)
                 scheduleNextSegmentPrefetch(
                     deviceId = deviceId,
                     session = session,
                     filePath = filePath,
                     meta = meta,
                     segments = segments,
-                    nextSeqIndex = 0,
+                    nextSeqIndex = safeSeq,
                     mode = mode,
                     audioOrdinal = audioOrdinal,
                     copyAudioDirectly = copyAudioDirectly,
                     audioDelayMs = 0,
                 )
+                if (safeSeq + 1 < segments.size) {
+                    scheduleNextSegmentPrefetch(
+                        deviceId = deviceId,
+                        session = session,
+                        filePath = filePath,
+                        meta = meta,
+                        segments = segments,
+                        nextSeqIndex = safeSeq + 1,
+                        mode = mode,
+                        audioOrdinal = audioOrdinal,
+                        copyAudioDirectly = copyAudioDirectly,
+                        audioDelayMs = 0,
+                    )
+                }
             }
         }
         return initBytes
@@ -1278,22 +1347,39 @@ internal class RemoteMediaBridge {
 
         val fps = vt.fps.coerceIn(10.0, 120.0)
         val fallbackFrameDurUs = (1_000_000.0 / fps).toLong().coerceAtLeast(8_000L)
+        val minVideoPtsUs = rawVideoFrames.minOf { it.ptsUs }
+        val maxVideoEndUs = maxOf(
+            seg.endUs,
+            singlePass.actualVideoEndUs.takeIf { it > seg.endUs } ?: (rawVideoFrames.maxOf { it.ptsUs } + fallbackFrameDurUs),
+        )
+        val effVideoSegEndUs = if (!isLast) maxVideoEndUs else null
         val (videoBaseTicks, videoSamples) = Fmp4Muxer.computeVideoSamples(
             rawFrames = rawVideoFrames,
             fallbackFrameDurationUs = fallbackFrameDurUs,
-            segmentEndUs = if (!isLast) seg.endUs else null,
+            segmentEndUs = effVideoSegEndUs,
         )
+
+        val effAudioStartUs = if (seg.index > 0 && minVideoPtsUs > seg.startUs + 250_000L) {
+            minVideoPtsUs
+        } else {
+            seg.startUs
+        }
+        val effAudioEndUs = if (!isLast) {
+            maxOf(effAudioStartUs + 100_000L, maxVideoEndUs)
+        } else {
+            maxOf(effAudioStartUs + 100_000L, rawVideoFrames.maxOf { it.ptsUs } + fallbackFrameDurUs)
+        }
 
         val (audioBaseTicks, audioSamples) = if (audioTrack != null) {
             buildSegmentAudio(
                 blockCache = blockCache,
                 mkv = mkv,
                 audioTrack = audioTrack,
-                segStartUs = seg.startUs,
-                segEndUs = seg.endUs,
+                segStartUs = effAudioStartUs,
+                segEndUs = effAudioEndUs,
                 copyDirectly = copyAudioDirectly,
                 audioDelayMs = audioDelayMs,
-                preExtractedPkts = if (singlePass.audioComplete) singlePass.audioPackets else null,
+                preExtractedPkts = if (singlePass.audioComplete && effAudioStartUs == seg.startUs) singlePass.audioPackets else null,
             )
         } else {
             0L to emptyList()
@@ -1356,6 +1442,7 @@ internal class RemoteMediaBridge {
         val videoFrames: List<Fmp4Muxer.RawVideoFrame>,
         val audioPackets: List<EncodedAudioPkt>,
         val audioComplete: Boolean,
+        val actualVideoEndUs: Long = 0L,
     )
 
     private fun readMkvSegmentVideoAndAudio(
@@ -1414,7 +1501,7 @@ internal class RemoteMediaBridge {
                 MkvAudioDemuxer.findSeekOffsetPublic(channel, meta, (seg.startUs - lookbackUs).coerceAtLeast(0L), fileSize)
             }
             seg.startUs > 50_000L ->
-                findMkvSeekOffsetBinary(channel, meta, (seg.startUs - 1_500_000L).coerceAtLeast(0L), fileSize, blockCache).first
+                findMkvSeekOffsetBinary(channel, meta, seg.startUs, fileSize, blockCache).first
             else -> meta.segmentDataOffset
         }
 
@@ -1426,7 +1513,8 @@ internal class RemoteMediaBridge {
         val audioStrip = mkvAudioTrack?.headerStripBytes
         val audioFrameDurUs = if (mkvAudioTrack != null) MkvAudioDemuxer.audioFrameDurationUsPublic(mkvAudioTrack) else 0L
         val audioFromUs = if (copyAudioDirectly) (seg.startUs - 20_000L).coerceAtLeast(0L) else (seg.startUs - 340_000L).coerceAtLeast(0L)
-        val audioStopUs = if (copyAudioDirectly) seg.endUs + 30_000L else seg.endUs + 125_000L
+        var audioStopUs = if (copyAudioDirectly) seg.endUs + 30_000L else seg.endUs + 125_000L
+        var actualVideoEndUs = 0L
 
         var videoStarted = seg.index == 0
         var videoStopped = false
@@ -1438,13 +1526,14 @@ internal class RemoteMediaBridge {
             if (audioStopped) return
             val frames = MkvAudioDemuxer.extractLacedFramesPublic(channel, dataOffset, size, audioTrackNum, audioStrip) ?: return
             val basePtsUs = ((clusterTs + frames.first) * meta.timecodeScaleNs) / 1_000L
-            if (basePtsUs > audioStopUs) {
+            // Keep collecting audio past seg.endUs until videoStopped determines the true GOP boundary
+            if (videoStopped && basePtsUs > audioStopUs) {
                 audioStopped = true
                 return
             }
             frames.second.forEachIndexed { idx, bytes ->
                 val pts = (basePtsUs + idx * audioFrameDurUs).coerceAtLeast(0L)
-                if (pts in audioFromUs..audioStopUs) {
+                if (pts >= audioFromUs && (!videoStopped || pts <= audioStopUs)) {
                     dest.add(EncodedAudioPkt(pts, bytes))
                 }
             }
@@ -1472,6 +1561,11 @@ internal class RemoteMediaBridge {
                 }
                 if (videoStarted && !isLast && isKey && ptsUs >= seg.endUs - 45_000L) {
                     videoStopped = true
+                    actualVideoEndUs = ptsUs
+                    audioStopUs = maxOf(
+                        audioStopUs,
+                        if (copyAudioDirectly) ptsUs + 30_000L else ptsUs + 140_000L,
+                    )
                     blockCache.recordSegOffset(seg.index + 1, scanPos)
                     return
                 }
@@ -1553,7 +1647,7 @@ internal class RemoteMediaBridge {
                 collectedAudio.first().ptsUs <= seg.startUs - 280_000L ||
                 (cueOffset >= 0L && startOffset >= cueOffset && collectedAudio.first().ptsUs <= seg.startUs + 40_000L)
         }
-        return MkvSinglePassResult(outVideo, collectedAudio, audioComplete)
+        return MkvSinglePassResult(outVideo, collectedAudio, audioComplete, actualVideoEndUs)
     }
 
     private fun parseVintFast(buf: ByteArray, len: Int): Pair<Long, Int>? {
@@ -1618,7 +1712,7 @@ internal class RemoteMediaBridge {
             }
             val useInterpolation = hiTsNs > loTsNs &&
                 targetNs in loTsNs..hiTsNs &&
-                (step == 0 || (step % 2 == 0 && rawFrac in 0.20..0.80))
+                (step == 0 || (step % 2 == 0 && rawFrac in 0.08..0.92))
             val probe = if (useInterpolation) {
                 lo + ((hi - lo).toDouble() * rawFrac.coerceIn(0.05, 0.95)).toLong()
             } else {
@@ -1626,6 +1720,7 @@ internal class RemoteMediaBridge {
             }
 
             var firstScanStart = -1L
+            var lastScanEnd = -1L
             var found = if (blockCache != null && (hi - lo) > 2L * RemoteFileBlockCache.BLOCK_SIZE) {
                 // Compact 384 KB urgent probe with bounded forward scan on initial interpolation step
                 var res: Pair<Long, Long>? = null
@@ -1636,6 +1731,7 @@ internal class RemoteMediaBridge {
                 while (scanStart < hi && hop < maxHops) {
                     val scanLen = minOf(384L * 1024L, hi - scanStart).toInt()
                     if (scanLen < 12) break
+                    lastScanEnd = scanStart + scanLen
                     val buf = runCatching { blockCache.probeCompactWindow(scanStart, scanLen) }.getOrNull()
                     if (buf != null && buf.size >= 12) {
                         res = findValidClusterInBuffer(buf, scanStart, meta.timecodeScaleNs, fileSize)
@@ -1649,11 +1745,16 @@ internal class RemoteMediaBridge {
                 val blockBase = (probe / RemoteFileBlockCache.BLOCK_SIZE) * RemoteFileBlockCache.BLOCK_SIZE
                 val windowStart = maxOf(lo, blockBase)
                 val windowEnd = minOf(hi, blockBase + RemoteFileBlockCache.BLOCK_SIZE)
+                lastScanEnd = windowEnd
                 scanWindowForValidCluster(channel, meta, windowStart, windowEnd, fileSize)
             }
 
             if (found == null || found.first >= hi) {
-                hi = if (firstScanStart in (lo + 1L) until probe) firstScanStart else probe
+                if (found == null && rawFrac > 0.65 && lastScanEnd in (lo + 1L) until hi) {
+                    lo = lastScanEnd
+                } else {
+                    hi = if (firstScanStart in (lo + 1L) until probe) firstScanStart else probe
+                }
                 continue
             }
             val (cPos, cNs) = found

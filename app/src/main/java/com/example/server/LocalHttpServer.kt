@@ -106,7 +106,7 @@ class LocalHttpServer(
     private val activitySeq = AtomicInteger(0)
     private val sessionRng = SecureRandom()
     private val transcodeVideoSemaphore = Semaphore(2, true)
-    private val audioHlsSemaphore = Semaphore(8, true)
+    private val audioHlsSemaphore = Semaphore(12, true)
     private val zipSemaphore = Semaphore(3, true)
     private val previewSemaphore = Semaphore(6, true)
     private val speedTestSemaphore = Semaphore(8, true)
@@ -2347,7 +2347,7 @@ class LocalHttpServer(
                     writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
                     return true
                 }
-                withPermit(audioHlsSemaphore, 3_000L, output) {
+                withPermit(audioHlsSemaphore, 6_000L, output) {
                     serveRemoteHlsInit(deviceId, session, filePath, query, output)
                 }
             }
@@ -2358,7 +2358,7 @@ class LocalHttpServer(
                     writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
                     return true
                 }
-                withPermit(audioHlsSemaphore, 4_000L, output) {
+                withPermit(audioHlsSemaphore, 8_000L, output) {
                     serveRemoteHlsSegment(deviceId, session, filePath, query, output, clientIp, clientLabel)
                 }
             }
@@ -2550,16 +2550,11 @@ class LocalHttpServer(
                         if (bytes.isEmpty()) break
                         val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
                         output.write(bytes, 0, toWrite)
-                        if (!firstChunkFlushed) {
-                            output.flush()
-                            firstChunkFlushed = true
-                        }
+                        output.flush()
+                        firstChunkFlushed = true
                         pos += toWrite
                         remaining -= toWrite
                         batchedBytes += toWrite
-                        if (batchedBytes >= 512L * 1024L) {
-                            output.flush()
-                        }
                         if (batchedBytes >= 1024L * 1024L) {
                             recordServedBytes(deviceId, batchedBytes, clientIp, clientLabel, actionLabel, meta.name)
                             batchedBytes = 0L
@@ -2897,8 +2892,21 @@ class LocalHttpServer(
         }
 
         val (info, plan) = planned
+        val startSec = (query["t"]?.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
         val segments = if (plan.mode != PlaybackMode.DIRECT_PLAY) {
-            remoteMediaBridge.getSegments(deviceId, session, filePath)
+            remoteMediaBridge.getSegments(deviceId, session, filePath).also { segs ->
+                if (plan.mode == PlaybackMode.REMUX && segs.isNotEmpty()) {
+                    remoteMediaBridge.prewarmRemuxStartup(
+                        deviceId = deviceId,
+                        session = session,
+                        filePath = filePath,
+                        startSec = startSec,
+                        audioOrdinal = plan.selectedAudioOrdinal,
+                        copyAudioDirectly = plan.copyAudioDirectly,
+                        segments = segs,
+                    )
+                }
+            }
         } else {
             remoteMediaBridge.warmDirectPlayHead(deviceId, session, filePath)
             emptyList()
@@ -3030,7 +3038,8 @@ class LocalHttpServer(
         val mode = parsePlaybackModeParam(query["mode"])
         val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
         val copyAudio = parseBoolParam(query["copyAudio"], default = false)
-        val initBytes = remoteMediaBridge.buildFmp4Init(deviceId, session, filePath, mode, audioOrd, copyAudio)
+        val startSeq = (query["startSeq"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+        val initBytes = remoteMediaBridge.buildFmp4Init(deviceId, session, filePath, mode, audioOrd, copyAudio, startSeq = startSeq)
         if (initBytes == null || initBytes.isEmpty()) {
             if (deviceRegistry.getActiveSession(deviceId) == null) {
                 writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))

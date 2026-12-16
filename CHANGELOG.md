@@ -10,6 +10,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.4] - 2026-12-16
+
+**Build `#17`** — Instant startup, smooth uninterrupted Hub playback, and zero-pause track switching.
+
+### Fixed
+- **5–6 Second Mid-Playback Pauses & Stutters (`RemoteMediaBridge`, `LocalHttpServer`, `WebDashboardHtml`):**
+  - Lowered remote MSE concurrent segment fetches to 2 (`lookaheadSec = 32s` / `20s`) and prioritized urgent active-playback reads on the host WebSocket ahead of throttled background prefetches so active frames never starve behind prefetch traffic.
+  - Replaced single-attempt immediate `Remux` → `Transcode` resets with 4-attempt exponential backoff retries on transient HTTP/network blips, only falling back to transcoding on unrecoverable codec/container errors (`415`/`422`) or exhausted startup retries.
+  - Aligned MKV sparse-keyframe remux audio/video segment endpoints to the actual GOP end boundary and flushed every `DirectPlay` media slab immediately after writing to eliminate trailing audio gaps and `BufferedOutputStream` stalls.
+  - Pinned metadata probes no longer cancel sequential playback prefetches, cluster anchor discovery runs staggered 2-at-a-time after segment 1, and reduced LRU cache memory bounds prevent ART stop-the-world GC pauses.
+- **Instant Playback Startup & Non-Blocking Audio Track / Delay Switching:**
+  - Pre-warmed the target playback segment directly from `/playback-info?t=` and `/hls/init.mp4?startSeq=` for instant start on click, and added a non-blocking video loading/buffering overlay.
+  - Upgraded audio track switching and debounced audio-delay adjustments (`performWarmMseSwap`) to pre-fetch the target `init.mp4` + live segment in memory while current playback keeps running, swapping seamlessly without freezing video.
+
+---
+
 ## [1.1.3] - 2026-12-13
 
 **Build `#16`** — Direct Android Settings deep links for Hotspot, Notifications, and Background Battery.

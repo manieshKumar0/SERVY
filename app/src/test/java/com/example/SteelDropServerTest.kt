@@ -2686,7 +2686,7 @@ class SteelDropServerTest {
         val html = WebDashboardHtml.HTML
         assertTrue(html.contains("fetchingSeqs: new Map()"))
         assertTrue(html.contains("readySegs: new Map()"))
-        assertTrue(html.contains("mse.maxConcurrent = isRemoteDevice ? 2 : 1;"))
+        assertTrue(html.contains("mse.maxConcurrent = (isRemoteDevice && plan.mode !== 'Transcode') ? 2 : 1;"))
         assertTrue(html.contains("(now - cached.ts) < 120000"))
     }
 
@@ -3352,7 +3352,7 @@ class SteelDropServerTest {
         val html = WebDashboardHtml.HTML
         assertTrue(html.contains("seekingAnchorLoaded"))
         assertTrue(html.contains("fetchSegmentWithRetry"))
-        assertTrue(html.contains("ws.bufferedAmount > 768 * 1024"))
+        assertTrue(html.contains("ws.bufferedAmount > 384 * 1024"))
     }
 
     @Test
@@ -3599,6 +3599,149 @@ class SteelDropServerTest {
         assertEquals("com.miui.powerkeeper.ui.HiddenAppsConfigActivity", xiaomiBatterySpecs.first().className)
         assertEquals("com.aistudio.steeldrop.k7m2xp", xiaomiBatterySpecs.first().extras["package_name"])
     }
+
+    @Test
+    fun `remote playback optimizes startup prewarm, metadata probes, sparse MKV boundaries, warm track swap, and WS scheduling`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("function performWarmMseSwap("))
+        assertTrue(html.contains("id=\"vlcLoading\""))
+        assertTrue(html.contains("const retryDelaysMs = [200, 500, 1000, 1600];"))
+        assertTrue(html.contains("attempt < 4"))
+        assertTrue(html.contains("while (activeReads < 8 && urgentQueue.length > 0)"))
+        assertTrue(html.contains("while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 2)"))
+
+        fun ebmlVintLen(len: Int): ByteArray = when {
+            len < 127 -> byteArrayOf((0x80 or len).toByte())
+            else -> byteArrayOf((0x40 or ((len ushr 8) and 0x3F)).toByte(), (len and 0xFF).toByte())
+        }
+        fun el(id: ByteArray, body: ByteArray): ByteArray {
+            val l = ebmlVintLen(body.size)
+            return ByteArray(id.size + l.size + body.size).also { out ->
+                System.arraycopy(id, 0, out, 0, id.size)
+                System.arraycopy(l, 0, out, id.size, l.size)
+                System.arraycopy(body, 0, out, id.size + l.size, body.size)
+            }
+        }
+        fun concat(vararg parts: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            for (p in parts) out.write(p)
+            return out.toByteArray()
+        }
+        fun uintEl(id: ByteArray, v: Long): ByteArray {
+            val b = java.nio.ByteBuffer.allocate(8).putLong(v).array()
+            var start = 0
+            while (start < 7 && b[start] == 0.toByte()) start++
+            return el(id, b.copyOfRange(start, 8))
+        }
+
+        // Synthetic MKV with 18s duration and clusters at 0s, 6s, 12s (sparse >4s GOP boundary), no Cues -> uniform 4s segments
+        val header = el(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), uintEl(byteArrayOf(0x42, 0x86.toByte()), 1))
+        val durBytes = java.nio.ByteBuffer.allocate(8).putDouble(18_000.0).array()
+        val info = el(byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66), concat(uintEl(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), 1_000_000L), el(byteArrayOf(0x44, 0x89.toByte()), durBytes)))
+        val avcC = byteArrayOf(1, 0x64, 0, 0x1F, 0xFF.toByte(), 0xE1.toByte(), 0, 4, 0x67, 0x64, 0, 0x1F, 1, 0, 2, 0x68, 0xEE.toByte())
+        val videoEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 1),
+                uintEl(byteArrayOf(0x83.toByte()), 1),
+                el(byteArrayOf(0x86.toByte()), "V_MPEG4/ISO/AVC".toByteArray()),
+                el(byteArrayOf(0xE0.toByte()), concat(uintEl(byteArrayOf(0xB0.toByte()), 1280), uintEl(byteArrayOf(0xBA.toByte()), 720))),
+                el(byteArrayOf(0x63, 0xA2.toByte()), avcC),
+            ),
+        )
+        val aacEntry = el(
+            byteArrayOf(0xAE.toByte()),
+            concat(
+                uintEl(byteArrayOf(0xD7.toByte()), 2),
+                uintEl(byteArrayOf(0x83.toByte()), 2),
+                el(byteArrayOf(0x86.toByte()), "A_AAC".toByteArray()),
+                el(byteArrayOf(0xE1.toByte()), concat(el(byteArrayOf(0xB5.toByte()), java.nio.ByteBuffer.allocate(4).putFloat(48000f).array()), uintEl(byteArrayOf(0x9F.toByte()), 2))),
+                el(byteArrayOf(0x63, 0xA2.toByte()), byteArrayOf(0x11, 0x90.toByte())),
+            ),
+        )
+        val tracks = el(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), concat(videoEntry, aacEntry))
+        fun makeCluster(tsMs: Long): ByteArray {
+            val vBlock = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x00, 0x00, 0x00, 0x02, 0x65, 0x01)))
+            val aBlock0 = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x82.toByte(), 0x00, 0x00, 0x80.toByte()), byteArrayOf(0x21, 0x10, 0x04, 0x60)))
+            // Audio frame at +4500ms (after 4000ms uniform end, before 6000ms next keyframe)
+            val relMs = 4500
+            val aBlockLate = el(byteArrayOf(0xA3.toByte()), concat(byteArrayOf(0x82.toByte(), ((relMs ushr 8) and 0xFF).toByte(), (relMs and 0xFF).toByte(), 0x80.toByte()), byteArrayOf(0x21, 0x10, 0x04, 0x61)))
+            return el(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75), concat(uintEl(byteArrayOf(0xE7.toByte()), tsMs), vBlock, aBlock0, aBlockLate))
+        }
+        val mkvBytes = concat(header, el(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), concat(info, tracks, makeCluster(0L), makeCluster(6000L), makeCluster(12000L))))
+        val largeMetaBytes = ByteArray(2 * 1024 * 1024) { (it and 0xFF).toByte() }
+        val deferredBg = java.util.concurrent.CompletableFuture<ByteArray?>()
+        val cancelledIds = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val nextId = java.util.concurrent.atomic.AtomicInteger(1)
+        val mkvReads = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val session = object : com.example.server.RemoteHostSession {
+            override fun listDirectory(virtualPath: String) = Result.failure<com.example.server.RemoteListResult>(Exception())
+            override fun stat(virtualPath: String): com.example.server.RemoteFileMeta? = when (virtualPath) {
+                "/Movies/sparse.mkv" -> com.example.server.RemoteFileMeta("sparse.mkv", virtualPath, false, mkvBytes.size.toLong(), 1700000000000L, "video/x-matroska", "VIDEO")
+                "/Movies/large.bin" -> com.example.server.RemoteFileMeta("large.bin", virtualPath, false, largeMetaBytes.size.toLong(), 1700000000000L, "video/mp4", "VIDEO")
+                else -> null
+            }
+            override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? {
+                val src = when (virtualPath) {
+                    "/Movies/sparse.mkv" -> {
+                        mkvReads.incrementAndGet()
+                        mkvBytes
+                    }
+                    "/Movies/large.bin" -> largeMetaBytes
+                    else -> return null
+                }
+                val s = start.toInt().coerceIn(0, src.size)
+                val e = endInclusive.toInt().coerceIn(s, src.size - 1)
+                return src.copyOfRange(s, e + 1)
+            }
+            override fun readRangeAsyncWithId(virtualPath: String, start: Long, endInclusive: Long, urgent: Boolean): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> {
+                val id = nextId.getAndIncrement()
+                if (virtualPath == "/Movies/large.bin" && !urgent) {
+                    return id to deferredBg
+                }
+                return id to java.util.concurrent.CompletableFuture.completedFuture(readRange(virtualPath, start, endInclusive))
+            }
+            override fun readRangeAsync(virtualPath: String, start: Long, endInclusive: Long, urgent: Boolean) =
+                readRangeAsyncWithId(virtualPath, start, endInclusive, urgent).second
+            override fun cancelReadRequests(reqIds: List<Int>) {
+                cancelledIds.addAll(reqIds)
+            }
+            override fun ping() = true
+            override fun close() {}
+        }
+
+        val bridge = com.example.server.RemoteMediaBridge()
+        // 1. Metadata tail probe must not cancel sequential background prefetch
+        val largeMeta = session.stat("/Movies/large.bin")!!
+        bridge.readCachedRange("dev-smooth", session, "/Movies/large.bin", largeMeta, 512L * 1024L, 16)
+        bridge.readCachedRange("dev-smooth", session, "/Movies/large.bin", largeMeta, largeMetaBytes.size - 16L, 16)
+        assertTrue("Pinned metadata tail probe must not cancel sequential prefetch", cancelledIds.isEmpty())
+        deferredBg.complete(ByteArray(16))
+
+        // 2. buildFmp4Init(startSeq=2) pre-warms segments 2 and 3 (warm track switch target)
+        val initAt2 = bridge.buildFmp4Init(
+            deviceId = "dev-smooth",
+            session = session,
+            filePath = "/Movies/sparse.mkv",
+            mode = com.example.server.PlaybackMode.REMUX,
+            audioOrdinal = 0,
+            copyAudioDirectly = true,
+            startSeq = 2,
+        )
+        assertNotNull(initAt2)
+        Thread.sleep(150)
+        val readsAfterInit2 = mkvReads.get()
+        val seg2 = bridge.buildFmp4Segment("dev-smooth", session, "/Movies/sparse.mkv", 2, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg2)
+        assertEquals("seg=2 must already be pre-warmed by buildFmp4Init(..., startSeq=2)", readsAfterInit2, mkvReads.get())
+
+        // 3. Sparse keyframe MKV aligned audio/video remux segment covers audio up to GOP boundary (6000ms -> includes 4500ms frame)
+        val seg0 = bridge.buildFmp4Segment("dev-smooth", session, "/Movies/sparse.mkv", 0, com.example.server.PlaybackMode.REMUX, 0, true, 0)
+        assertNotNull(seg0)
+        assertTrue("Expected seg0 to contain both late audio and video samples (size=${seg0!!.size})", seg0.size > 200)
+    }
 }
+
 
 
