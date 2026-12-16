@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.1.4-1F6FEB?style=flat-square" alt="Version v1.1.4" />
+    <img src="https://img.shields.io/badge/Version-v1.2.0-1F6FEB?style=flat-square" alt="Version v1.2.0" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.1.4`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.2.0`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.1.4.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.2.0.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.
@@ -86,8 +86,8 @@ Choose either method on the other device's browser:
 3. That remote device connects cleanly to your phone's central hub—any browser connected to Servy can now switch to that device's tab, browse its files, download them, or stream its videos seamlessly.
 
 ### Step 7 — Monitor Everything in the `Activity` Tab
-1. Open the **Activity** tab on your phone to view the compact single-row hub summary: **HOSTS**, **SHARED**, **VIEWERS**, and **SESSIONS**.
-2. Filter by **All**, **Devices**, **Viewers**, or **History**, tap any device card to expand per-device uptime, shared/uploaded bytes, and connection timeline, or tap the sweep icon in the top bar to clear transfer history.
+1. Open the **Activity** tab on your phone to view the compact single-row hub summary (**HOSTS**, **SHARED**, **VIEWERS**, and **SESSIONS**) and capped top-5 previews for **Devices**, **Viewers**, **Recent Transfers**, and **History**.
+2. Tap **View all** on any section to open the dedicated **All Activity** page with top filters (**All**, **Devices**, **Viewers**, **Transfers**, **History**) and an upper back button, tap any device card to inspect uptime and bytes shared, or tap the sweep icon on the summary bar to clear history.
 
 ### Step 8 — Customize Theme & Security (`Settings` Tab)
 - **Appearance:** Choose **Light**, **Dark**, or **System** theme.

@@ -2682,11 +2682,11 @@ class SteelDropServerTest {
         assertArrayEquals(binBytes.copyOfRange(2000, 2500), r3)
         assertEquals(callsAfterR2, readCount.get())
 
-        // 5. Verify dashboard preserves phone hub MSE behavior while accelerating remote devices
+        // 5. Verify dashboard accelerates both local and remote Remux MSE while keeping Transcode single-stream
         val html = WebDashboardHtml.HTML
         assertTrue(html.contains("fetchingSeqs: new Map()"))
         assertTrue(html.contains("readySegs: new Map()"))
-        assertTrue(html.contains("mse.maxConcurrent = (isRemoteDevice && plan.mode !== 'Transcode') ? 2 : 1;"))
+        assertTrue(html.contains("mse.maxConcurrent = plan.mode === 'Transcode' ? 1 : 2;"))
         assertTrue(html.contains("(now - cached.ts) < 120000"))
     }
 
@@ -3740,6 +3740,75 @@ class SteelDropServerTest {
         val seg0 = bridge.buildFmp4Segment("dev-smooth", session, "/Movies/sparse.mkv", 0, com.example.server.PlaybackMode.REMUX, 0, true, 0)
         assertNotNull(seg0)
         assertTrue("Expected seg0 to contain both late audio and video samples (size=${seg0!!.size})", seg0.size > 200)
+    }
+
+    @Test
+    fun `hevc codec string bit-reverses profile compatibility and removes buffering text with standby swap`() {
+        // 10-bit HEVC Main 10 (profileIdc=2, compatibility bit 2 (Main 10) = 0x20000000 BE -> reversed = 0x4, level 5.0 = 150, constraint 0xB0)
+        val hvcCMain10 = byteArrayOf(
+            1, // configurationVersion
+            0x02, // general_profile_space=0, tier=L, profileIdc=2
+            0x20, 0x00, 0x00, 0x00, // general_profile_compatibility_flags (MSB bit 2 set)
+            0xB0.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, // constraint_indicator_flags
+            150.toByte(), // general_level_idc (5.0 * 30 = 150)
+        )
+        assertEquals(
+            "hvc1.2.4.L150.B0",
+            com.example.server.ContainerInspector.buildRfcCodecString("video/hevc", hvcCMain10, bitDepth = 10),
+        )
+
+        // 8-bit HEVC Main (profileIdc=1, compatibility bits 1+2 -> 0x60000000 BE -> reversed = 0x6, level 4.0 = 120, constraint 0x90)
+        val hvcCMain8 = byteArrayOf(
+            1,
+            0x01,
+            0x60, 0x00, 0x00, 0x00,
+            0x90.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00,
+            120.toByte(),
+        )
+        assertEquals(
+            "hvc1.1.6.L120.90",
+            com.example.server.ContainerInspector.buildRfcCodecString("video/hevc", hvcCMain8, bitDepth = 8),
+        )
+
+        val html = WebDashboardHtml.HTML
+        assertFalse("UI must not show Buffering... copy", html.contains("Buffering..."))
+        assertFalse("UI must not show Starting playback... copy", html.contains("Starting playback..."))
+        assertFalse("UI must not show Preparing audio: copy", html.contains("Preparing audio:"))
+        assertTrue("Expected standby double-buffered video swap helper", html.contains("async function standbySwapMse("))
+        assertTrue("Expected zero-round-trip track query rewriting helper", html.contains("function replacePlanQueryParam("))
+        // Ensure pickSupportedMimeCodec never cross-substitutes avc1 inside the HEVC branch
+        val pickFnStart = html.indexOf("function pickSupportedMimeCodec(")
+        val pickFnEnd = html.indexOf("function installMsePumpTimer(", pickFnStart)
+        assertTrue(pickFnStart > 0 && pickFnEnd > pickFnStart)
+        val hevcBranch = html.substring(pickFnStart, pickFnEnd).substringBefore("} else if (isVp9)")
+        assertFalse("HEVC MIME probe must not fall back to avc1", hevcBranch.contains("avc1"))
+    }
+
+    @Test
+    fun `activity summary caps sections to five items and inner page exposes all filter sections`() {
+        val sample = (1..12).map { "item-$it" }
+        val capped = com.example.ui.capActivitySection(sample)
+        assertEquals(com.example.ui.ACTIVITY_SUMMARY_PREVIEW_LIMIT, capped.size)
+        assertEquals(5, capped.size)
+        assertEquals(listOf("item-1", "item-2", "item-3", "item-4", "item-5"), capped)
+
+        assertEquals(listOf("only-1", "only-2"), com.example.ui.capActivitySection(listOf("only-1", "only-2")))
+        assertEquals(emptyList<String>(), com.example.ui.capActivitySection(sample, limit = 0))
+
+        val allSections = com.example.ui.visibleActivitySectionsFor(com.example.ui.ActivityDetailSection.ALL)
+        assertEquals(
+            setOf(
+                com.example.ui.ActivityDetailSection.DEVICES,
+                com.example.ui.ActivityDetailSection.VIEWERS,
+                com.example.ui.ActivityDetailSection.TRANSFERS,
+                com.example.ui.ActivityDetailSection.HISTORY,
+            ),
+            allSections,
+        )
+        assertEquals(
+            setOf(com.example.ui.ActivityDetailSection.TRANSFERS),
+            com.example.ui.visibleActivitySectionsFor(com.example.ui.ActivityDetailSection.TRANSFERS),
+        )
     }
 }
 

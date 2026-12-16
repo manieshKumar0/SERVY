@@ -380,9 +380,9 @@ internal class RemoteMediaBridge {
 
         companion object {
             const val BLOCK_SIZE = 512L * 1024L
-            private const val MAX_BLOCKS_PER_FILE = 80
+            private const val MAX_BLOCKS_PER_FILE = 96
             private const val MAX_PINNED_BLOCKS = 24
-            private const val MAX_PREFETCH_DEPTH = 5L
+            private const val MAX_PREFETCH_DEPTH = 6L
             private const val BLOCK_TIMEOUT_MS = 25_000L
         }
     }
@@ -3085,7 +3085,9 @@ internal class RemoteMediaBridge {
     }
 
     private fun computeTranscodeSize(srcW: Int, srcH: Int): Pair<Int, Int> {
-        val scale = minOf(1920.0 / srcW, 1080.0 / srcH, 1.0)
+        val capW = if (srcW > 1920 || srcH > 1080) 1280.0 else 1920.0
+        val capH = if (srcW > 1920 || srcH > 1080) 720.0 else 1080.0
+        val scale = minOf(capW / srcW, capH / srcH, 1.0)
         val w = (((srcW * scale).toInt() / 16).coerceAtLeast(2)) * 16
         val h = (((srcH * scale).toInt() / 16).coerceAtLeast(2)) * 16
         return w to h

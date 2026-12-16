@@ -36,4 +36,6 @@
     <string name="cd_servy_logo">Servy app icon</string>
     <string name="server_timeout_paused">Paused after Android\'s 6-hour background limit. Tap Start Server to resume.</string>
     <string name="bg_tip_unrestricted">Select Servy and choose Don\'t optimize / Unrestricted</string>
+    <string name="activity_all_title">All Activity</string>
+    <string name="activity_view_all">View all</string>
 </resources>

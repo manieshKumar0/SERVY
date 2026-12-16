@@ -562,6 +562,9 @@ button {
   transition: transform 0.2s ease;
 }
 .vlc-video-wrap video {
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -3779,11 +3782,15 @@ function probeClientPlaybackCaps() {
     : (tmpV.canPlayType('video/mp4; codecs="avc1.640028"') !== '');
   const supportsHevc = mseSupported
     ? (MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.90,mp4a.40.2"') ||
-       MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90,mp4a.40.2"'))
+       MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90,mp4a.40.2"') ||
+       MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L150.90,mp4a.40.2"') ||
+       MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L150.90,mp4a.40.2"'))
     : (tmpV.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') !== '');
   const supportsHevc10 = mseSupported
     ? (MediaSource.isTypeSupported('video/mp4; codecs="hvc1.2.4.L120.B0,mp4a.40.2"') ||
-       MediaSource.isTypeSupported('video/mp4; codecs="hev1.2.4.L120.B0,mp4a.40.2"'))
+       MediaSource.isTypeSupported('video/mp4; codecs="hev1.2.4.L120.B0,mp4a.40.2"') ||
+       MediaSource.isTypeSupported('video/mp4; codecs="hvc1.2.4.L150.B0,mp4a.40.2"') ||
+       MediaSource.isTypeSupported('video/mp4; codecs="hev1.2.4.L150.B0,mp4a.40.2"'))
     : false;
   const supportsVp9 = mseSupported
     ? MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.41.08,mp4a.40.2"')
@@ -3927,6 +3934,10 @@ function resetVideoPlayer() {
   if (vlc.trackSwitchAbort) {
     try { vlc.trackSwitchAbort.abort(); } catch (_) {}
     vlc.trackSwitchAbort = null;
+  }
+  if (vlc.standbyCleanup) {
+    try { vlc.standbyCleanup(); } catch (_) {}
+    vlc.standbyCleanup = null;
   }
   clearTimeout(vlc.audioDelayTimer);
   vlc.audioDelayTimer = null;
@@ -4501,7 +4512,7 @@ function buildVlcPlayerHtml(item) {
     '<div id="vlcSubOverlay" class="vlc-sub ' + curSubSz + ' hidden"></div>' +
     '<div id="vlcOsd" class="vlc-osd hidden"></div>' +
     '<div id="vlcAlert" class="vlc-alert hidden"></div>' +
-    '<div id="vlcLoading" class="vlc-loading"><div class="vlc-spin"></div><span id="vlcLoadingText">Starting playback...</span></div>' +
+    '<div id="vlcLoading" class="vlc-loading"><div class="vlc-spin"></div><span id="vlcLoadingText">Loading...</span></div>' +
     '<div id="vlcGesture" class="vlc-gesture"></div>' +
     '<div class="vlc-top">' +
       '<div class="vlc-title-wrap">' +
@@ -4640,7 +4651,9 @@ function buildVlcPlayerHtml(item) {
 function mountVlcPlayer(item, url) {
   const player = el('vlcPlayer');
   const wrap = el('vlcVideoWrap');
-  const v = el('vlcVideo');
+  let v = el('vlcVideo');
+  v.style.zIndex = '2';
+  v.style.opacity = '1';
   const ca = el('videoAudioEl');
   const subEl = el('vlcSubOverlay');
   const myVlcGen = vlc.gen;
@@ -4654,15 +4667,24 @@ function mountVlcPlayer(item, url) {
 
   function setPlayerLoading(visible, label) {
     const box = el('vlcLoading');
+    const txt = el('vlcLoadingText');
     if (!box) return;
     if (visible) {
-      if (label && el('vlcLoadingText')) el('vlcLoadingText').textContent = label;
+      if (txt) {
+        if (label) {
+          txt.textContent = label;
+          txt.classList.remove('hidden');
+        } else {
+          txt.textContent = '';
+          txt.classList.add('hidden');
+        }
+      }
       box.classList.remove('hidden');
     } else {
       box.classList.add('hidden');
     }
   }
-  setPlayerLoading(true, 'Starting playback...');
+  setPlayerLoading(true, 'Loading...');
 
   const SVG_PLAY = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
   const SVG_PAUSE = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
@@ -4975,7 +4997,7 @@ function mountVlcPlayer(item, url) {
           }
           mse.fetchingSeqs.delete(nextSeq);
           if (mse.fetchingSeqs.size === 0) mse.inFlightSeq = -1;
-          if (vlc.playbackMode === 'Remux' && !vlc.useCompatVideo && (isFatalCodecErr || !mse.hasRenderedFirstSeg || attempt >= 4)) {
+          if (vlc.playbackMode === 'Remux' && !vlc.useCompatVideo && (isFatalCodecErr || !mse.hasRenderedFirstSeg)) {
             requestPlanAndStart(v.currentTime || 0, true, true);
           }
         });
@@ -4995,16 +5017,69 @@ function mountVlcPlayer(item, url) {
       return preferred;
     }
     if (preferred && MediaSource.isTypeSupported(preferred)) return preferred;
-    const candidates = hasAudio
-      ? [
-          'video/mp4; codecs="avc1.640028,mp4a.40.2"',
-          'video/mp4; codecs="avc1.42E01E,mp4a.40.2"',
-        ]
-      : [
-          'video/mp4; codecs="avc1.640028"',
-          'video/mp4; codecs="avc1.42E01E"',
-        ];
+    const audioSuffix = hasAudio ? ',mp4a.40.2' : '';
+    const isHevc = preferred && (preferred.indexOf('hvc1.') !== -1 || preferred.indexOf('hev1.') !== -1);
+    const isVp9 = preferred && preferred.indexOf('vp09.') !== -1;
+    const isAv1 = preferred && preferred.indexOf('av01.') !== -1;
+    let candidates;
+    if (isHevc) {
+      const swapped = preferred.indexOf('hvc1.') !== -1
+        ? preferred.replace('hvc1.', 'hev1.')
+        : preferred.replace('hev1.', 'hvc1.');
+      candidates = [
+        swapped,
+        'video/mp4; codecs="hvc1.2.4.L150.B0' + audioSuffix + '"',
+        'video/mp4; codecs="hev1.2.4.L150.B0' + audioSuffix + '"',
+        'video/mp4; codecs="hvc1.2.4.L120.B0' + audioSuffix + '"',
+        'video/mp4; codecs="hev1.2.4.L120.B0' + audioSuffix + '"',
+        'video/mp4; codecs="hvc1.1.6.L150.90' + audioSuffix + '"',
+        'video/mp4; codecs="hvc1.1.6.L120.90' + audioSuffix + '"',
+        'video/mp4; codecs="hev1.1.6.L120.90' + audioSuffix + '"',
+      ];
+    } else if (isVp9) {
+      candidates = [
+        'video/mp4; codecs="vp09.00.41.08' + audioSuffix + '"',
+        'video/mp4; codecs="vp09.02.41.10' + audioSuffix + '"',
+      ];
+    } else if (isAv1) {
+      candidates = [
+        'video/mp4; codecs="av01.0.08M.08' + audioSuffix + '"',
+        'video/mp4; codecs="av01.0.08M.10' + audioSuffix + '"',
+      ];
+    } else {
+      candidates = [
+        'video/mp4; codecs="avc1.640028' + audioSuffix + '"',
+        'video/mp4; codecs="avc1.42E01E' + audioSuffix + '"',
+      ];
+    }
     return candidates.find(c => MediaSource.isTypeSupported(c)) || preferred || candidates[0];
+  }
+
+  function installMsePumpTimer(myMseGen) {
+    mse.pumpTimer = setInterval(() => {
+      if (mse.gen !== myMseGen || vlc.gen !== myVlcGen) {
+        clearInterval(mse.pumpTimer);
+        return;
+      }
+      if (vlc.backend === 'mse' && vlc.wantPlay && !v.paused && v.readyState <= 2) {
+        if (!snapToNearestBufferedWindow(v.currentTime || 0, 2.5, true)) {
+          if (!vlc.trackSwitching && !isTimeBuffered(v.currentTime || 0)) {
+            if (!mse.stallSince) mse.stallSince = Date.now();
+            else if (Date.now() - mse.stallSince > 450) setPlayerLoading(true, '');
+          } else {
+            mse.stallSince = 0;
+            setPlayerLoading(false);
+          }
+        } else {
+          mse.stallSince = 0;
+          setPlayerLoading(false);
+        }
+      } else {
+        mse.stallSince = 0;
+        if (mse.hasRenderedFirstSeg || v.readyState >= 3) setPlayerLoading(false);
+      }
+      pumpMse(myMseGen);
+    }, 220);
   }
 
   function startMsePlayback(plan, resumeSec, prewarm) {
@@ -5031,9 +5106,9 @@ function mountVlcPlayer(item, url) {
     mse.segBaseUrl = plan.segBaseUrl;
     mse.isRemote = isRemoteDevice;
     mse.lookaheadSec = plan.mode === 'Transcode'
-      ? (isRemoteDevice ? 20 : 14)
+      ? (isRemoteDevice ? 18 : 14)
       : (isRemoteDevice ? 32 : 24);
-    mse.maxConcurrent = (isRemoteDevice && plan.mode !== 'Transcode') ? 2 : 1;
+    mse.maxConcurrent = plan.mode === 'Transcode' ? 1 : 2;
     mse.videoEl = v;
     mse.itemPath = item.path;
     mse.lastSeekTarget = clampedResume;
@@ -5088,27 +5163,7 @@ function mountVlcPlayer(item, url) {
               try { v.currentTime = clampedResume; } catch (_) {}
             }
             pumpMse(myMseGen);
-            mse.pumpTimer = setInterval(() => {
-              if (mse.gen !== myMseGen || vlc.gen !== myVlcGen) {
-                clearInterval(mse.pumpTimer);
-                return;
-              }
-              if (vlc.backend === 'mse' && vlc.wantPlay && !v.paused && v.readyState <= 2) {
-                if (!snapToNearestBufferedWindow(v.currentTime || 0, 2.5, true)) {
-                  if (!vlc.trackSwitching) {
-                    if (!mse.stallSince) mse.stallSince = Date.now();
-                    else if (Date.now() - mse.stallSince > 350) setPlayerLoading(true, 'Buffering...');
-                  }
-                } else {
-                  mse.stallSince = 0;
-                  setPlayerLoading(false);
-                }
-              } else {
-                mse.stallSince = 0;
-                if (mse.hasRenderedFirstSeg || v.readyState >= 3) setPlayerLoading(false);
-              }
-              pumpMse(myMseGen);
-            }, 220);
+            installMsePumpTimer(myMseGen);
           },
         }, myMseGen);
       };
@@ -5412,7 +5467,9 @@ function mountVlcPlayer(item, url) {
     showOsd('Stream URL Copied');
   };
 
-  function applyVideoTransform() {
+  function applyVideoTransform(targetEl) {
+    const vid = targetEl || v;
+    if (!vid) return;
     const ar = vlc.aspect;
     const ratios = { '16:9': 16 / 9, '4:3': 4 / 3, '21:9': 21 / 9 };
     if (ratios[ar]) {
@@ -5420,23 +5477,24 @@ function mountVlcPlayer(item, url) {
       const ch = wrap.clientHeight || 540;
       const r = ratios[ar];
       if (cw / ch > r) {
-        v.style.height = ch + 'px';
-        v.style.width = Math.round(ch * r) + 'px';
+        vid.style.height = ch + 'px';
+        vid.style.width = Math.round(ch * r) + 'px';
       } else {
-        v.style.width = cw + 'px';
-        v.style.height = Math.round(cw / r) + 'px';
+        vid.style.width = cw + 'px';
+        vid.style.height = Math.round(cw / r) + 'px';
       }
-      v.style.objectFit = 'fill';
+      vid.style.objectFit = 'fill';
     } else {
-      v.style.width = '100%';
-      v.style.height = '100%';
-      v.style.objectFit = ar === 'fill' ? 'cover' : (ar === 'stretch' ? 'fill' : 'contain');
+      vid.style.width = '100%';
+      vid.style.height = '100%';
+      vid.style.objectFit = ar === 'fill' ? 'cover' : (ar === 'stretch' ? 'fill' : 'contain');
     }
     wrap.style.transform = 'scale(' + vlc.zoom + ') rotate(' + vlc.rotate + 'deg)';
-    v.style.filter = 'brightness(' + vlc.brightness + '%) contrast(' + vlc.contrast + '%)';
+    vid.style.filter = 'brightness(' + vlc.brightness + '%) contrast(' + vlc.contrast + '%)';
   }
-  vlc.onResize = applyVideoTransform;
-  window.addEventListener('resize', applyVideoTransform);
+  const onWindowResize = () => applyVideoTransform(v);
+  vlc.onResize = onWindowResize;
+  window.addEventListener('resize', onWindowResize);
 
   el('vlcAspectChips').onclick = e => {
     const b = e.target.closest('.vlc-chip');
@@ -5651,155 +5709,203 @@ function mountVlcPlayer(item, url) {
     el('vlcSeekBuf').style.width = Math.min(100, (bufEnd / dur) * 100) + '%';
   }
 
-  v.addEventListener('play', () => {
-    if (pcm.holdingVideo) return;
-    vlc.wantPlay = true;
-    el('vlcPlayBtn').innerHTML = SVG_PAUSE;
-    wakeHud();
-    if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
-      if (supportsWebAudioPcm()) {
-        if (!pcm.startedAudio) {
-          const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
-          startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
+  function attachVideoListeners(targetV) {
+    targetV.addEventListener('play', () => {
+      if (targetV !== v || pcm.holdingVideo) return;
+      vlc.wantPlay = true;
+      el('vlcPlayBtn').innerHTML = SVG_PAUSE;
+      wakeHud();
+      if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
+        if (supportsWebAudioPcm()) {
+          if (!pcm.startedAudio) {
+            const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
+            startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
+          } else {
+            if (pcm.ctx && pcm.ctx.state === 'suspended') pcm.ctx.resume().catch(() => {});
+            pcm.lastRafCtx = pcm.ctx ? pcm.ctx.currentTime : 0;
+            scheduleQueuedPcm();
+          }
         } else {
-          if (pcm.ctx && pcm.ctx.state === 'suspended') pcm.ctx.resume().catch(() => {});
-          pcm.lastRafCtx = pcm.ctx ? pcm.ctx.currentTime : 0;
-          scheduleQueuedPcm();
+          if (!ca.src) {
+            const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
+            startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
+          } else {
+            ca.play().catch(() => {});
+          }
         }
-      } else {
-        if (!ca.src) {
-          const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
-          startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
+      }
+    });
+    targetV.addEventListener('pause', () => {
+      if (targetV !== v || pcm.holdingVideo) return;
+      el('vlcPlayBtn').innerHTML = SVG_PLAY;
+      player.classList.remove('idle');
+      if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
+        if (supportsWebAudioPcm()) {
+          if (pcm.ctx && pcm.ctx.state === 'running') pcm.ctx.suspend().catch(() => {});
+        } else {
+          ca.pause();
+        }
+      }
+    });
+    targetV.addEventListener('waiting', () => {
+      if (targetV !== v) return;
+      if (vlc.backend === 'mse' && mse.sb) {
+        const cur = v.currentTime || 0;
+        if (snapToNearestBufferedWindow(cur, 2.5, true)) {
+          return;
+        }
+        pumpMse(mse.gen);
+      } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
+        if (supportsWebAudioPcm()) {
+          if (pcm.ctx && pcm.ctx.state === 'running') pcm.ctx.suspend().catch(() => {});
+        } else {
+          ca.pause();
+        }
+      }
+    });
+    targetV.addEventListener('canplay', () => {
+      if (targetV !== v) return;
+      setPlayerLoading(false);
+      if (vlc.backend === 'mse') mse.stallSince = 0;
+    });
+    targetV.addEventListener('playing', () => {
+      if (targetV !== v) return;
+      setPlayerLoading(false);
+      if (vlc.backend === 'mse') mse.stallSince = 0;
+      if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
+        if (supportsWebAudioPcm()) {
+          if (pcm.startedAudio && !pcm.holdingVideo && pcm.ctx && pcm.ctx.state === 'suspended') {
+            pcm.ctx.resume().catch(() => {});
+            pcm.lastRafCtx = pcm.ctx.currentTime;
+            scheduleQueuedPcm();
+          }
         } else {
           ca.play().catch(() => {});
         }
       }
-    }
-  });
-  v.addEventListener('pause', () => {
-    if (pcm.holdingVideo) return;
-    el('vlcPlayBtn').innerHTML = SVG_PLAY;
-    player.classList.remove('idle');
-    if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
-      if (supportsWebAudioPcm()) {
-        if (pcm.ctx && pcm.ctx.state === 'running') pcm.ctx.suspend().catch(() => {});
-      } else {
-        ca.pause();
+    });
+    targetV.addEventListener('seeking', () => {
+      if (targetV !== v) return;
+      if (vlc.backend === 'mse') {
+        pumpMse(mse.gen);
+      } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native' && supportsWebAudioPcm()) {
+        clearPcmNodesAndQueue(true);
       }
-    }
-  });
-  v.addEventListener('waiting', () => {
-    if (vlc.backend === 'mse' && mse.sb) {
-      const cur = v.currentTime || 0;
-      if (snapToNearestBufferedWindow(cur, 2.5, true)) {
-        return;
+    });
+    targetV.addEventListener('seeked', () => {
+      if (targetV !== v) return;
+      if (vlc.backend === 'mse') {
+        pumpMse(mse.gen);
+      } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
+        const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
+        startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
       }
-      pumpMse(mse.gen);
-    } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
-      if (supportsWebAudioPcm()) {
-        if (pcm.ctx && pcm.ctx.state === 'running') pcm.ctx.suspend().catch(() => {});
-      } else {
-        ca.pause();
+    });
+    targetV.addEventListener('ended', () => {
+      if (targetV !== v) return;
+      stopMseEngine();
+      stopCompanionAudio();
+      if (vlc.autoNext && !vlc.loop && state.previewIdx + 1 < state.previewList.length) {
+        showPreviewAt(state.previewIdx + 1);
       }
-    }
-  });
-  v.addEventListener('canplay', () => {
-    setPlayerLoading(false);
-    if (vlc.backend === 'mse') mse.stallSince = 0;
-  });
-  v.addEventListener('playing', () => {
-    setPlayerLoading(false);
-    if (vlc.backend === 'mse') mse.stallSince = 0;
-    if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
-      if (supportsWebAudioPcm()) {
-        if (pcm.startedAudio && !pcm.holdingVideo && pcm.ctx && pcm.ctx.state === 'suspended') {
-          pcm.ctx.resume().catch(() => {});
-          pcm.lastRafCtx = pcm.ctx.currentTime;
-          scheduleQueuedPcm();
-        }
-      } else {
-        ca.play().catch(() => {});
-      }
-    }
-  });
-  v.addEventListener('seeking', () => {
-    if (vlc.backend === 'mse') {
-      pumpMse(mse.gen);
-    } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native' && supportsWebAudioPcm()) {
-      clearPcmNodesAndQueue(true);
-    }
-  });
-  v.addEventListener('seeked', () => {
-    if (vlc.backend === 'mse') {
-      pumpMse(mse.gen);
-    } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
-      const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
-      startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
-    }
-  });
-  v.addEventListener('ended', () => {
-    stopMseEngine();
-    stopCompanionAudio();
-    if (vlc.autoNext && !vlc.loop && state.previewIdx + 1 < state.previewList.length) {
-      showPreviewAt(state.previewIdx + 1);
-    }
-  });
-  v.addEventListener('progress', updateBufferedBar);
+    });
+    targetV.addEventListener('progress', () => {
+      if (targetV === v) updateBufferedBar();
+    });
 
-  v.addEventListener('timeupdate', () => {
-    const dur = effectiveDuration();
-    const cur = vlc.videoBaseSec + (v.currentTime || 0);
-    el('vlcTimeText').textContent = fmtTime(cur) + ' / ' + fmtTime(dur);
-    if (!scrubbing && dur > 0) {
-      const pct = Math.min(100, (cur / dur) * 100);
-      el('vlcSeekFill').style.width = pct + '%';
-      el('vlcSeekThumb').style.left = pct + '%';
-    }
-    updateBufferedBar();
-    renderActiveSubtitleCue();
+    targetV.addEventListener('timeupdate', () => {
+      if (targetV !== v) return;
+      const dur = effectiveDuration();
+      const cur = vlc.videoBaseSec + (v.currentTime || 0);
+      el('vlcTimeText').textContent = fmtTime(cur) + ' / ' + fmtTime(dur);
+      if (!scrubbing && dur > 0) {
+        const pct = Math.min(100, (cur / dur) * 100);
+        el('vlcSeekFill').style.width = pct + '%';
+        el('vlcSeekThumb').style.left = pct + '%';
+      }
+      updateBufferedBar();
+      renderActiveSubtitleCue();
 
-    if (vlc.backend === 'mse') {
-      pumpMse(mse.gen);
-    }
+      if (vlc.backend === 'mse') {
+        pumpMse(mse.gen);
+      }
 
-    if (!vlc.checkedNativeAudio && vlc.backend === 'direct' && !v.paused && (v.currentTime || 0) >= 0.45) {
-      const hasDecoded = typeof v.webkitAudioDecodedByteCount === 'number'
-        ? v.webkitAudioDecodedByteCount > 0
-        : (typeof v.mozHasAudio === 'boolean' ? v.mozHasAudio : true);
-      vlc.checkedNativeAudio = true;
-      if (!hasDecoded && vlc.tracks.length > 0) {
-        if (caps.mseSupported || caps.nativeHlsSupported) {
-          requestPlanAndStart(v.currentTime || 0, false, true);
-        } else {
-          const decodable = vlc.tracks.find(t => t.serverDecodable && t.channels <= 2)
-            || vlc.tracks.find(t => t.serverDecodable);
-          if (decodable) {
-            vlc.backend = 'pcm-legacy';
-            startCompanionStream(decodable, v, item.path, 'Audio: ' + decodable.codecLabel + ' → Stereo');
+      if (!vlc.checkedNativeAudio && vlc.backend === 'direct' && !v.paused && (v.currentTime || 0) >= 0.45) {
+        const hasDecoded = typeof v.webkitAudioDecodedByteCount === 'number'
+          ? v.webkitAudioDecodedByteCount > 0
+          : (typeof v.mozHasAudio === 'boolean' ? v.mozHasAudio : true);
+        vlc.checkedNativeAudio = true;
+        if (!hasDecoded && vlc.tracks.length > 0) {
+          if (caps.mseSupported || caps.nativeHlsSupported) {
+            requestPlanAndStart(v.currentTime || 0, false, true);
           } else {
-            showUnsupportedAudioBanner(vlc.tracks[0].codecLabel);
+            const decodable = vlc.tracks.find(t => t.serverDecodable && t.channels <= 2)
+              || vlc.tracks.find(t => t.serverDecodable);
+            if (decodable) {
+              vlc.backend = 'pcm-legacy';
+              startCompanionStream(decodable, v, item.path, 'Audio: ' + decodable.codecLabel + ' → Stereo');
+            } else {
+              showUnsupportedAudioBanner(vlc.tracks[0].codecLabel);
+            }
           }
         }
       }
-    }
 
-    if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native' && !supportsWebAudioPcm() && !v.paused && !ca.paused && ca.readyState >= 2) {
-      const delaySec = vlc.audioDelayMs / 1000.0;
-      const audioMoviePos = vlc.audioBaseSec + (ca.currentTime || 0) + delaySec;
-      const signedDrift = cur - audioMoviePos;
-      const absDrift = Math.abs(signedDrift);
-      if (absDrift > 1.2 && Date.now() - vlc.lastSeekRestartAt > 2500) {
-        const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
-        startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
-      } else if (absDrift > 0.08) {
-        const factor = signedDrift > 0 ? 1.04 : 0.96;
-        const targetRate = (vlc.speed || 1) * factor;
-        if (Math.abs(ca.playbackRate - targetRate) > 0.005) ca.playbackRate = targetRate;
-      } else if (Math.abs(ca.playbackRate - (vlc.speed || 1)) > 0.005) {
-        ca.playbackRate = vlc.speed || 1;
+      if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native' && !supportsWebAudioPcm() && !v.paused && !ca.paused && ca.readyState >= 2) {
+        const delaySec = vlc.audioDelayMs / 1000.0;
+        const audioMoviePos = vlc.audioBaseSec + (ca.currentTime || 0) + delaySec;
+        const signedDrift = cur - audioMoviePos;
+        const absDrift = Math.abs(signedDrift);
+        if (absDrift > 1.2 && Date.now() - vlc.lastSeekRestartAt > 2500) {
+          const tr = vlc.activeTrack || vlc.tracks.find(t => t.index === Number(vlc.mode.split(':')[1]));
+          startCompanionStream(tr || Number(vlc.mode.split(':')[1]), v, item.path, '');
+        } else if (absDrift > 0.08) {
+          const factor = signedDrift > 0 ? 1.04 : 0.96;
+          const targetRate = (vlc.speed || 1) * factor;
+          if (Math.abs(ca.playbackRate - targetRate) > 0.005) ca.playbackRate = targetRate;
+        } else if (Math.abs(ca.playbackRate - (vlc.speed || 1)) > 0.005) {
+          ca.playbackRate = vlc.speed || 1;
+        }
       }
-    }
-  });
+    });
+
+    targetV.onerror = () => {
+      if (targetV !== v || vlc.gen !== myVlcGen || vlc.itemPath !== item.path) return;
+      if (vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
+        requestPlanAndStart(v.currentTime || 0, false, false);
+        return;
+      }
+      if (vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
+        requestPlanAndStart(v.currentTime || 0, true, true);
+        return;
+      }
+      if (!vlc.useCompatVideo) {
+        stopMseEngine();
+        vlc.useCompatVideo = true;
+        vlc.backend = 'pcm-legacy';
+        const startSec = Math.floor(v.currentTime || 0);
+        vlc.videoBaseSec = startSec;
+        showOsd('Compat Video Stream...');
+        if (el('vlcResBadge')) {
+          el('vlcResBadge').textContent = 'Compat WebM';
+          el('vlcResBadge').classList.remove('hidden');
+        }
+        v.src = apiUrl('/video-compat?path=' + encodeURIComponent(item.path) + '&t=' + startSec);
+        v.play().catch(() => {});
+        if (vlc.tracks.length > 0 && vlc.mode === 'native') {
+          const tr = vlc.tracks.find(t => t.serverDecodable && t.channels <= 2) || vlc.tracks.find(t => t.serverDecodable);
+          if (tr) startCompanionStream(tr, v, item.path, 'Audio: ' + tr.codecLabel + ' → Stereo');
+        }
+        return;
+      }
+      resetVideoPlayer();
+      const vlcDlFallback = apiUrl('/download?path=' + encodeURIComponent(item.path));
+      el('modalStage').innerHTML = '<div class="stage-fallback"><p>Cannot decode this video format directly in browser.</p>' +
+        '<a id="stageFallbackDl" class="modal-btn" href="' + vlcDlFallback + '" download="' + escHtml(item.name) + '">Download File</a></div>';
+      if (el('stageFallbackDl')) el('stageFallbackDl').onclick = e => requestDownloadConfirm(item, vlcDlFallback, e);
+    };
+  }
+  attachVideoListeners(v);
 
   function showUnsupportedAudioBanner(codecLabel) {
     const alertEl = el('vlcAlert');
@@ -5855,7 +5961,228 @@ function mountVlcPlayer(item, url) {
     }
   }
 
-  async function performWarmMseSwap(reusePlan, requestedOrdinal) {
+  function replacePlanQueryParam(urlStr, key, val) {
+    if (!urlStr) return urlStr;
+    const re = new RegExp('([?&])' + key + '=[^&]*');
+    if (re.test(urlStr)) return urlStr.replace(re, '$1' + key + '=' + val);
+    return urlStr + (urlStr.indexOf('?') !== -1 ? '&' : '?') + key + '=' + val;
+  }
+
+  async function standbySwapMse(plan, initBuf, prewarmedSegs, liveSeq, ctrl) {
+    const starts = Array.isArray(plan.segStartsSec) ? plan.segStartsSec : [];
+    const ends = Array.isArray(plan.segEndsSec) ? plan.segEndsSec : [];
+    const hasAudio = (plan.selectedAudioOrdinal != null && plan.selectedAudioOrdinal >= 0);
+    const nextMime = pickSupportedMimeCodec(plan.mimeCodec, hasAudio);
+    const vNext = document.createElement('video');
+    vNext.playsInline = true;
+    vNext.preload = 'auto';
+    vNext.muted = true;
+    vNext.loop = vlc.loop;
+    vNext.volume = v.volume;
+    vNext.playbackRate = vlc.speed || 1;
+    vNext.style.zIndex = '1';
+    vNext.style.opacity = '0';
+    vNext.style.pointerEvents = 'none';
+    applyVideoTransform(vNext);
+
+    const nextMs = new MediaSource();
+    const nextObjUrl = URL.createObjectURL(nextMs);
+    let cleanedUp = false;
+    const cleanupStandby = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (vlc.standbyCleanup === cleanupStandby) vlc.standbyCleanup = null;
+      try { vNext.pause(); } catch (_) {}
+      try { vNext.removeAttribute('src'); vNext.load(); } catch (_) {}
+      try { vNext.remove(); } catch (_) {}
+      try { URL.revokeObjectURL(nextObjUrl); } catch (_) {}
+    };
+    vlc.standbyCleanup = cleanupStandby;
+
+    try {
+      wrap.insertBefore(vNext, v);
+      await new Promise((resolve, reject) => {
+        if (ctrl.signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        ctrl.signal.addEventListener('abort', onAbort, { once: true });
+        nextMs.addEventListener('sourceopen', () => {
+          ctrl.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, { once: true });
+        vNext.src = nextObjUrl;
+      });
+      if (ctrl.signal.aborted || vlc.gen !== myVlcGen) {
+        cleanupStandby();
+        return;
+      }
+
+      const durSec = (plan.durationMs || 0) / 1000.0;
+      if (durSec > 0 && isFinite(durSec)) {
+        try { nextMs.duration = durSec; } catch (_) {}
+      }
+      const nextSb = nextMs.addSourceBuffer(nextMime);
+      nextSb.mode = 'segments';
+
+      const appendNext = buf => new Promise((resolve, reject) => {
+        if (!buf) return resolve();
+        if (ctrl.signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        const onEnd = () => {
+          ctrl.signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        ctrl.signal.addEventListener('abort', onAbort, { once: true });
+        nextSb.addEventListener('updateend', onEnd, { once: true });
+        nextSb.appendBuffer(buf);
+      });
+
+      await appendNext(initBuf);
+      const appendedSeqs = new Set();
+      if (prewarmedSegs.has(liveSeq)) {
+        await appendNext(prewarmedSegs.get(liveSeq));
+        appendedSeqs.add(liveSeq);
+      }
+      if (prewarmedSegs.has(liveSeq + 1)) {
+        await appendNext(prewarmedSegs.get(liveSeq + 1));
+        appendedSeqs.add(liveSeq + 1);
+      }
+      if (ctrl.signal.aborted || vlc.gen !== myVlcGen) {
+        cleanupStandby();
+        return;
+      }
+
+      const wasPlaying = vlc.wantPlay && !v.paused;
+      const anchorSec = Math.max(0, (v.currentTime || 0) + (wasPlaying ? 0.05 : 0));
+      try { vNext.currentTime = anchorSec; } catch (_) {}
+
+      await new Promise(resolve => {
+        if (vNext.readyState >= 3 || ctrl.signal.aborted) return resolve();
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          vNext.removeEventListener('canplay', finish);
+          vNext.removeEventListener('seeked', finish);
+          ctrl.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        vNext.addEventListener('canplay', finish, { once: true });
+        vNext.addEventListener('seeked', finish, { once: true });
+        ctrl.signal.addEventListener('abort', finish, { once: true });
+        setTimeout(finish, 1400);
+      });
+
+      if (ctrl.signal.aborted || vlc.gen !== myVlcGen) {
+        cleanupStandby();
+        return;
+      }
+
+      if (wasPlaying) {
+        const liveDiff = (v.currentTime || 0) - (vNext.currentTime || 0);
+        if (Math.abs(liveDiff) > 0.14) {
+          try { vNext.currentTime = Math.max(0, (v.currentTime || 0) + 0.03); } catch (_) {}
+        }
+        await vNext.play().catch(() => {});
+        await new Promise(resolve => requestAnimationFrame(() => resolve()));
+      }
+
+      if (ctrl.signal.aborted || vlc.gen !== myVlcGen) {
+        cleanupStandby();
+        return;
+      }
+
+      // Atomic visible + audio handoff (zero black frame, zero audio pause)
+      const oldV = v;
+      oldV.muted = true;
+      vNext.muted = vlc.userMuted;
+      vNext.volume = oldV.volume;
+      vNext.playbackRate = vlc.speed || 1;
+      applyAudioGain(vNext, vlc.boost);
+
+      vNext.style.zIndex = '2';
+      vNext.style.opacity = '1';
+      vNext.style.pointerEvents = '';
+      oldV.style.zIndex = '1';
+      oldV.style.opacity = '0';
+      oldV.id = 'vlcVideoOld';
+      vNext.id = 'vlcVideo';
+      vlc.standbyCleanup = null;
+
+      stopMseEngine();
+      stopCompanionAudio();
+      mse.gen++;
+      const myMseGen = mse.gen;
+      const isRemoteDevice = state.activeDeviceId !== 'phone';
+      mse.ms = nextMs;
+      mse.sb = nextSb;
+      mse.objectUrl = nextObjUrl;
+      mse.mimeCodec = nextMime;
+      mse.segStarts = starts;
+      mse.segEnds = ends;
+      mse.durationSec = durSec;
+      mse.segBaseUrl = plan.segBaseUrl;
+      mse.isRemote = isRemoteDevice;
+      mse.lookaheadSec = plan.mode === 'Transcode'
+        ? (isRemoteDevice ? 18 : 14)
+        : (isRemoteDevice ? 32 : 24);
+      mse.maxConcurrent = plan.mode === 'Transcode' ? 1 : 2;
+      mse.videoEl = vNext;
+      mse.itemPath = item.path;
+      mse.lastSeekTarget = -1;
+      mse.seekingAnchorLoaded = false;
+      mse.hasRenderedFirstSeg = true;
+      mse.stallSince = 0;
+      for (const s of appendedSeqs) mse.loadedSegs.add(s);
+      for (const [pSeq, pBuf] of prewarmedSegs.entries()) {
+        if (!appendedSeqs.has(pSeq)) {
+          mse.readySegs.set(pSeq, { buf: pBuf, wasSeekAnchor: false });
+        }
+      }
+
+      nextSb.addEventListener('updateend', () => {
+        if (mse.gen !== myMseGen) return;
+        const finished = mse.queue.shift();
+        mse.appending = false;
+        if (finished && finished.onDone) finished.onDone();
+        drainMseQueue(myMseGen);
+        pumpMse(myMseGen);
+      });
+
+      v = vNext;
+      pcm.videoEl = vNext;
+      vlc.backend = 'mse';
+      vlc.playbackMode = plan.mode;
+      vlc.mode = 'native';
+      vlc.videoBaseSec = 0;
+      vlc.currentPlan = plan;
+      vlc.tracks = (plan.audioTracks || []).map((t, i) => Object.assign({}, t, { ordinal: i }));
+      vlc.selectedAudioOrdinal = plan.selectedAudioOrdinal;
+      renderTrackSelectors(vlc.tracks, plan.selectedAudioOrdinal);
+      updateBadgesFromPlan(plan);
+      attachVideoListeners(vNext);
+      setPlayerLoading(false);
+
+      installMsePumpTimer(myMseGen);
+      pumpMse(myMseGen);
+      if (wasPlaying && vNext.paused) {
+        vNext.play().catch(() => {});
+      }
+
+      requestAnimationFrame(() => {
+        try {
+          oldV.pause();
+          oldV.removeAttribute('src');
+          oldV.load();
+          oldV.remove();
+        } catch (_) {}
+      });
+    } catch (err) {
+      cleanupStandby();
+      throw err;
+    }
+  }
+
+  async function performWarmMseSwap(reusePlan, requestedOrdinal, osdAfterSwap) {
     if (vlc.trackSwitchAbort) {
       try { vlc.trackSwitchAbort.abort(); } catch (_) {}
     }
@@ -5863,28 +6190,61 @@ function mountVlcPlayer(item, url) {
     vlc.trackSwitchAbort = ctrl;
     vlc.trackSwitching = true;
     try {
-      const prepTime = (v.currentTime || 0) + 0.6;
+      const prepTime = (v.currentTime || 0) + (v.paused ? 0 : 0.3);
       let plan = reusePlan;
       if (!plan) {
-        let q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&' + vlc.capsQuery + '&t=' + Math.max(0, prepTime).toFixed(1));
-        if (vlc.playbackMode === 'Transcode') {
-          q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&mse=1&hls=0&avc=0&hevc=0&hevc10=0&vp9=0&av1=0&t=' + Math.max(0, prepTime).toFixed(1));
-        }
-        if (requestedOrdinal != null && requestedOrdinal >= 0) {
-          q += '&audioTrack=' + requestedOrdinal;
-        }
-        const planRes = await fetch(q, { signal: ctrl.signal });
-        if (!planRes.ok) throw new Error('Plan HTTP ' + planRes.status);
-        plan = await planRes.json();
-        if (vlc.gen !== myVlcGen || vlc.itemPath !== item.path || ctrl.signal.aborted) return;
-        if (plan.mode === 'DirectPlay') {
-          plan = Object.assign({}, plan, { mode: 'Remux', reason: 'Direct Stream' });
+        const curPlan = vlc.currentPlan;
+        const targetTr = (requestedOrdinal != null && requestedOrdinal >= 0) ? vlc.tracks[requestedOrdinal] : null;
+        if (curPlan &&
+            vlc.backend === 'mse' &&
+            curPlan.initUrl &&
+            curPlan.segBaseUrl &&
+            targetTr &&
+            (!curPlan.mimeCodec || curPlan.mimeCodec.indexOf('mp4a') !== -1)) {
+          const canCopy = !!targetTr.canCopyDirectly;
+          const copyInt = canCopy ? '1' : '0';
+          const nextInit = replacePlanQueryParam(replacePlanQueryParam(curPlan.initUrl, 'audioTrack', requestedOrdinal), 'copyAudio', copyInt);
+          const nextSeg = replacePlanQueryParam(replacePlanQueryParam(curPlan.segBaseUrl, 'audioTrack', requestedOrdinal), 'copyAudio', copyInt);
+          const nextHls = curPlan.hlsUrl
+            ? replacePlanQueryParam(replacePlanQueryParam(curPlan.hlsUrl, 'audioTrack', requestedOrdinal), 'copyAudio', copyInt)
+            : '';
+          const vLabel = curPlan.videoCodec || 'Video';
+          const aLabel = canCopy
+            ? ((targetTr.codecLabel || 'AAC') + ' Direct')
+            : ((targetTr.codecLabel || 'Audio') + ' → AAC');
+          const nextReason = vlc.playbackMode === 'Transcode'
+            ? 'Transcode · H.264 + AAC'
+            : ('Direct Stream · ' + vLabel + ' · ' + aLabel);
+          plan = Object.assign({}, curPlan, {
+            selectedAudioOrdinal: requestedOrdinal,
+            copyAudioDirectly: canCopy,
+            reason: nextReason,
+            initUrl: nextInit,
+            segBaseUrl: nextSeg,
+            hlsUrl: nextHls,
+          });
+        } else {
+          let q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&' + vlc.capsQuery + '&t=' + Math.max(0, prepTime).toFixed(1));
+          if (vlc.playbackMode === 'Transcode') {
+            q = apiUrl('/playback-info?path=' + encodeURIComponent(item.path) + '&mse=1&hls=0&avc=0&hevc=0&hevc10=0&vp9=0&av1=0&t=' + Math.max(0, prepTime).toFixed(1));
+          }
+          if (requestedOrdinal != null && requestedOrdinal >= 0) {
+            q += '&audioTrack=' + requestedOrdinal;
+          }
+          const planRes = await fetch(q, { signal: ctrl.signal });
+          if (!planRes.ok) throw new Error('Plan HTTP ' + planRes.status);
+          plan = await planRes.json();
+          if (vlc.gen !== myVlcGen || vlc.itemPath !== item.path || ctrl.signal.aborted) return;
+          if (plan.mode === 'DirectPlay') {
+            plan = Object.assign({}, plan, { mode: 'Remux', reason: 'Direct Stream' });
+          }
         }
       }
 
       if (!caps.mseSupported) {
         vlc.trackSwitching = false;
         applyPlaybackPlan(plan, v.currentTime || 0, true);
+        if (osdAfterSwap) showOsd(osdAfterSwap);
         return;
       }
 
@@ -5900,7 +6260,7 @@ function mountVlcPlayer(item, url) {
         fetch(segUrlBase + prepSeq, { signal: ctrl.signal }).then(r => { if (!r.ok) throw new Error('Seg HTTP ' + r.status); return r.arrayBuffer(); }),
       ];
       const prepEnd = ends[prepSeq] != null ? ends[prepSeq] : ((starts[prepSeq] || 0) + 4);
-      const nearBoundary = prepSeq + 1 < starts.length && (prepEnd - prepTime) < 1.6;
+      const nearBoundary = prepSeq + 1 < starts.length && (prepEnd - prepTime) < 1.8;
       if (nearBoundary) {
         fetches.push(
           fetch(segUrlBase + (prepSeq + 1), { signal: ctrl.signal })
@@ -5927,10 +6287,14 @@ function mountVlcPlayer(item, url) {
         if (catchupAb) prewarmedSegs.set(liveSeq, new Uint8Array(catchupAb));
       }
 
-      const swapSec = v.currentTime || liveTime;
+      if (vlc.backend === 'mse' && !v.error) {
+        await standbySwapMse(plan, initBuf, prewarmedSegs, liveSeq, ctrl);
+      } else {
+        applyPlaybackPlan(plan, v.currentTime || liveTime, true, { initBuf, prewarmedSegs });
+      }
       vlc.trackSwitching = false;
       vlc.trackSwitchAbort = null;
-      applyPlaybackPlan(plan, swapSec, true, { initBuf, prewarmedSegs });
+      if (osdAfterSwap) showOsd(osdAfterSwap);
     } catch (err) {
       vlc.trackSwitching = false;
       if (err && err.name === 'AbortError') return;
@@ -5954,8 +6318,7 @@ function mountVlcPlayer(item, url) {
     const trName = tr ? (tr.name || tr.codecLabel || ('Track ' + (ordinal + 1))) : ('Track ' + (ordinal + 1));
 
     if (caps.mseSupported) {
-      showOsd('Preparing audio: ' + trName + '...');
-      performWarmMseSwap(null, ordinal);
+      performWarmMseSwap(null, ordinal, 'Audio: ' + trName);
     } else if (caps.nativeHlsSupported) {
       showOsd('Audio: ' + trName);
       requestPlanAndStart(v.currentTime || 0, vlc.playbackMode === 'Transcode', true);
@@ -6054,44 +6417,6 @@ function mountVlcPlayer(item, url) {
         startLegacyDirectOrCompat(resumeSec);
       });
   }
-
-  v.onerror = () => {
-    if (vlc.gen !== myVlcGen || vlc.itemPath !== item.path) return;
-    if (vlc.backend === 'direct' && (caps.mseSupported || caps.nativeHlsSupported)) {
-      showOsd('Switching to Direct Stream...');
-      requestPlanAndStart(v.currentTime || 0, false, false);
-      return;
-    }
-    if (vlc.backend === 'mse' && vlc.playbackMode === 'Remux') {
-      showOsd('Switching to Hardware Transcode...');
-      requestPlanAndStart(v.currentTime || 0, true, true);
-      return;
-    }
-    if (!vlc.useCompatVideo) {
-      stopMseEngine();
-      vlc.useCompatVideo = true;
-      vlc.backend = 'pcm-legacy';
-      const startSec = Math.floor(v.currentTime || 0);
-      vlc.videoBaseSec = startSec;
-      showOsd('Compat Video Stream...');
-      if (el('vlcResBadge')) {
-        el('vlcResBadge').textContent = 'Compat WebM';
-        el('vlcResBadge').classList.remove('hidden');
-      }
-      v.src = apiUrl('/video-compat?path=' + encodeURIComponent(item.path) + '&t=' + startSec);
-      v.play().catch(() => {});
-      if (vlc.tracks.length > 0 && vlc.mode === 'native') {
-        const tr = vlc.tracks.find(t => t.serverDecodable && t.channels <= 2) || vlc.tracks.find(t => t.serverDecodable);
-        if (tr) startCompanionStream(tr, v, item.path, 'Audio: ' + tr.codecLabel + ' → Stereo');
-      }
-      return;
-    }
-    resetVideoPlayer();
-    const vlcDlFallback = apiUrl('/download?path=' + encodeURIComponent(item.path));
-    el('modalStage').innerHTML = '<div class="stage-fallback"><p>Cannot decode this video format directly in browser.</p>' +
-      '<a id="stageFallbackDl" class="modal-btn" href="' + vlcDlFallback + '" download="' + escHtml(item.name) + '">Download File</a></div>';
-    if (el('stageFallbackDl')) el('stageFallbackDl').onclick = e => requestDownloadConfirm(item, vlcDlFallback, e);
-  };
 
   requestPlanAndStart(0, false, false);
 }

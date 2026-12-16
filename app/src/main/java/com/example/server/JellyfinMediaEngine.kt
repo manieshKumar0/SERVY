@@ -15,6 +15,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.roundToLong
 
@@ -39,6 +43,13 @@ internal class JellyfinMediaEngine(
     }
     private val avcConfigCache = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean = size > 16
+    }
+    private val segmentByteCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean = size > 10
+    }
+    private val inFlightSegments = ConcurrentHashMap<String, CompletableFuture<ByteArray?>>()
+    private val prefetchExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "servy-local-seg-prefetch").apply { isDaemon = true }
     }
 
     private fun cacheKey(virtualPath: String): String {
@@ -148,12 +159,39 @@ internal class JellyfinMediaEngine(
             )
         }
 
-        return Fmp4Muxer.buildInitSegment(
+        val initBytes = Fmp4Muxer.buildInitSegment(
             video = videoCfg,
             audio = audioCfg,
             durationMs = inspect.durationMs,
         )
+        if (mode == PlaybackMode.REMUX) {
+            prewarmRemuxStartup(virtualPath, audioOrdinal, copyAudioDirectly)
+        }
+        return initBytes
     }
+
+    fun prewarmRemuxStartup(
+        virtualPath: String,
+        audioOrdinal: Int,
+        copyAudioDirectly: Boolean,
+    ) {
+        val segments = getSegments(virtualPath)
+        if (segments.isEmpty()) return
+        val fileKey = cacheKey(virtualPath)
+        scheduleNextSegmentPrefetch(virtualPath, fileKey, segments, 0, PlaybackMode.REMUX, audioOrdinal, copyAudioDirectly, 0)
+        if (segments.size > 1) {
+            scheduleNextSegmentPrefetch(virtualPath, fileKey, segments, 1, PlaybackMode.REMUX, audioOrdinal, copyAudioDirectly, 0)
+        }
+    }
+
+    private fun segmentByteKey(
+        fileKey: String,
+        seqIndex: Int,
+        mode: PlaybackMode,
+        audioOrdinal: Int,
+        copyAudioDirectly: Boolean,
+        audioDelayMs: Int,
+    ): String = "$fileKey|$seqIndex|${mode.name}|$audioOrdinal|$copyAudioDirectly|$audioDelayMs"
 
     fun buildMediaSegment(
         virtualPath: String,
@@ -165,14 +203,95 @@ internal class JellyfinMediaEngine(
     ): ByteArray? {
         val segments = getSegments(virtualPath)
         val seg = segments.getOrNull(seqIndex) ?: return null
+        val fileKey = cacheKey(virtualPath)
+        val segKey = segmentByteKey(fileKey, seqIndex, mode, audioOrdinal, copyAudioDirectly, audioDelayMs)
+        synchronized(cacheLock) {
+            segmentByteCache[segKey]?.let { cached ->
+                if (mode == PlaybackMode.REMUX && seqIndex + 1 < segments.size) {
+                    scheduleNextSegmentPrefetch(virtualPath, fileKey, segments, seqIndex + 1, mode, audioOrdinal, copyAudioDirectly, audioDelayMs)
+                }
+                return cached
+            }
+        }
+
         val inspect = inspectProvider(virtualPath) ?: return null
         val audioTrack = if (audioOrdinal >= 0) inspect.audioTracks.getOrNull(audioOrdinal) else null
         val isLast = seqIndex >= segments.lastIndex
 
-        return if (mode == PlaybackMode.TRANSCODE) {
-            buildTranscodeSegment(virtualPath, inspect, seg, isLast, audioTrack, copyAudioDirectly, audioDelayMs)
-        } else {
-            buildRemuxSegment(virtualPath, inspect, seg, isLast, audioTrack, copyAudioDirectly, audioDelayMs)
+        val built = buildOrJoinSegment(segKey, virtualPath, inspect, seg, isLast, mode, audioTrack, copyAudioDirectly, audioDelayMs)
+        if (built != null && mode == PlaybackMode.REMUX) {
+            if (seqIndex + 1 < segments.size) {
+                scheduleNextSegmentPrefetch(virtualPath, fileKey, segments, seqIndex + 1, mode, audioOrdinal, copyAudioDirectly, audioDelayMs)
+            }
+            if (seqIndex + 2 < segments.size) {
+                scheduleNextSegmentPrefetch(virtualPath, fileKey, segments, seqIndex + 2, mode, audioOrdinal, copyAudioDirectly, audioDelayMs)
+            }
+        }
+        return built
+    }
+
+    private fun buildOrJoinSegment(
+        segKey: String,
+        virtualPath: String,
+        inspect: MediaInspectResult,
+        seg: MediaSegmentEntry,
+        isLast: Boolean,
+        mode: PlaybackMode,
+        audioTrack: MediaAudioTrackInfo?,
+        copyAudioDirectly: Boolean,
+        audioDelayMs: Int,
+    ): ByteArray? {
+        synchronized(cacheLock) {
+            segmentByteCache[segKey]?.let { return it }
+        }
+        val created = CompletableFuture<ByteArray?>()
+        val existing = inFlightSegments.putIfAbsent(segKey, created)
+        if (existing != null) {
+            return runCatching { existing.get(20_000L, TimeUnit.MILLISECONDS) }.getOrNull()
+        }
+        return try {
+            val result = if (mode == PlaybackMode.TRANSCODE) {
+                buildTranscodeSegment(virtualPath, inspect, seg, isLast, audioTrack, copyAudioDirectly, audioDelayMs)
+            } else {
+                buildRemuxSegment(virtualPath, inspect, seg, isLast, audioTrack, copyAudioDirectly, audioDelayMs)
+            }
+            if (result != null && result.isNotEmpty() && result.size <= 16 * 1024 * 1024) {
+                synchronized(cacheLock) { segmentByteCache[segKey] = result }
+            }
+            created.complete(result)
+            result
+        } catch (_: Throwable) {
+            created.complete(null)
+            null
+        } finally {
+            inFlightSegments.remove(segKey, created)
+        }
+    }
+
+    private fun scheduleNextSegmentPrefetch(
+        virtualPath: String,
+        fileKey: String,
+        segments: List<MediaSegmentEntry>,
+        nextSeqIndex: Int,
+        mode: PlaybackMode,
+        audioOrdinal: Int,
+        copyAudioDirectly: Boolean,
+        audioDelayMs: Int,
+    ) {
+        if (nextSeqIndex !in segments.indices) return
+        val nextKey = segmentByteKey(fileKey, nextSeqIndex, mode, audioOrdinal, copyAudioDirectly, audioDelayMs)
+        synchronized(cacheLock) {
+            if (segmentByteCache.containsKey(nextKey)) return
+        }
+        if (inFlightSegments.containsKey(nextKey)) return
+        val inspect = inspectProvider(virtualPath) ?: return
+        val audioTrack = if (audioOrdinal >= 0) inspect.audioTracks.getOrNull(audioOrdinal) else null
+        val nextSeg = segments[nextSeqIndex]
+        val isLast = nextSeqIndex >= segments.lastIndex
+        runCatching {
+            prefetchExecutor.execute {
+                buildOrJoinSegment(nextKey, virtualPath, inspect, nextSeg, isLast, mode, audioTrack, copyAudioDirectly, audioDelayMs)
+            }
         }
     }
 
@@ -204,19 +323,36 @@ internal class JellyfinMediaEngine(
 
         val fps = vt.fps.coerceIn(10.0, 120.0)
         val fallbackFrameDurUs = (1_000_000.0 / fps).toLong().coerceAtLeast(8_000L)
+        val minVideoPtsUs = rawVideoFrames.minOf { it.ptsUs }
+        val maxVideoEndUs = maxOf(
+            seg.endUs,
+            rawVideoFrames.maxOf { it.ptsUs } + fallbackFrameDurUs,
+        )
+        val effVideoSegEndUs = if (!isLast) maxVideoEndUs else null
         val (videoBaseTicks, videoSamples) = Fmp4Muxer.computeVideoSamples(
             rawFrames = rawVideoFrames,
             fallbackFrameDurationUs = fallbackFrameDurUs,
-            segmentEndUs = if (!isLast) seg.endUs else null,
+            segmentEndUs = effVideoSegEndUs,
         )
+
+        val effAudioStartUs = if (seg.index > 0 && minVideoPtsUs > seg.startUs + 250_000L) {
+            minVideoPtsUs
+        } else {
+            seg.startUs
+        }
+        val effAudioEndUs = if (!isLast) {
+            maxOf(effAudioStartUs + 100_000L, maxVideoEndUs)
+        } else {
+            maxOf(effAudioStartUs + 100_000L, rawVideoFrames.maxOf { it.ptsUs } + fallbackFrameDurUs)
+        }
 
         val (audioBaseTicks, audioSamples) = if (audioTrack != null) {
             buildSegmentAudio(
                 virtualPath = virtualPath,
                 mkv = mkv,
                 audioTrack = audioTrack,
-                segStartUs = seg.startUs,
-                segEndUs = seg.endUs,
+                segStartUs = effAudioStartUs,
+                segEndUs = effAudioEndUs,
                 copyDirectly = copyAudioDirectly,
                 audioDelayMs = audioDelayMs,
             )
@@ -1175,7 +1311,9 @@ internal class JellyfinMediaEngine(
     }
 
     private fun computeTranscodeSize(srcW: Int, srcH: Int): Pair<Int, Int> {
-        val scale = minOf(1920.0 / srcW, 1080.0 / srcH, 1.0)
+        val capW = if (srcW > 1920 || srcH > 1080) 1280.0 else 1920.0
+        val capH = if (srcW > 1920 || srcH > 1080) 720.0 else 1080.0
+        val scale = minOf(capW / srcW, capH / srcH, 1.0)
         val w = (((srcW * scale).toInt() / 16).coerceAtLeast(2)) * 16
         val h = (((srcH * scale).toInt() / 16).coerceAtLeast(2)) * 16
         return w to h

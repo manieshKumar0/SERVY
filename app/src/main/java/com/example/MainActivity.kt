@@ -88,6 +88,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.service.ServerStatus
 import com.example.storage.EntryItem
+import com.example.ui.ActivityDetailSection
 import com.example.ui.ActivityScreen
 import com.example.ui.AppTab
 import com.example.ui.FileBrowserScreen
@@ -188,6 +189,8 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = uiState.selectedTab != AppTab.HOME) {
                     if (uiState.selectedTab == AppTab.FILES) {
                         viewModel.navigateBrowserBack()
+                    } else if (uiState.selectedTab == AppTab.ACTIVITY && uiState.activityDetailSection != null) {
+                        viewModel.closeActivityDetail()
                     } else {
                         viewModel.selectTab(AppTab.HOME)
                     }
@@ -255,10 +258,12 @@ class MainActivity : ComponentActivity() {
                                         isRunning = uiState.server.status == ServerStatus.RUNNING,
                                         encrypted = uiState.server.encrypted,
                                         canNavigateBackInFiles = uiState.browser.currentPath != "/",
+                                        isActivityDetailOpen = uiState.activityDetailSection != null,
                                         hasActivities = uiState.server.recentActivities.isNotEmpty() ||
                                             uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                             uiState.server.hubTelemetry.clients.isNotEmpty(),
                                         onFilesBack = { viewModel.navigateBrowserBack() },
+                                        onActivityBack = { viewModel.closeActivityDetail() },
                                         onShareFolderInFiles = { folderPickerLauncher.launch(null) },
                                         onShareFilesInFiles = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                         onClearActivity = { viewModel.clearActivities() },
@@ -282,6 +287,7 @@ class MainActivity : ComponentActivity() {
                                     onRefreshFiles = { viewModel.refreshFileBrowser() },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
+                                    onOpenActivityDetail = { viewModel.openActivityDetail(it) },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
                                     onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                         viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -302,10 +308,12 @@ class MainActivity : ComponentActivity() {
                                     isRunning = uiState.server.status == ServerStatus.RUNNING,
                                     encrypted = uiState.server.encrypted,
                                     canNavigateBackInFiles = uiState.browser.currentPath != "/",
+                                    isActivityDetailOpen = uiState.activityDetailSection != null,
                                     hasActivities = uiState.server.recentActivities.isNotEmpty() ||
                                         uiState.server.hubTelemetry.timeline.isNotEmpty() ||
                                         uiState.server.hubTelemetry.clients.isNotEmpty(),
                                     onFilesBack = { viewModel.navigateBrowserBack() },
+                                    onActivityBack = { viewModel.closeActivityDetail() },
                                     onShareFolderInFiles = { folderPickerLauncher.launch(null) },
                                     onShareFilesInFiles = { shareFilesLauncher.launch(arrayOf("*/*")) },
                                     onClearActivity = { viewModel.clearActivities() },
@@ -365,6 +373,7 @@ class MainActivity : ComponentActivity() {
                                 onRefreshFiles = { viewModel.refreshFileBrowser() },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
+                                onOpenActivityDetail = { viewModel.openActivityDetail(it) },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
                                 onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                     viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -391,8 +400,10 @@ private fun ServyTopBar(
     isRunning: Boolean,
     encrypted: Boolean,
     canNavigateBackInFiles: Boolean,
+    isActivityDetailOpen: Boolean,
     hasActivities: Boolean,
     onFilesBack: () -> Unit,
+    onActivityBack: () -> Unit,
     onShareFolderInFiles: () -> Unit,
     onShareFilesInFiles: () -> Unit,
     onClearActivity: () -> Unit,
@@ -453,17 +464,19 @@ private fun ServyTopBar(
                     }
                 }
             } else {
-                val centerTitle = when (selectedTab) {
-                    AppTab.FILES -> stringResource(R.string.nav_files)
-                    AppTab.ACTIVITY -> stringResource(R.string.nav_activity)
-                    AppTab.SETTINGS -> stringResource(R.string.nav_settings)
-                    AppTab.HOME -> ""
+                val centerTitle = when {
+                    selectedTab == AppTab.FILES -> stringResource(R.string.nav_files)
+                    selectedTab == AppTab.ACTIVITY && isActivityDetailOpen -> stringResource(R.string.activity_all_title)
+                    selectedTab == AppTab.ACTIVITY -> stringResource(R.string.nav_activity)
+                    selectedTab == AppTab.SETTINGS -> stringResource(R.string.nav_settings)
+                    else -> ""
                 }
-                val centerTag = when (selectedTab) {
-                    AppTab.FILES -> "tab_header_files"
-                    AppTab.ACTIVITY -> "tab_header_activity"
-                    AppTab.SETTINGS -> "tab_header_settings"
-                    AppTab.HOME -> "tab_header_home"
+                val centerTag = when {
+                    selectedTab == AppTab.FILES -> "tab_header_files"
+                    selectedTab == AppTab.ACTIVITY && isActivityDetailOpen -> "tab_header_activity_all"
+                    selectedTab == AppTab.ACTIVITY -> "tab_header_activity"
+                    selectedTab == AppTab.SETTINGS -> "tab_header_settings"
+                    else -> "tab_header_home"
                 }
 
                 Box(
@@ -479,6 +492,20 @@ private fun ServyTopBar(
                                 .align(Alignment.CenterStart)
                                 .minimumInteractiveComponentSize()
                                 .testTag("browser_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    } else if (selectedTab == AppTab.ACTIVITY && isActivityDetailOpen) {
+                        IconButton(
+                            onClick = onActivityBack,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .minimumInteractiveComponentSize()
+                                .testTag("activity_back_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -530,7 +557,7 @@ private fun ServyTopBar(
                                 )
                             }
                         }
-                    } else if (selectedTab == AppTab.ACTIVITY && hasActivities) {
+                    } else if (selectedTab == AppTab.ACTIVITY && !isActivityDetailOpen && hasActivities) {
                         IconButton(
                             onClick = onClearActivity,
                             modifier = Modifier
@@ -568,6 +595,7 @@ private fun TabContent(
     onRefreshFiles: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,
     onDismissBrowserMessage: () -> Unit,
+    onOpenActivityDetail: (ActivityDetailSection) -> Unit,
     onThemeModeChange: (String) -> Unit,
     onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -599,6 +627,9 @@ private fun TabContent(
 
         AppTab.ACTIVITY -> ActivityScreen(
             server = uiState.server,
+            selectedDetailSection = uiState.activityDetailSection,
+            onOpenDetailSection = onOpenActivityDetail,
+            onSelectDetailSection = onOpenActivityDetail,
             modifier = modifier,
         )
 

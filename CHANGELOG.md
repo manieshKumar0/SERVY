@@ -10,6 +10,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.0] - 2026-12-16
+
+**Build `#18`** — Zero-blink instant track switching, true direct 4K HEVC playback without false transcoding, and Activity summary preview + filterable All Activity inner page.
+
+### Added
+- **Capped Activity Summary & Inner "All Activity" View (`ActivityScreen`, `MainActivity`, `MainViewModel`):**
+  - Capped each section on the **Activity** summary tab (**Central Hub Devices**, **Connected & Known Viewers**, **Recent Session Transfers**, **Hub & Device History**) to up to **5** items paired with a Material 3 **View all** action.
+  - Added an **All Activity** inner view page featuring top category filters (**All**, **Devices**, **Viewers**, **Transfers**, **History**), full untruncated lists, system Back navigation, and an upper back button only in the top bar.
+- **Local Phone Engine Prefetch & Segment Caching (`JellyfinMediaEngine`):** Added bounded LRU segment caching (`10` segments), in-flight segment deduplication, `prewarmRemuxStartup()`, background `seq + 1` / `seq + 2` segment prefetching, and GOP-aligned sparse MKV audio endpoints for local phone playback.
+
+### Changed
+- **Zero-Blink Double-Buffered Track & Audio Delay Switching (`WebDashboardHtml`):** Upgraded `performWarmMseSwap()` to derive updated track URLs locally without an extra `/playback-info` round trip and perform atomic standby `<video>` pre-roll (`standbySwapMse()`) synced to the active timestamp, eliminating visible `< 1s` flashes and `"Preparing audio..."` stalls.
+- **Player Loading Copy Cleanup:** Removed `"Buffering..."`, `"Starting playback..."`, and `"Preparing audio..."` text overlays in favor of a spinner-only stall indicator and clean `'Loading...'` initial label.
+
+### Fixed
+- **False 4K 10-bit HEVC Hardware Transcode Fallback (`ContainerInspector`, `WebDashboardHtml`, `RemoteMediaBridge`, `JellyfinMediaEngine`):** Fixed RFC 6381 `buildRfcCodecString()` bit-reversal of HEVC `general_profile_compatibility_flags` (`Integer.reverse`) so 4K 10-bit MKVs advertise valid strings like `hvc1.2.4.L150.B0`, stopped cross-family MSE substitution to `avc1`, expanded HEVC `isTypeSupported` probing across `L120`/`L150`, and capped any genuine 4K fallback transcode at `1280x720` for smooth real-time Android encoding.
+
 ## [1.1.4] - 2026-12-16
 
 **Build `#17`** — Instant startup, smooth uninterrupted Hub playback, and zero-pause track switching.

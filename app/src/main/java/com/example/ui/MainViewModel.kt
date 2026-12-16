@@ -56,6 +56,14 @@ enum class AppTab {
     SETTINGS,
 }
 
+enum class ActivityDetailSection {
+    ALL,
+    DEVICES,
+    VIEWERS,
+    TRANSFERS,
+    HISTORY,
+}
+
 data class FolderSummary(
     val id: String,
     val name: String,
@@ -82,6 +90,7 @@ data class MainUiState(
     val folders: List<FolderSummary> = emptyList(),
     val browser: FileBrowserUiState = FileBrowserUiState(),
     val selectedTab: AppTab = AppTab.HOME,
+    val activityDetailSection: ActivityDetailSection? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -91,6 +100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val quickShareCountFlow = MutableStateFlow(0)
     private val browserState = MutableStateFlow(FileBrowserUiState())
     private val selectedTabFlow = MutableStateFlow(AppTab.HOME)
+    private val activityDetailSectionFlow = MutableStateFlow<ActivityDetailSection?>(null)
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -108,8 +118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ServerStateHolder.state,
         quickShareCountFlow,
         browserState,
-        selectedTabFlow,
-    ) { settings, server, qsCount, browser, selectedTab ->
+        combine(selectedTabFlow, activityDetailSectionFlow) { tab, section -> tab to section },
+    ) { settings, server, qsCount, browser, (selectedTab, activityDetailSection) ->
         latestSettings = settings
         val folders = buildHomeRecentSharedItems(settings = settings, quickShareCount = qsCount)
         MainUiState(
@@ -122,6 +132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             folders = folders,
             browser = browser,
             selectedTab = selectedTab,
+            activityDetailSection = activityDetailSection,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -454,6 +465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         selectedTabFlow.value = tab
+        activityDetailSectionFlow.value = null
         if (tab == AppTab.FILES) {
             viewModelScope.launch(Dispatchers.IO) {
                 latestSettings = prefs.settingsFlow.first()
@@ -465,6 +477,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadOfflineHubTelemetry()
             }
         }
+    }
+
+    fun openActivityDetail(section: ActivityDetailSection) {
+        selectedTabFlow.value = AppTab.ACTIVITY
+        activityDetailSectionFlow.value = section
+    }
+
+    fun closeActivityDetail() {
+        activityDetailSectionFlow.value = null
     }
 
     fun clearActivities() {

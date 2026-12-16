@@ -1317,8 +1317,21 @@ object ContainerInspector {
                         ((codecPrivate[3].toInt() and 0xFF) shl 16) or
                         ((codecPrivate[4].toInt() and 0xFF) shl 8) or
                         (codecPrivate[5].toInt() and 0xFF)
+                    val reversedCompat = Integer.reverse(compat)
                     val levelIdc = codecPrivate[12].toInt() and 0xFF
-                    String.format(Locale.US, "hvc1.%d.%X.%c%d.90", profileIdc, compat, tierFlag, levelIdc)
+                    val constraintBytes = buildList {
+                        val limit = min(12, codecPrivate.size)
+                        for (i in 6 until limit) {
+                            add(codecPrivate[i].toInt() and 0xFF)
+                        }
+                    }
+                    val trimmedConstraint = constraintBytes.dropLastWhile { it == 0 }
+                    val constraintStr = if (trimmedConstraint.isEmpty() || trimmedConstraint.all { it == 0 }) {
+                        if (bitDepth >= 10 || profileIdc == 2) "B0" else "90"
+                    } else {
+                        trimmedConstraint.joinToString(".") { String.format(Locale.US, "%X", it) }
+                    }
+                    String.format(Locale.US, "hvc1.%d.%X.%c%d.%s", profileIdc, reversedCompat, tierFlag, levelIdc, constraintStr)
                 } else if (bitDepth >= 10) {
                     "hvc1.2.4.L120.B0"
                 } else {
