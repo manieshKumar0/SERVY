@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.3] - 2026-12-17
+
+**Build `#21`** — Chunked, parallel, and automatically resumable multi-stream uploads to the phone alongside 3x concurrent small-file uploads.
+
+### Added
+- **Chunked, Parallel & Resumable Upload Engine (`VirtualStorage`, `LocalHttpServer`, `ServerService`):**
+  - Added `/api/upload/init`, `/api/upload/chunk`, `/api/upload/finish`, and `/api/upload/abort` endpoints supporting concurrent out-of-order offset writes via `FileChannel` (`pwrite`) directly into the target directory on local storage (instant zero-copy atomic rename on finish) and staged SAF writes.
+  - Added upload session resume fingerprinting (`path + name + size + lastModified`) so interrupted multi-gigabyte uploads skip already-received chunks automatically when re-sent, while explicit aborts and server shutdown clean up temporary `.upload_*` files immediately.
+- **3-Stream Browser Upload Pipeline (`WebDashboardHtml`):**
+  - Uploads `>= 8 MB` automatically split into `4 MB / 8 MB / 16 MB` chunks across **3 parallel XHR streams** with `10s` stall detection, exponential-backoff retries, per-chunk high-water byte accounting, and accurate resumed speed/ETA metrics (`resumedBytes`).
+  - Queued small files (`< 8 MB`) now upload **3 at a time concurrently** instead of strictly one-by-one.
+
+---
+
 ## [1.2.2] - 2026-12-17
 
 **Build `#20`** — Higher sustained LAN transfer speeds, steady EMA speed & monotonic time-left ETA, and continuous real-time disk writes without end-of-transfer finalizing pauses.

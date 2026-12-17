@@ -2839,7 +2839,8 @@ function createTransferJob(opts) {
     modeLabel: opts.modeLabel || '4-Stream Turbo',
     destLabel: opts.destLabel || 'Downloads Folder',
     totalBytes: opts.totalBytes || 0,
-    loadedBytes: 0,
+    resumedBytes: opts.resumedBytes || 0,
+    loadedBytes: opts.resumedBytes || 0,
     speedBps: 0,
     emaSpeedBps: 0,
     etaSec: Infinity,
@@ -2874,7 +2875,8 @@ function recordTransferSample(tx, deltaBytes) {
   const winSpanSec = Math.max(0.5, (now - tx.samples[0].t) / 1000);
   const winBps = winBytes / winSpanSec;
   const cumSpanSec = Math.max(0.5, (now - tx.startTs) / 1000);
-  const cumBps = tx.loadedBytes / cumSpanSec;
+  const sessionMoved = Math.max(0, tx.loadedBytes - (tx.resumedBytes || 0));
+  const cumBps = sessionMoved / cumSpanSec;
   const instantBps = (now - tx.startTs) < 2000 ? winBps : (winBps * 0.65 + cumBps * 0.35);
 
   const dtSec = tx.lastSampleTs > 0 ? Math.max(0.02, Math.min(2.0, (now - tx.lastSampleTs) / 1000)) : 0;
@@ -2919,7 +2921,8 @@ function finishTransferJob(tx, status, statusText, movedOverride) {
   const finalBytes = movedOverride != null ? movedOverride : (status === 'done' && tx.totalBytes > 0 ? tx.totalBytes : tx.loadedBytes);
   if (status === 'done' && tx.totalBytes > 0) tx.loadedBytes = tx.totalBytes;
   const durSec = Math.max(0.05, (performance.now() - tx.startTs) / 1000);
-  const avgMbps = (finalBytes / (1024 * 1024)) / durSec;
+  const sessionMoved = Math.max(0, finalBytes - (tx.resumedBytes || 0));
+  const avgMbps = (sessionMoved / (1024 * 1024)) / durSec;
   tx.avgMbps = avgMbps;
 
   state.history.unshift({
@@ -6766,97 +6769,395 @@ function joinPath(base, rel) {
 
 el('closeUploads').onclick = () => el('uploadPanel').classList.add('hidden');
 
+function getOptimalUploadChunkSize(total) {
+  if (total >= 2 * 1024 * 1024 * 1024) return 16 * 1024 * 1024;
+  if (total >= 128 * 1024 * 1024) return 8 * 1024 * 1024;
+  if (total >= 8 * 1024 * 1024) return 4 * 1024 * 1024;
+  return total;
+}
+
+function createUploadPanelRow(listEl, fileName) {
+  const row = document.createElement('div');
+  row.className = 'upload-item';
+  row.innerHTML = '<div class="upload-row"><span class="upload-name">' + escHtml(fileName) + '</span><span class="pct">0%</span><button class="cancel-up" style="font-size:11px;color:var(--s500);">&times;</button></div><div class="bar-track"><div class="bar-fill"></div></div>';
+  listEl.prepend(row);
+  return {
+    pctEl: row.querySelector('.pct'),
+    barEl: row.querySelector('.bar-fill'),
+    cancelBtn: row.querySelector('.cancel-up'),
+  };
+}
+
+function runSingleXhrUpload(job, targetDir, ui) {
+  const upStart = performance.now();
+  let prevLoaded = 0;
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    const finishOnce = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    let cancelAction = () => {};
+    const tx = createTransferJob({
+      name: job.file.name,
+      path: joinPath(targetDir, job.file.name),
+      isDirectory: false,
+      mimeType: job.file.type || 'application/octet-stream',
+      direction: 'upload',
+      modeLabel: 'Upload',
+      destLabel: 'Phone: ' + (targetDir || '/'),
+      totalBytes: job.file.size || 0,
+      ctrl: { abort: () => cancelAction() },
+    });
+    cancelAction = () => {
+      if (tx._finished) {
+        finishOnce();
+        return;
+      }
+      tx._canceled = true;
+      try { xhr.abort(); } catch (_) {}
+      ui.cancelBtn.remove();
+      ui.pctEl.textContent = 'Canceled';
+      finishTransferJob(tx, 'canceled', 'Canceled', prevLoaded);
+      finishOnce();
+    };
+    ui.cancelBtn.onclick = cancelAction;
+    xhr.open('POST', '/api/upload?path=' + encodeURIComponent(targetDir) + '&name=' + encodeURIComponent(job.file.name));
+    xhr.upload.onprogress = ev => {
+      if (ev.lengthComputable && !tx._canceled) {
+        const delta = Math.max(0, ev.loaded - prevLoaded);
+        prevLoaded = ev.loaded;
+        if (delta > 0) recordTransferSample(tx, delta);
+        const rawPct = ev.total > 0 ? (ev.loaded / ev.total) * 100 : 0;
+        const mbps = tx.speedBps > 0 ? (tx.speedBps / (1024 * 1024)) : ((ev.loaded / (1024 * 1024)) / Math.max(0.05, (performance.now() - upStart) / 1000));
+        if (ev.total > 0 && ev.loaded >= ev.total) {
+          ui.pctEl.textContent = '99.9% · Completing...';
+          ui.barEl.style.width = '99.9%';
+        } else {
+          const pct = Math.min(99, Math.round(rawPct));
+          ui.pctEl.textContent = pct + '% · ' + mbps.toFixed(1) + ' MB/s';
+          ui.barEl.style.width = pct + '%';
+        }
+      }
+    };
+    xhr.onabort = () => cancelAction();
+    xhr.onload = () => {
+      if (tx._canceled) { finishOnce(); return; }
+      ui.cancelBtn.remove();
+      const elapsed = Math.max(0.05, (performance.now() - upStart) / 1000);
+      const mbps = (job.file.size / (1024 * 1024)) / elapsed;
+      const ok = xhr.status < 300;
+      ui.pctEl.textContent = ok ? ('Done · ' + mbps.toFixed(1) + ' MB/s') : 'Error';
+      ui.barEl.style.width = '100%';
+      finishTransferJob(tx, ok ? 'done' : 'error', ok ? 'Completed' : ('HTTP ' + xhr.status), ok ? job.file.size : prevLoaded);
+      finishOnce();
+    };
+    xhr.onerror = () => {
+      if (tx._canceled) { finishOnce(); return; }
+      ui.cancelBtn.remove();
+      ui.pctEl.textContent = 'Failed';
+      finishTransferJob(tx, 'error', 'Failed', prevLoaded);
+      finishOnce();
+    };
+    xhr.send(job.file);
+  });
+}
+
+function sendChunkXhrWithStallRetry(uploadId, idx, offset, blob, tx, activeXhrs, onChunkBytes) {
+  return new Promise((resolve, reject) => {
+    if (tx._canceled) {
+      reject(new Error('Canceled'));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    activeXhrs.add(xhr);
+    let stallTimer = null;
+    let stalled = false;
+    const armStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        try { xhr.abort(); } catch (_) {}
+      }, 10000);
+    };
+    const cleanup = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      activeXhrs.delete(xhr);
+    };
+    xhr.open('POST', '/api/upload/chunk?uploadId=' + encodeURIComponent(uploadId) + '&index=' + idx + '&offset=' + offset);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    armStallTimer();
+    xhr.upload.onprogress = ev => {
+      if (tx._canceled) return;
+      armStallTimer();
+      if (ev.lengthComputable && ev.loaded > 0) {
+        onChunkBytes(Math.min(blob.size, ev.loaded));
+      }
+    };
+    xhr.onload = () => {
+      cleanup();
+      if (tx._canceled) {
+        reject(new Error('Canceled'));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onChunkBytes(blob.size);
+        resolve();
+        return;
+      }
+      let msg = 'HTTP ' + xhr.status;
+      try {
+        const body = JSON.parse(xhr.responseText || '{}');
+        if (body.error) msg = body.error;
+      } catch (_) {}
+      const err = new Error(msg);
+      err.httpStatus = xhr.status;
+      reject(err);
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error(tx._canceled ? 'Canceled' : 'Network error'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new Error(stalled && !tx._canceled ? 'Chunk stalled' : 'Canceled'));
+    };
+    xhr.send(blob);
+  });
+}
+
+async function runChunkedFileUpload(job, targetDir, ui) {
+  const totalSize = job.file.size || 0;
+  const reqChunkSize = getOptimalUploadChunkSize(totalSize);
+  let initData = null;
+  try {
+    const initResp = await fetch('/api/upload/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: targetDir,
+        name: job.file.name,
+        size: totalSize,
+        lastModified: job.file.lastModified || 0,
+        chunkSize: reqChunkSize,
+      }),
+    });
+    if (initResp.status === 401) {
+      init();
+      throw new Error('Authentication required');
+    }
+    if (!initResp.ok) {
+      if (initResp.status === 404 || initResp.status === 405) {
+        await runSingleXhrUpload(job, targetDir, ui);
+        return;
+      }
+      const errBody = await initResp.json().catch(() => ({}));
+      throw new Error(errBody.error || ('HTTP ' + initResp.status));
+    }
+    initData = await initResp.json();
+  } catch (err) {
+    ui.cancelBtn.remove();
+    ui.pctEl.textContent = 'Failed';
+    const failTx = createTransferJob({
+      name: job.file.name,
+      path: joinPath(targetDir, job.file.name),
+      isDirectory: false,
+      mimeType: job.file.type || 'application/octet-stream',
+      direction: 'upload',
+      modeLabel: 'Chunked Upload',
+      destLabel: 'Phone: ' + (targetDir || '/'),
+      totalBytes: totalSize,
+    });
+    finishTransferJob(failTx, 'error', 'Failed (' + (err && err.message ? err.message : 'Init failed') + ')', 0);
+    return;
+  }
+
+  const uploadId = initData.uploadId;
+  const chunkSize = initData.chunkSize || reqChunkSize;
+  const totalChunks = initData.totalChunks || 0;
+  if (!uploadId || totalChunks <= 1) {
+    if (uploadId) {
+      fetch('/api/upload/abort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId: uploadId }),
+      }).catch(() => {});
+    }
+    await runSingleXhrUpload(job, targetDir, ui);
+    return;
+  }
+
+  const uploadedSet = new Set(Array.isArray(initData.uploadedChunks) ? initData.uploadedChunks : []);
+  let resumedBytes = 0;
+  const missingIndices = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * chunkSize;
+    const len = Math.min(chunkSize, totalSize - start);
+    if (uploadedSet.has(i)) {
+      resumedBytes += len;
+    } else {
+      missingIndices.push(i);
+    }
+  }
+
+  const streamCount = Math.max(1, Math.min(3, missingIndices.length));
+  const modeLabel = streamCount + '-Stream Upload' + (initData.resumed && resumedBytes > 0 ? ' · Resumed' : '');
+  const activeXhrs = new Set();
+  let abortedFlag = false;
+  let tx = null;
+  const cancelAction = () => {
+    if (!tx || tx._finished || abortedFlag) return;
+    abortedFlag = true;
+    tx._canceled = true;
+    activeXhrs.forEach(x => { try { x.abort(); } catch (_) {} });
+    activeXhrs.clear();
+    ui.cancelBtn.remove();
+    ui.pctEl.textContent = 'Canceled';
+    finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
+    fetch('/api/upload/abort', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploadId: uploadId }),
+    }).catch(() => {});
+  };
+
+  tx = createTransferJob({
+    name: job.file.name,
+    path: joinPath(targetDir, job.file.name),
+    isDirectory: false,
+    mimeType: job.file.type || 'application/octet-stream',
+    direction: 'upload',
+    modeLabel: modeLabel,
+    destLabel: 'Phone: ' + (targetDir || '/'),
+    totalBytes: totalSize,
+    resumedBytes: resumedBytes,
+    ctrl: { abort: cancelAction },
+  });
+  ui.cancelBtn.onclick = cancelAction;
+
+  const updateRowProgress = () => {
+    const pct = totalSize > 0 ? Math.min(99.9, (tx.loadedBytes / totalSize) * 100) : 0;
+    const mbps = tx.speedBps > 0 ? (tx.speedBps / (1024 * 1024)) : 0;
+    ui.pctEl.textContent = (pct >= 99.9 ? '99.9%' : Math.round(pct) + '%') + (mbps > 0 ? (' · ' + mbps.toFixed(1) + ' MB/s') : '');
+    ui.barEl.style.width = pct.toFixed(1) + '%';
+  };
+  if (resumedBytes > 0) updateRowProgress();
+
+  const chunkHighWater = new Map();
+  let nextPos = 0;
+  const retryBackoffMs = [120, 300, 600, 1200, 2000];
+  try {
+    const workers = Array.from({ length: streamCount }, async () => {
+      while (!tx._canceled) {
+        const qIdx = nextPos++;
+        if (qIdx >= missingIndices.length) break;
+        const idx = missingIndices[qIdx];
+        const start = idx * chunkSize;
+        const end = Math.min(totalSize, start + chunkSize);
+        const blob = job.file.slice(start, end);
+        let lastErr = null;
+        for (let attempt = 0; attempt < 6 && !tx._canceled; attempt++) {
+          try {
+            await sendChunkXhrWithStallRetry(uploadId, idx, start, blob, tx, activeXhrs, loadedInChunk => {
+              const prevHigh = chunkHighWater.get(idx) || 0;
+              if (loadedInChunk > prevHigh) {
+                const delta = loadedInChunk - prevHigh;
+                chunkHighWater.set(idx, loadedInChunk);
+                recordTransferSample(tx, delta);
+                updateRowProgress();
+              }
+            });
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (tx._canceled) throw err;
+            if (err && (err.httpStatus === 401 || err.httpStatus === 403 || err.httpStatus === 404)) throw err;
+            if (attempt < 5) {
+              await new Promise(r => setTimeout(r, retryBackoffMs[attempt] || 2000));
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+      }
+    });
+
+    await Promise.all(workers);
+    if (tx._canceled) return;
+
+    const finishTimer = setTimeout(() => {
+      if (!tx._finished && !tx._canceled) {
+        ui.pctEl.textContent = '99.9% · Completing...';
+        tx.status = 'saving';
+        tx.statusText = 'Completing disk write...';
+        tx.speedBps = 0;
+        renderTransfersPage(true);
+      }
+    }, 400);
+    let finResp;
+    try {
+      finResp = await fetch('/api/upload/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId: uploadId }),
+      });
+    } finally {
+      clearTimeout(finishTimer);
+    }
+    if (!finResp.ok) {
+      const finErr = await finResp.json().catch(() => ({}));
+      throw new Error(finErr.error || ('HTTP ' + finResp.status));
+    }
+    ui.cancelBtn.remove();
+    const durSec = Math.max(0.05, (performance.now() - tx.startTs) / 1000);
+    const sessionMoved = Math.max(0, totalSize - resumedBytes);
+    const avgMbps = (sessionMoved / (1024 * 1024)) / durSec;
+    ui.pctEl.textContent = 'Done · ' + avgMbps.toFixed(1) + ' MB/s';
+    ui.barEl.style.width = '100%';
+    finishTransferJob(tx, 'done', 'Completed', totalSize);
+  } catch (err) {
+    if (tx._canceled) return;
+    ui.cancelBtn.remove();
+    ui.pctEl.textContent = 'Failed';
+    finishTransferJob(tx, 'error', 'Failed (' + (err && err.message ? err.message : 'Network error') + ')', tx.loadedBytes);
+  }
+}
+
 async function uploadEntries(queue) {
   el('uploadPanel').classList.remove('hidden');
   const listEl = el('uploadList');
   state.activeUploads++;
   try {
+    const LARGE_UPLOAD_THRESHOLD = 8 * 1024 * 1024;
+    const smallJobs = [];
+    const largeJobs = [];
     for (const job of queue) {
-      const row = document.createElement('div');
-      row.className = 'upload-item';
-      row.innerHTML = '<div class="upload-row"><span class="upload-name">' + escHtml(job.file.name) + '</span><span class="pct">0%</span><button class="cancel-up" style="font-size:11px;color:var(--s500);">&times;</button></div><div class="bar-track"><div class="bar-fill"></div></div>';
-      listEl.prepend(row);
-      const pctEl = row.querySelector('.pct');
-      const barEl = row.querySelector('.bar-fill');
-      const cancelBtn = row.querySelector('.cancel-up');
-      const targetDir = joinPath(state.path, job.relDir);
-      const upStart = performance.now();
-      let prevLoaded = 0;
+      if ((job.file.size || 0) >= LARGE_UPLOAD_THRESHOLD) {
+        largeJobs.push(job);
+      } else {
+        smallJobs.push(job);
+      }
+    }
 
-      await new Promise(resolve => {
-        const xhr = new XMLHttpRequest();
-        let settled = false;
-        const finishOnce = () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        };
-        let cancelAction = () => {};
-        const tx = createTransferJob({
-          name: job.file.name,
-          path: joinPath(targetDir, job.file.name),
-          isDirectory: false,
-          mimeType: job.file.type || 'application/octet-stream',
-          direction: 'upload',
-          modeLabel: 'Upload',
-          destLabel: 'Phone: ' + (targetDir || '/'),
-          totalBytes: job.file.size || 0,
-          ctrl: { abort: () => cancelAction() },
-        });
-        cancelAction = () => {
-          if (tx._finished) {
-            finishOnce();
-            return;
-          }
-          tx._canceled = true;
-          try { xhr.abort(); } catch (_) {}
-          cancelBtn.remove();
-          pctEl.textContent = 'Canceled';
-          finishTransferJob(tx, 'canceled', 'Canceled', prevLoaded);
-          finishOnce();
-        };
-        cancelBtn.onclick = cancelAction;
-        xhr.open('POST', '/api/upload?path=' + encodeURIComponent(targetDir) + '&name=' + encodeURIComponent(job.file.name));
-        xhr.upload.onprogress = ev => {
-          if (ev.lengthComputable && !tx._canceled) {
-            const delta = Math.max(0, ev.loaded - prevLoaded);
-            prevLoaded = ev.loaded;
-            if (delta > 0) recordTransferSample(tx, delta);
-            const rawPct = ev.total > 0 ? (ev.loaded / ev.total) * 100 : 0;
-            const mbps = tx.speedBps > 0 ? (tx.speedBps / (1024 * 1024)) : ((ev.loaded / (1024 * 1024)) / Math.max(0.05, (performance.now() - upStart) / 1000));
-            if (ev.total > 0 && ev.loaded >= ev.total) {
-              pctEl.textContent = '99.9% · Completing...';
-              barEl.style.width = '99.9%';
-            } else {
-              const pct = Math.min(99, Math.round(rawPct));
-              pctEl.textContent = pct + '% · ' + mbps.toFixed(1) + ' MB/s';
-              barEl.style.width = pct + '%';
-            }
-          }
-        };
-        xhr.onabort = () => {
-          cancelAction();
-        };
-        xhr.onload = () => {
-          if (tx._canceled) { finishOnce(); return; }
-          cancelBtn.remove();
-          const elapsed = Math.max(0.05, (performance.now() - upStart) / 1000);
-          const mbps = (job.file.size / (1024 * 1024)) / elapsed;
-          const ok = xhr.status < 300;
-          pctEl.textContent = ok ? ('Done · ' + mbps.toFixed(1) + ' MB/s') : 'Error';
-          barEl.style.width = '100%';
-          finishTransferJob(tx, ok ? 'done' : 'error', ok ? 'Completed' : ('HTTP ' + xhr.status), ok ? job.file.size : prevLoaded);
-          finishOnce();
-        };
-        xhr.onerror = () => {
-          if (tx._canceled) { finishOnce(); return; }
-          cancelBtn.remove();
-          pctEl.textContent = 'Failed';
-          finishTransferJob(tx, 'error', 'Failed', prevLoaded);
-          finishOnce();
-        };
-        xhr.send(job.file);
+    if (smallJobs.length > 0) {
+      let smallIdx = 0;
+      const smallWorkers = Array.from({ length: Math.min(3, smallJobs.length) }, async () => {
+        while (smallIdx < smallJobs.length) {
+          const job = smallJobs[smallIdx++];
+          const targetDir = joinPath(state.path, job.relDir);
+          const ui = createUploadPanelRow(listEl, job.file.name);
+          await runSingleXhrUpload(job, targetDir, ui);
+        }
       });
+      await Promise.all(smallWorkers);
+    }
+
+    for (const job of largeJobs) {
+      const targetDir = joinPath(state.path, job.relDir);
+      const ui = createUploadPanelRow(listEl, job.file.name);
+      await runChunkedFileUpload(job, targetDir, ui);
     }
   } finally {
     state.activeUploads = Math.max(0, state.activeUploads - 1);

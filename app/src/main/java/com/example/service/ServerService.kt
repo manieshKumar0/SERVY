@@ -295,6 +295,7 @@ class ServerService : Service() {
                     contentResolver = applicationContext.contentResolver,
                     mountsProvider = { activeMounts },
                     excludedPathsProvider = { activeExcludedPaths },
+                    stagingDir = applicationContext.cacheDir,
                 )
                 val audioBridge = com.example.server.AndroidMediaAudioBridge(storage)
 

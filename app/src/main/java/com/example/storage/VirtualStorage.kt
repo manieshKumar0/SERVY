@@ -15,8 +15,12 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -59,16 +63,59 @@ interface StreamHandle : Closeable {
     fun openFileChannel(offset: Long): FileChannel? = null
 }
 
+data class ChunkedUploadInitResult(
+    val uploadId: String,
+    val chunkSize: Int,
+    val totalChunks: Int,
+    val uploadedChunks: List<Int>,
+    val resumed: Boolean,
+    val directDisk: Boolean,
+)
+
+data class ChunkedUploadWriteResult(
+    val index: Int,
+    val chunkBytes: Long,
+    val totalReceivedChunks: Int,
+)
+
 class VirtualStorage(
     private val contentResolver: ContentResolver?,
     private val excludedPathsProvider: () -> Set<String> = { emptySet() },
+    private val stagingDir: File? = null,
     mountsProvider: () -> List<StorageMount>,
 ) {
     private val getMounts = mountsProvider
     private val getExcludedPaths = excludedPathsProvider
     private val writeLock = Any()
+    private val uploadRng = SecureRandom()
+    private val uploadSessions = ConcurrentHashMap<String, ChunkedUploadSession>()
     private val safCacheLock = Any()
     private val safQueryLocks = ConcurrentHashMap<String, Any>()
+
+    private class ChunkedUploadSession(
+        val uploadId: String,
+        val resumeKey: String,
+        val parentVirtualPath: String,
+        val segments: List<String>,
+        val cleanName: String,
+        val totalSize: Long,
+        val lastModified: Long,
+        val chunkSize: Int,
+        val totalChunks: Int,
+        val isLocalDirect: Boolean,
+        val localDir: File?,
+        val tempFile: File,
+        val safTreeUri: Uri?,
+        val safDocId: String?,
+        val safDocUri: Uri?,
+    ) {
+        val stateLock = Any()
+        val completedChunks = ConcurrentHashMap.newKeySet<Int>()
+        val activeWriters = AtomicInteger(0)
+        @Volatile var lastActiveAtMs: Long = System.currentTimeMillis()
+        @Volatile var closed: Boolean = false
+        @Volatile var finishing: Boolean = false
+    }
     private data class SafDirCacheEntry(val timestampMs: Long, val children: List<SafChild>)
     private data class SafTargetCacheEntry(val timestampMs: Long, val node: ResolvedTarget.SafNode)
     private val safDirCache = object : LinkedHashMap<String, SafDirCacheEntry>(64, 0.75f, true) {
@@ -197,7 +244,11 @@ class VirtualStorage(
         }
 
         const val MAX_UPLOAD_BYTES = 16L * 1024L * 1024L * 1024L
+        const val MIN_UPLOAD_CHUNK_BYTES = 1024 * 1024
+        const val MAX_UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024
         private const val MIN_FREE_DISK_BYTES = 128L * 1024L * 1024L
+        private const val UPLOAD_SESSION_TTL_MS = 2L * 60L * 60_000L
+        private const val STALE_UPLOAD_FILE_MAX_AGE_MS = 6L * 60L * 60_000L
         private const val MAX_ZIP_DEPTH = 24
         private const val MAX_ZIP_ENTRIES = 10_000
 
@@ -720,6 +771,337 @@ class VirtualStorage(
                     mimeType = mime,
                     mediaKind = MimeTypes.classify(finalName, false, mime),
                 )
+            }
+        }
+    }
+
+    fun initChunkedUpload(
+        parentVirtualPath: String,
+        rawFileName: String,
+        totalSize: Long,
+        lastModified: Long,
+        requestedChunkSize: Int,
+    ): Result<ChunkedUploadInitResult> = runCatching {
+        if (totalSize < 0L || totalSize > MAX_UPLOAD_BYTES) {
+            throw IllegalArgumentException("Upload exceeds maximum allowed file size")
+        }
+        val cleanName = sanitizeName(rawFileName)
+        val segments = parseSegments(parentVirtualPath)
+        val normParent = normalizedPrefix(segments).ifEmpty { "/" }
+        val mounts = getMounts()
+        val excluded = getExcludedPaths()
+        val resolved = resolve(segments, mounts, excluded)
+
+        val isLocalDirect: Boolean
+        val localDir: File?
+        val safTreeUri: Uri?
+        val safDocUri: Uri?
+        val stagingRoot: File
+        when (resolved) {
+            is ResolvedTarget.VirtualRoot, is ResolvedTarget.SingleFileNode ->
+                throw IllegalStateException("Open a folder before uploading")
+            is ResolvedTarget.LocalNode -> {
+                if (!resolved.file.exists() || !resolved.file.isDirectory) {
+                    throw NoSuchElementException("Target directory not found")
+                }
+                val usable = resolved.file.usableSpace
+                if (usable in 1L until MIN_FREE_DISK_BYTES ||
+                    (totalSize > 0L && usable > 0L && usable - totalSize < MIN_FREE_DISK_BYTES)
+                ) {
+                    throw IOException("Insufficient free storage space on device")
+                }
+                isLocalDirect = true
+                localDir = resolved.file
+                safTreeUri = null
+                safDocUri = null
+                stagingRoot = resolved.file
+                pruneStaleUploadTemps(resolved.file)
+            }
+            is ResolvedTarget.SafNode -> {
+                if (!resolved.isDirectory) throw IllegalArgumentException("Target is not a directory")
+                val safRoot = (stagingDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
+                val usable = safRoot.usableSpace
+                if (usable in 1L until MIN_FREE_DISK_BYTES ||
+                    (totalSize > 0L && usable > 0L && usable - totalSize < MIN_FREE_DISK_BYTES)
+                ) {
+                    throw IOException("Insufficient staging space on device")
+                }
+                isLocalDirect = false
+                localDir = null
+                safTreeUri = resolved.treeUri
+                safDocUri = resolved.docUri
+                stagingRoot = safRoot
+                pruneStaleUploadTemps(safRoot)
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        uploadSessions.entries.removeIf { (_, s) ->
+            val expired = !s.closed && !s.finishing && s.activeWriters.get() == 0 &&
+                (now - s.lastActiveAtMs) > UPLOAD_SESSION_TTL_MS
+            if (expired) {
+                s.closed = true
+                runCatching { s.tempFile.delete() }
+            }
+            s.closed && s.activeWriters.get() == 0
+        }
+
+        val resumeKey = "$normParent|$cleanName|$totalSize|$lastModified"
+        val existing = uploadSessions.values.firstOrNull { s ->
+            !s.closed && !s.finishing && s.resumeKey == resumeKey && s.tempFile.exists() &&
+                ((s.isLocalDirect && isLocalDirect && s.localDir == localDir) ||
+                    (!s.isLocalDirect && !isLocalDirect && s.safDocUri == safDocUri))
+        }
+        if (existing != null) {
+            existing.lastActiveAtMs = now
+            return@runCatching ChunkedUploadInitResult(
+                uploadId = existing.uploadId,
+                chunkSize = existing.chunkSize,
+                totalChunks = existing.totalChunks,
+                uploadedChunks = existing.completedChunks.sorted(),
+                resumed = true,
+                directDisk = existing.isLocalDirect,
+            )
+        }
+
+        val resolvedChunkSize = requestedChunkSize.coerceIn(MIN_UPLOAD_CHUNK_BYTES, MAX_UPLOAD_CHUNK_BYTES)
+        val totalChunks = if (totalSize == 0L) 0 else ((totalSize + resolvedChunkSize.toLong() - 1L) / resolvedChunkSize.toLong()).toInt()
+        val idBytes = ByteArray(12)
+        uploadRng.nextBytes(idBytes)
+        val uploadId = idBytes.joinToString("") { "%02x".format(it) }
+        val tempFile = if (isLocalDirect) {
+            File(stagingRoot, ".upload_${uploadId}_$cleanName")
+        } else {
+            File(stagingRoot, ".upload_saf_${uploadId}.part")
+        }
+        runCatching {
+            if (!tempFile.exists()) tempFile.createNewFile()
+        }.getOrElse { throw IOException("Could not create upload staging file", it) }
+
+        val session = ChunkedUploadSession(
+            uploadId = uploadId,
+            resumeKey = resumeKey,
+            parentVirtualPath = normParent,
+            segments = segments,
+            cleanName = cleanName,
+            totalSize = totalSize,
+            lastModified = lastModified,
+            chunkSize = resolvedChunkSize,
+            totalChunks = totalChunks,
+            isLocalDirect = isLocalDirect,
+            localDir = localDir,
+            tempFile = tempFile,
+            safTreeUri = safTreeUri,
+            safDocId = if (resolved is ResolvedTarget.SafNode) resolved.docId else null,
+            safDocUri = safDocUri,
+        )
+        uploadSessions[uploadId] = session
+        ChunkedUploadInitResult(
+            uploadId = uploadId,
+            chunkSize = resolvedChunkSize,
+            totalChunks = totalChunks,
+            uploadedChunks = emptyList(),
+            resumed = false,
+            directDisk = isLocalDirect,
+        )
+    }
+
+    fun writeUploadChunk(
+        uploadId: String,
+        chunkIndex: Int,
+        expectedOffset: Long,
+        input: InputStream,
+        contentLength: Long,
+        onDeltaBytes: (Long) -> Unit = {},
+    ): Result<ChunkedUploadWriteResult> = runCatching {
+        val session = uploadSessions[uploadId]
+            ?: throw NoSuchElementException("Upload session not found or expired")
+        synchronized(session.stateLock) {
+            if (session.closed || session.finishing) {
+                throw IllegalStateException("Upload session is no longer accepting chunks")
+            }
+            if (chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+                throw IllegalArgumentException("Chunk index out of range: $chunkIndex")
+            }
+            val offset = chunkIndex.toLong() * session.chunkSize.toLong()
+            val expectedLen = minOf(session.chunkSize.toLong(), session.totalSize - offset)
+            if (expectedOffset != offset || contentLength != expectedLen) {
+                throw IllegalArgumentException("Chunk offset/length mismatch")
+            }
+            session.activeWriters.incrementAndGet()
+        }
+        try {
+            val offset = chunkIndex.toLong() * session.chunkSize.toLong()
+            val expectedLen = minOf(session.chunkSize.toLong(), session.totalSize - offset)
+            val buf = ByteArray(512 * 1024)
+            var written = 0L
+            var sinceSpaceCheck = 0L
+            val spaceDir = session.tempFile.parentFile
+            RandomAccessFile(session.tempFile, "rw").use { raf ->
+                val fc = raf.channel
+                var pos = offset
+                while (written < expectedLen) {
+                    if (session.closed) throw IOException("Upload canceled")
+                    val maxRead = minOf(buf.size.toLong(), expectedLen - written).toInt()
+                    val n = input.read(buf, 0, maxRead)
+                    if (n <= 0) break
+                    val bb = ByteBuffer.wrap(buf, 0, n)
+                    while (bb.hasRemaining()) {
+                        val w = fc.write(bb, pos)
+                        if (w <= 0) throw IOException("Zero-byte file write")
+                        pos += w
+                    }
+                    written += n
+                    sinceSpaceCheck += n
+                    session.lastActiveAtMs = System.currentTimeMillis()
+                    if (n > 0) onDeltaBytes(n.toLong())
+                    if (spaceDir != null && sinceSpaceCheck >= 16L * 1024L * 1024L) {
+                        sinceSpaceCheck = 0L
+                        val usable = spaceDir.usableSpace
+                        if (usable in 1L until MIN_FREE_DISK_BYTES) {
+                            throw IOException("Insufficient free storage space on device")
+                        }
+                    }
+                }
+            }
+            if (written != expectedLen) {
+                throw java.io.EOFException("Incomplete chunk upload ($written/$expectedLen bytes)")
+            }
+            session.completedChunks.add(chunkIndex)
+            session.lastActiveAtMs = System.currentTimeMillis()
+            ChunkedUploadWriteResult(
+                index = chunkIndex,
+                chunkBytes = expectedLen,
+                totalReceivedChunks = session.completedChunks.size,
+            )
+        } finally {
+            val remaining = session.activeWriters.decrementAndGet()
+            if (session.closed && remaining == 0) {
+                runCatching { session.tempFile.delete() }
+            }
+        }
+    }
+
+    fun finishChunkedUpload(uploadId: String): Result<EntryItem> = runCatching {
+        val session = uploadSessions[uploadId]
+            ?: throw NoSuchElementException("Upload session not found or expired")
+        synchronized(session.stateLock) {
+            if (session.closed) throw NoSuchElementException("Upload session was canceled")
+            if (session.finishing) throw IllegalStateException("Upload is already completing")
+            if (session.activeWriters.get() > 0) {
+                throw IllegalStateException("Chunks still in progress")
+            }
+            if (session.completedChunks.size != session.totalChunks) {
+                throw IllegalStateException("Missing chunks (${session.completedChunks.size}/${session.totalChunks})")
+            }
+            val actualLen = session.tempFile.length()
+            if (actualLen != session.totalSize) {
+                throw IOException("File size mismatch ($actualLen != ${session.totalSize})")
+            }
+            session.finishing = true
+        }
+
+        try {
+            val prefix = normalizedPrefix(session.segments)
+            if (session.isLocalDirect) {
+                val dir = session.localDir ?: throw IOException("Local directory unavailable")
+                val target: File
+                synchronized(writeLock) {
+                    target = uniqueLocalFile(dir, session.cleanName)
+                    if (!session.tempFile.renameTo(target)) {
+                        session.tempFile.copyTo(target, overwrite = false)
+                        session.tempFile.delete()
+                    }
+                }
+                session.closed = true
+                uploadSessions.remove(uploadId)
+                val mime = MimeTypes.fromFileName(target.name)
+                EntryItem(
+                    name = target.name,
+                    path = "$prefix/${target.name}",
+                    isDirectory = false,
+                    size = target.length(),
+                    lastModified = target.lastModified(),
+                    mimeType = mime,
+                    mediaKind = MimeTypes.classify(target.name, false, mime),
+                )
+            } else {
+                val cr = contentResolver ?: throw IllegalStateException("No ContentResolver")
+                val treeUri = session.safTreeUri ?: throw IllegalStateException("Missing SAF tree URI")
+                val parentDocId = session.safDocId ?: throw IllegalStateException("Missing SAF parent docId")
+                val parentDocUri = session.safDocUri ?: throw IllegalStateException("Missing SAF parent docUri")
+                var finalName: String
+                var mime: String
+                val createdUri: Uri
+                synchronized(writeLock) {
+                    val existingNames = querySafChildren(treeUri, parentDocId).map { it.name }.toSet()
+                    finalName = uniqueNameFromSet(session.cleanName, existingNames)
+                    mime = MimeTypes.fromFileName(finalName).substringBefore(';').trim()
+                    createdUri = DocumentsContract.createDocument(cr, parentDocUri, mime, finalName)
+                        ?: throw IOException("Could not create document in SAF folder")
+                }
+                try {
+                    FileInputStream(session.tempFile).use { fin ->
+                        cr.openOutputStream(createdUri, "w")?.use { rawOut ->
+                            BufferedOutputStream(rawOut, 2 * 1024 * 1024).use { out ->
+                                copyBounded(fin, out, session.totalSize, onProgress = {})
+                            }
+                        } ?: throw IOException("Could not open SAF output stream")
+                    }
+                } catch (t: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(cr, createdUri) }
+                    throw t
+                }
+                runCatching { session.tempFile.delete() }
+                session.closed = true
+                uploadSessions.remove(uploadId)
+                invalidateSafCache()
+                EntryItem(
+                    name = finalName,
+                    path = "$prefix/$finalName",
+                    isDirectory = false,
+                    size = session.totalSize,
+                    lastModified = System.currentTimeMillis(),
+                    mimeType = mime,
+                    mediaKind = MimeTypes.classify(finalName, false, mime),
+                )
+            }
+        } catch (t: Throwable) {
+            synchronized(session.stateLock) {
+                if (!session.closed) session.finishing = false
+            }
+            throw t
+        }
+    }
+
+    fun abortChunkedUpload(uploadId: String): Boolean {
+        val session = uploadSessions.remove(uploadId) ?: return false
+        synchronized(session.stateLock) {
+            session.closed = true
+        }
+        if (session.activeWriters.get() == 0) {
+            runCatching { session.tempFile.delete() }
+        }
+        return true
+    }
+
+    fun clearAllUploadSessions() {
+        val ids = uploadSessions.keys().toList()
+        ids.forEach { abortChunkedUpload(it) }
+    }
+
+    private fun pruneStaleUploadTemps(dir: File) {
+        val cutoff = System.currentTimeMillis() - STALE_UPLOAD_FILE_MAX_AGE_MS
+        val activeFiles = uploadSessions.values.mapTo(HashSet()) { it.tempFile.absolutePath }
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile &&
+                    (f.name.startsWith(".upload_") || f.name.startsWith(".upload_saf_")) &&
+                    f.absolutePath !in activeFiles &&
+                    f.lastModified() in 1L until cutoff
+                ) {
+                    f.delete()
+                }
             }
         }
     }

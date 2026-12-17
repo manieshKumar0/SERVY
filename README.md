@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.2.2-1F6FEB?style=flat-square" alt="Version v1.2.2" />
+    <img src="https://img.shields.io/badge/Version-v1.2.3-1F6FEB?style=flat-square" alt="Version v1.2.3" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -19,7 +19,7 @@
 - **QR Quick-Connect** — Generates a QR code displaying the active local IP and a 5-minute single-use session token to authenticate browsers in one scan.
 - **Multi-Device Hub & Live Telemetry** — Connect additional laptops or phones into the central hub via `+ Add Device` and track online status, bandwidth, connected viewers, and connection history on Android.
 - **Instant-Seek Media Playback** — GOP-aligned fMP4/MSE video & audio streaming with background prefetch, multi-track audio switching, FFmpeg software decoding (E-AC-3, AC-3, DTS, FLAC, Opus), Volume Boost, Audio Delay sync, subtitles, and chapters.
-- **High-Speed LAN Transfers** — 4-stream parallel downloads with a live transfer queue, LAN speed test, cancel controls, and one-click folder ZIP downloads.
+- **High-Speed LAN Transfers** — 4-stream parallel downloads and 3-stream chunked resumable uploads with a live transfer queue, LAN speed test, cancel controls, and one-click folder ZIP downloads.
 - **Hardened Local Security** — Self-signed ECDSA HTTPS (TLS), salted PBKDF2 Access PIN with brute-force lockout, `HttpOnly` session cookies, Read-Only mode, and optional per-session port & keypair rotation.
 - **Zero-Cloud Privacy** — Works 100% locally over Wi-Fi, 5 GHz Mobile Hotspot, USB Tethering, or Ethernet with zero external servers or telemetry.
 
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.2.2`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.2.3`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.2.2.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.2.3.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.

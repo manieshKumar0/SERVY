@@ -3992,6 +3992,154 @@ class SteelDropServerTest {
             tlsServer.close()
         }
     }
+
+    @Test
+    fun `chunked parallel resumable upload supports out-of-order concurrent chunks, resume, and abort cleanup`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("/api/upload/init"))
+        assertTrue(html.contains("/api/upload/chunk"))
+        assertTrue(html.contains("/api/upload/finish"))
+        assertTrue(html.contains("/api/upload/abort"))
+        assertTrue(html.contains("function getOptimalUploadChunkSize("))
+        assertTrue(html.contains("resumedBytes"))
+
+        val upDir = tempFolder.newFolder("chunked_up_dir")
+        val mount = StorageMount(id = "cu1", name = "ChunkUploads", rootDir = upDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = false,
+                passcode = "",
+                allowRemoteWrites = true,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+        try {
+            // 1. Out-of-order parallel chunk upload (2.5 MB across 1 MB chunks: indices 2, 0, 1)
+            val totalSize = 2 * 1024 * 1024 + 345_678
+            val chunkSize = 1024 * 1024
+            val payload = ByteArray(totalSize) { idx -> ((idx * 41 + 9) and 0xFF).toByte() }
+
+            fun postJson(path: String, jsonBody: String): Pair<Int, Map<String, Any?>> {
+                val conn = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Host", "127.0.0.1:$port")
+                conn.setRequestProperty("Origin", "http://127.0.0.1:$port")
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code < 400) conn.inputStream else conn.errorStream
+                val raw = stream?.readBytes()?.toString(Charsets.UTF_8) ?: "{}"
+                conn.disconnect()
+                return code to MiniJson.parseObject(raw)
+            }
+
+            fun uploadChunk(uploadId: String, index: Int): Int {
+                val start = index * chunkSize
+                val end = minOf(totalSize, start + chunkSize)
+                val slice = payload.copyOfRange(start, end)
+                val conn = URL("http://127.0.0.1:$port/api/upload/chunk?uploadId=$uploadId&index=$index&offset=$start")
+                    .openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Host", "127.0.0.1:$port")
+                conn.setRequestProperty("Origin", "http://127.0.0.1:$port")
+                conn.setRequestProperty("Content-Type", "application/octet-stream")
+                conn.setFixedLengthStreamingMode(slice.size.toLong())
+                conn.outputStream.use { it.write(slice) }
+                val code = conn.responseCode
+                conn.disconnect()
+                return code
+            }
+
+            val (initCode, initObj) = postJson(
+                "/api/upload/init",
+                MiniJson.obj(
+                    "path" to "/",
+                    "name" to "parallel_resumable.bin",
+                    "size" to totalSize.toLong(),
+                    "lastModified" to 1700001234000L,
+                    "chunkSize" to chunkSize,
+                ),
+            )
+            assertEquals(200, initCode)
+            val uploadId = initObj["uploadId"] as String
+            assertEquals(3, (initObj["totalChunks"] as Number).toInt())
+            assertEquals(false, initObj["resumed"])
+
+            // Upload chunks 2 and 0 concurrently first (simulate disconnect before chunk 1)
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val f2 = pool.submit(Callable { uploadChunk(uploadId, 2) })
+                val f0 = pool.submit(Callable { uploadChunk(uploadId, 0) })
+                assertEquals(200, f2.get(5, TimeUnit.SECONDS))
+                assertEquals(200, f0.get(5, TimeUnit.SECONDS))
+            } finally {
+                pool.shutdownNow()
+            }
+
+            // Re-init same file fingerprint -> verify resume reports [0, 2]
+            val (resumeCode, resumeObj) = postJson(
+                "/api/upload/init",
+                MiniJson.obj(
+                    "path" to "/",
+                    "name" to "parallel_resumable.bin",
+                    "size" to totalSize.toLong(),
+                    "lastModified" to 1700001234000L,
+                    "chunkSize" to chunkSize,
+                ),
+            )
+            assertEquals(200, resumeCode)
+            assertEquals(uploadId, resumeObj["uploadId"])
+            assertEquals(true, resumeObj["resumed"])
+            val uploadedList = (resumeObj["uploadedChunks"] as List<*>).map { (it as Number).toInt() }
+            assertEquals(listOf(0, 2), uploadedList)
+
+            // Attempting finish before chunk 1 must fail with 409
+            val (earlyFinCode, _) = postJson("/api/upload/finish", MiniJson.obj("uploadId" to uploadId))
+            assertEquals(409, earlyFinCode)
+
+            // Upload missing chunk 1 and finish
+            assertEquals(200, uploadChunk(uploadId, 1))
+            val (finCode, finObj) = postJson("/api/upload/finish", MiniJson.obj("uploadId" to uploadId))
+            assertEquals(200, finCode)
+            assertEquals("parallel_resumable.bin", finObj["name"])
+            assertEquals(totalSize.toLong(), (finObj["size"] as Number).toLong())
+
+            val finalFile = File(upDir, "parallel_resumable.bin")
+            assertTrue(finalFile.exists())
+            assertTrue("Final assembled file bytes must match original payload", java.util.Arrays.equals(payload, finalFile.readBytes()))
+            assertTrue("No .upload_ temp files may remain after finish", upDir.listFiles()?.none { it.name.startsWith(".upload_") } == true)
+
+            // 2. Abort cleanup check
+            val (abortInitCode, abortInitObj) = postJson(
+                "/api/upload/init",
+                MiniJson.obj(
+                    "path" to "/",
+                    "name" to "aborted_file.bin",
+                    "size" to totalSize.toLong(),
+                    "lastModified" to 1700009999000L,
+                    "chunkSize" to chunkSize,
+                ),
+            )
+            assertEquals(200, abortInitCode)
+            val abortId = abortInitObj["uploadId"] as String
+            assertEquals(200, uploadChunk(abortId, 0))
+            assertTrue(upDir.listFiles()?.any { it.name.startsWith(".upload_$abortId") } == true)
+
+            val (abortCode, _) = postJson("/api/upload/abort", MiniJson.obj("uploadId" to abortId))
+            assertEquals(200, abortCode)
+            assertTrue("Aborted temp file must be deleted cleanly", upDir.listFiles()?.none { it.name.startsWith(".upload_$abortId") } == true)
+        } finally {
+            server.close()
+        }
+    }
 }
 
 

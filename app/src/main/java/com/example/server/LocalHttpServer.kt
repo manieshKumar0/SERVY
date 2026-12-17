@@ -280,6 +280,7 @@ class LocalHttpServer(
             currentQrToken = null
         }
         authFailures.clear()
+        runCatching { storage.clearAllUploadSessions() }
         runCatching { readAheadExecutor.shutdownNow() }
         runCatching { scope?.cancel() }
         serverChannel = null
@@ -812,6 +813,159 @@ class LocalHttpServer(
                 withPermit(speedTestSemaphore, 3_000L, output) {
                     serveSpeedTest(query, output)
                 }
+            }
+
+            method == "POST" && path == "/api/upload/init" -> {
+                val bodyBytes = readFixedBody(input, contentLength.coerceAtMost(8192))
+                if (contentLength > 8192) drainBody(input, contentLength - 8192)
+                val body = runCatching {
+                    MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+                }.getOrDefault(emptyMap())
+                val targetDir = body["path"] as? String ?: query["path"] ?: "/"
+                if (!config.allowRemoteWrites || !canWriteProvider(targetDir)) {
+                    val msg = if (!config.allowRemoteWrites) {
+                        "Uploads are disabled (Read-Only mode is active)"
+                    } else {
+                        "This location is read-only"
+                    }
+                    writeJson(output, 403, MiniJson.obj("error" to msg))
+                    return true
+                }
+                val fileName = body["name"] as? String ?: "upload_${System.currentTimeMillis()}"
+                val totalSize = (body["size"] as? Number)?.toLong() ?: -1L
+                val lastModified = (body["lastModified"] as? Number)?.toLong() ?: 0L
+                val reqChunkSize = (body["chunkSize"] as? Number)?.toInt() ?: (8 * 1024 * 1024)
+                val res = storage.initChunkedUpload(
+                    parentVirtualPath = targetDir,
+                    rawFileName = fileName,
+                    totalSize = totalSize,
+                    lastModified = lastModified,
+                    requestedChunkSize = reqChunkSize,
+                )
+                if (res.isSuccess) {
+                    val info = res.getOrThrow()
+                    val chunksJson = "[${info.uploadedChunks.joinToString(",")}]"
+                    writeJson(
+                        output,
+                        200,
+                        MiniJson.obj(
+                            "uploadId" to info.uploadId,
+                            "chunkSize" to info.chunkSize,
+                            "totalChunks" to info.totalChunks,
+                            "uploadedChunks" to MiniJson.RawJson(chunksJson),
+                            "resumed" to info.resumed,
+                            "directDisk" to info.directDisk,
+                        ),
+                    )
+                } else {
+                    writeJson(output, 400, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Upload init failed")))
+                }
+                true
+            }
+
+            method == "POST" && path == "/api/upload/chunk" -> {
+                val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+                if (!config.allowRemoteWrites) {
+                    if (!isChunked && contentLength <= 65536L) drainBody(input, contentLength)
+                    writeJson(output, 403, MiniJson.obj("error" to "Uploads are disabled (Read-Only mode is active)"))
+                    return !isChunked && contentLength <= 65536L
+                }
+                val uploadId = query["uploadId"]?.trim().orEmpty()
+                val chunkIndex = query["index"]?.toIntOrNull() ?: -1
+                val offset = query["offset"]?.toLongOrNull() ?: -1L
+                if (uploadId.isEmpty() || chunkIndex < 0 || offset < 0L || isChunked) {
+                    if (!isChunked && contentLength <= 65536L) drainBody(input, contentLength)
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid chunk upload parameters"))
+                    return !isChunked && contentLength <= 65536L
+                }
+                setSocketTimeoutMs(60_000)
+                var unreportedBytes = 0L
+                try {
+                    val res = storage.writeUploadChunk(
+                        uploadId = uploadId,
+                        chunkIndex = chunkIndex,
+                        expectedOffset = offset,
+                        input = input,
+                        contentLength = contentLength,
+                        onDeltaBytes = { delta ->
+                            unreportedBytes += delta
+                            if (unreportedBytes >= 4L * 1024L * 1024L) {
+                                onBytesTransferred(unreportedBytes)
+                                unreportedBytes = 0L
+                            }
+                        },
+                    )
+                    if (unreportedBytes > 0L) {
+                        onBytesTransferred(unreportedBytes)
+                    }
+                    if (res.isSuccess) {
+                        val wr = res.getOrThrow()
+                        writeJson(
+                            output,
+                            200,
+                            MiniJson.obj(
+                                "ok" to true,
+                                "index" to wr.index,
+                                "receivedChunks" to wr.totalReceivedChunks,
+                            ),
+                        )
+                        true
+                    } else {
+                        val err = res.exceptionOrNull()
+                        val code = if (err is NoSuchElementException) 404 else 400
+                        writeJson(output, code, MiniJson.obj("error" to (err?.message ?: "Chunk upload failed")))
+                        false
+                    }
+                } finally {
+                    setSocketTimeoutMs(35_000)
+                }
+            }
+
+            method == "POST" && path == "/api/upload/finish" -> {
+                val bodyBytes = readFixedBody(input, contentLength.coerceAtMost(8192))
+                if (contentLength > 8192) drainBody(input, contentLength - 8192)
+                val body = runCatching {
+                    MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+                }.getOrDefault(emptyMap())
+                val uploadId = (body["uploadId"] as? String)?.trim().orEmpty()
+                if (!config.allowRemoteWrites) {
+                    writeJson(output, 403, MiniJson.obj("error" to "Uploads are disabled (Read-Only mode is active)"))
+                    return true
+                }
+                setSocketTimeoutMs(60_000)
+                try {
+                    val res = storage.finishChunkedUpload(uploadId)
+                    if (res.isSuccess) {
+                        val entry = res.getOrThrow()
+                        recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
+                        writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size, "path" to entry.path))
+                    } else {
+                        val err = res.exceptionOrNull()
+                        val code = when (err) {
+                            is NoSuchElementException -> 404
+                            is IllegalStateException -> 409
+                            else -> 400
+                        }
+                        writeJson(output, code, MiniJson.obj("error" to (err?.message ?: "Upload finish failed")))
+                    }
+                } finally {
+                    setSocketTimeoutMs(35_000)
+                }
+                true
+            }
+
+            method == "POST" && path == "/api/upload/abort" -> {
+                val bodyBytes = readFixedBody(input, contentLength.coerceAtMost(8192))
+                if (contentLength > 8192) drainBody(input, contentLength - 8192)
+                val body = runCatching {
+                    MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+                }.getOrDefault(emptyMap())
+                val uploadId = (body["uploadId"] as? String)?.trim().orEmpty()
+                if (uploadId.isNotEmpty()) {
+                    storage.abortChunkedUpload(uploadId)
+                }
+                writeJson(output, 200, MiniJson.obj("ok" to true))
+                true
             }
 
             method == "POST" && path == "/api/upload" -> {
