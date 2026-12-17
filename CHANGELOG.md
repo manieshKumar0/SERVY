@@ -10,6 +10,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.2] - 2026-12-17
+
+**Build `#20`** — Higher sustained LAN transfer speeds, steady EMA speed & monotonic time-left ETA, and continuous real-time disk writes without end-of-transfer finalizing pauses.
+
+### Changed
+- **Real-Time 4 MB Disk Writes & Zero End-of-Transfer Tail Queue (`WebDashboardHtml`):**
+  - Switched both file and ZIP disk-picker writers to `MAX_IN_FLIGHT_WRITES = 1` with **4 MB zero-copy `.subarray()` slices** (`WRITE_SLICE_BYTES`), committing every chunk directly to disk during the transfer so `0 MB` of queued writes remain at 100%.
+  - Guarded `writer.close()` behind a `400 ms` delayed timer so `Completing disk write...` only appears if the OS filesystem lock takes >400 ms instead of flashing/stalling at 99.9%.
+  - Tuned browser parallel Range workers from 6 to **4 non-contended streams** (`Math.min(4, parts.length)`) to eliminate Android UFS flash random-read seek contention and sustain higher real-world throughput alongside updated **4-Stream** UI indicators and `runLanSpeedTest()`.
+- **Consistent Speed & Monotonic Time-Left ETA (`WebDashboardHtml`):**
+  - Upgraded `recordTransferSample()` to use a 6-second sample window blended (`65%` / `35%`) with cumulative rate, smoothed through a 2-second time-constant EMA (`emaSpeedBps`), and projected into an asymmetric smoothed ETA (`displayEtaSec`) that counts down steadily without jumping upward on minor speed dips, paired with `500 ms` text cadence updates in `updateTxCardInPlace()`.
+- **Server TLS, WebSocket & Read-Ahead Throughput (`TlsStreamChannel`, `WebSocketTransport`, `LocalHttpServer`):**
+  - Raised TLS `netIn` / `appIn` buffers to **512 KB** and batched consecutive already-buffered TLS records in `fillAppIn()` up to **128 KB** per read, removing 16 KB HTTPS upload/read unwrap stalls.
+  - Eliminated the duplicate 4 MB `copyOfRange` allocation on incoming WebSocket binary RPC frames by splitting the 8-byte header directly inside `readFrame()`.
+  - Enlarged `bufferPool2M` to **32**, deepened Path 2 read-ahead & remote urgent slab prefetch queues to **4** for large transfers, and capped Path 2's initial chunk at **512 KB** for faster first-byte response.
+
+---
+
 ## [1.2.1] - 2026-12-16
 
 **Build `#19`** — Sustained multi-gigabyte (8–10 GB+) LAN transfer throughput without mid-transfer pauses or 99.9% finalizing hangs.

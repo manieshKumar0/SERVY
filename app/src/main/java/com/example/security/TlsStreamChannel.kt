@@ -48,9 +48,9 @@ class TlsStreamChannel(
     }
 
     private val wrapLock = Any()
-    private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(256 * 1024))
+    private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(512 * 1024))
     private var netOut: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(512 * 1024))
-    private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize.coerceAtLeast(256 * 1024))
+    private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize.coerceAtLeast(512 * 1024))
     private val emptyBuf: ByteBuffer = ByteBuffer.allocate(0)
 
     init {
@@ -189,23 +189,33 @@ class TlsStreamChannel(
     }
 
     private fun fillAppIn(): Boolean {
+        val batchTarget = minOf(128 * 1024, appIn.capacity() / 2)
         while (true) {
             if (netIn.position() > 0) {
                 netIn.flip()
                 appIn.compact()
-                val res = engine.unwrap(netIn, appIn)
+                var lastStatus = SSLEngineResult.Status.OK
+                val maxPacket = engine.session.applicationBufferSize.coerceAtLeast(16 * 1024)
+                do {
+                    val res = engine.unwrap(netIn, appIn)
+                    when (res.handshakeStatus) {
+                        SSLEngineResult.HandshakeStatus.NEED_TASK -> runDelegatedTasks()
+                        SSLEngineResult.HandshakeStatus.NEED_WRAP -> wrapAndFlushEmpty()
+                        else -> Unit
+                    }
+                    lastStatus = res.status
+                } while (
+                    lastStatus == SSLEngineResult.Status.OK &&
+                    netIn.hasRemaining() &&
+                    appIn.position() < batchTarget &&
+                    appIn.remaining() >= maxPacket
+                )
                 netIn.compact()
                 appIn.flip()
 
-                when (res.handshakeStatus) {
-                    SSLEngineResult.HandshakeStatus.NEED_TASK -> runDelegatedTasks()
-                    SSLEngineResult.HandshakeStatus.NEED_WRAP -> wrapAndFlushEmpty()
-                    else -> Unit
-                }
-
                 if (appIn.hasRemaining()) return true
 
-                when (res.status) {
+                when (lastStatus) {
                     SSLEngineResult.Status.CLOSED -> return false
                     SSLEngineResult.Status.BUFFER_OVERFLOW -> {
                         growAppIn()

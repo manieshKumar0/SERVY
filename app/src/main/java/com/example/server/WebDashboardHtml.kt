@@ -1855,7 +1855,7 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
         </div>
         <div class="tx-stat-card">
           <div class="tx-stat-label">Transfer Engine</div>
-          <div id="txEngineMode" class="tx-stat-val">HTTP &middot; 6 Streams</div>
+          <div id="txEngineMode" class="tx-stat-val">HTTP &middot; 4 Streams</div>
         </div>
       </div>
 
@@ -2342,7 +2342,7 @@ async function init() {
   el('readOnlyBadge').classList.toggle('hidden', !state.readOnly);
   el('lockSessionBtn').classList.toggle('hidden', !(info.authRequired && info.authenticated));
   if (el('txEngineMode')) {
-    el('txEngineMode').textContent = info.encrypted ? 'HTTPS · 6 Streams' : 'HTTP · 6 Streams';
+    el('txEngineMode').textContent = info.encrypted ? 'HTTPS · 4 Streams' : 'HTTP · 4 Streams';
   }
   if (el('wsTransferBadge') && el('wsTransferHint')) {
     if (info.encrypted) {
@@ -2703,7 +2703,7 @@ async function runLanSpeedTest() {
   btn.textContent = 'Testing...';
   banner.className = 'tx-diag';
   if (actionsEl) actionsEl.innerHTML = '';
-  titleEl.textContent = 'Running pure RAM-to-Wi-Fi LAN speed test (6 streams · 36 MB)...';
+  titleEl.textContent = 'Running pure RAM-to-Wi-Fi LAN speed test (4 streams · 32 MB)...';
   bodyEl.textContent = 'Measuring raw network throughput from phone memory to laptop without reading phone storage.';
 
   try {
@@ -2727,11 +2727,11 @@ async function runLanSpeedTest() {
       state.speedTestLiveMbps = mbps;
       if (el('txLiveSpeed')) el('txLiveSpeed').textContent = mbps.toFixed(1) + ' MB/s';
       if (el('txLiveDot')) el('txLiveDot').classList.add('active');
-      titleEl.textContent = 'Testing 6-Stream LAN Speed: ' + mbps.toFixed(1) + ' MB/s (' + (mbps * 8).toFixed(0) + ' Mbps)...';
+      titleEl.textContent = 'Testing 4-Stream LAN Speed: ' + mbps.toFixed(1) + ' MB/s (' + (mbps * 8).toFixed(0) + ' Mbps)...';
     };
 
-    const workers = [0, 1, 2, 3, 4, 5].map(async i => {
-      const resp = await fetch('/api/speedtest?mb=6&t=' + Date.now() + '_' + i);
+    const workers = [0, 1, 2, 3].map(async i => {
+      const resp = await fetch('/api/speedtest?mb=8&t=' + Date.now() + '_' + i);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       if (!resp.body || typeof resp.body.getReader !== 'function') {
         const ab = await resp.arrayBuffer();
@@ -2836,15 +2836,19 @@ function createTransferJob(opts) {
     mimeType: opts.mimeType || 'application/octet-stream',
     fallbackUrl: opts.fallbackUrl || '',
     direction: opts.direction || 'download',
-    modeLabel: opts.modeLabel || '6-Stream Turbo',
+    modeLabel: opts.modeLabel || '4-Stream Turbo',
     destLabel: opts.destLabel || 'Downloads Folder',
     totalBytes: opts.totalBytes || 0,
     loadedBytes: 0,
     speedBps: 0,
+    emaSpeedBps: 0,
     etaSec: Infinity,
+    displayEtaSec: Infinity,
     status: 'active',
     statusText: 'Starting...',
     startTs: performance.now(),
+    lastSampleTs: 0,
+    lastTextRenderTs: 0,
     samples: [],
     ctrl: opts.ctrl || null,
     _canceled: false,
@@ -2861,16 +2865,44 @@ function recordTransferSample(tx, deltaBytes) {
   state.sessionMovedBytes += deltaBytes;
   const now = performance.now();
   tx.samples.push({ t: now, b: deltaBytes });
-  const cutoff = now - 2500;
+  const cutoff = now - 6000;
   while (tx.samples.length > 1 && tx.samples[0].t < cutoff) {
     tx.samples.shift();
   }
   let winBytes = 0;
   for (let i = 0; i < tx.samples.length; i++) winBytes += tx.samples[i].b;
-  const spanSec = Math.max(0.25, (now - tx.samples[0].t) / 1000);
-  tx.speedBps = winBytes / spanSec;
+  const winSpanSec = Math.max(0.5, (now - tx.samples[0].t) / 1000);
+  const winBps = winBytes / winSpanSec;
+  const cumSpanSec = Math.max(0.5, (now - tx.startTs) / 1000);
+  const cumBps = tx.loadedBytes / cumSpanSec;
+  const instantBps = (now - tx.startTs) < 2000 ? winBps : (winBps * 0.65 + cumBps * 0.35);
+
+  const dtSec = tx.lastSampleTs > 0 ? Math.max(0.02, Math.min(2.0, (now - tx.lastSampleTs) / 1000)) : 0;
+  tx.lastSampleTs = now;
+  if (tx.emaSpeedBps <= 0) {
+    tx.emaSpeedBps = instantBps;
+  } else {
+    const alphaSpeed = 1 - Math.exp(-dtSec / 2.0);
+    tx.emaSpeedBps += alphaSpeed * (instantBps - tx.emaSpeedBps);
+  }
+  tx.speedBps = tx.emaSpeedBps;
+
   if (tx.totalBytes > 0 && tx.speedBps > 1024) {
-    tx.etaSec = Math.max(0, (tx.totalBytes - tx.loadedBytes) / tx.speedBps);
+    const remaining = Math.max(0, tx.totalBytes - tx.loadedBytes);
+    const rawEta = remaining / tx.speedBps;
+    if (!isFinite(tx.displayEtaSec)) {
+      tx.displayEtaSec = rawEta;
+    } else {
+      const expected = Math.max(0, tx.displayEtaSec - dtSec);
+      const tauEta = rawEta > expected ? 5.0 : 2.5;
+      const alphaEta = 1 - Math.exp(-dtSec / tauEta);
+      let nextEta = expected + alphaEta * (rawEta - expected);
+      if (nextEta > expected && (nextEta - expected) < 1.2) {
+        nextEta = expected;
+      }
+      tx.displayEtaSec = Math.max(0, nextEta);
+    }
+    tx.etaSec = tx.displayEtaSec;
   } else {
     tx.etaSec = Infinity;
   }
@@ -2955,10 +2987,14 @@ function updateTxCardInPlace(cardEl, tx) {
   if (pctEl) pctEl.textContent = m.pctLabel;
   const sizeEl = cardEl.querySelector('.tx-size-val');
   if (sizeEl) sizeEl.textContent = m.sizeText;
-  const speedEl = cardEl.querySelector('.tx-speed-val');
-  if (speedEl) speedEl.textContent = m.speedText;
-  const etaEl = cardEl.querySelector('.tx-eta-val');
-  if (etaEl) etaEl.textContent = m.etaText;
+  const now = performance.now();
+  if (!tx.lastTextRenderTs || (now - tx.lastTextRenderTs) >= 500 || tx.status === 'saving' || tx.status === 'done') {
+    tx.lastTextRenderTs = now;
+    const speedEl = cardEl.querySelector('.tx-speed-val');
+    if (speedEl) speedEl.textContent = m.speedText;
+    const etaEl = cardEl.querySelector('.tx-eta-val');
+    if (etaEl) etaEl.textContent = m.etaText;
+  }
 }
 
 if (el('activeTransfersList')) {
@@ -3118,11 +3154,11 @@ function updateDlConfirmUi() {
   const hasDirPicker = typeof window.showDirectoryPicker === 'function';
 
   const pickBtn = el('dlPickFolderBtn');
-  const isLargeFile = !p.item.isDirectory && (p.item.size || 0) >= 512 * 1024 * 1024;
+  const isLargeFile = !p.item.isDirectory && (p.item.size || 0) >= 128 * 1024 * 1024;
   if (p.pickedFileHandle) {
     el('dlLocDisplay').textContent = 'Selected file: ' + p.pickedFileHandle.name;
     el('dlLocNote').textContent = isLargeFile
-      ? 'Streams directly to this file. Use Direct Stream to skip browser security re-scan at 100%.'
+      ? 'Streams in real time directly to this file. Use Direct Stream to skip Windows/Chromium temp-file commit pauses.'
       : 'Servy will stream chunks straight into this file on disk.';
     pickBtn.textContent = 'Change Location';
   } else if (!hasFilePicker && state.savedDirHandle && !p.item.isDirectory) {
@@ -3132,7 +3168,7 @@ function updateDlConfirmUi() {
   } else if (hasFilePicker) {
     el('dlLocDisplay').textContent = 'Choose save path on Confirm';
     el('dlLocNote').textContent = isLargeFile
-      ? 'Choose Path lets you pick any folder, or use Direct Stream for zero pause at 100%.'
+      ? 'Pick Location writes directly during download; Direct Stream avoids OS .crswap scan pauses at 100%.'
       : 'Click "Choose Location" now or click Confirm & Download to pick where to save.';
     pickBtn.textContent = 'Choose Location';
   } else if (hasDirPicker) {
@@ -3328,13 +3364,13 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
     mimeType: item.mimeType || 'application/zip',
     fallbackUrl: zipUrl,
     direction: 'download',
-    modeLabel: item.isDirectory ? 'ZIP Stream' : '6-Stream Turbo',
+    modeLabel: item.isDirectory ? 'ZIP Stream' : '4-Stream Turbo',
     destLabel: destLabel,
     totalBytes: item.size || 0,
     ctrl: ctrl,
   });
-  const inFlightWrites = [];
-  const MAX_IN_FLIGHT_WRITES = 2;
+  const MAX_IN_FLIGHT_WRITES = 1;
+  const WRITE_SLICE_BYTES = 4 * 1024 * 1024;
   try {
     const resp = await fetch(zipUrl, { cache: 'no-store', signal: ctrl.signal });
     if (resp.status === 401) {
@@ -3348,23 +3384,15 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
       if (step.done) break;
       const chunk = step.value;
       if (chunk && chunk.byteLength > 0) {
-        while (inFlightWrites.length >= MAX_IN_FLIGHT_WRITES && !tx._canceled) {
-          await inFlightWrites[0].catch(() => {});
+        for (let off = 0; off < chunk.byteLength && !tx._canceled; off += WRITE_SLICE_BYTES) {
+          const slice = (off === 0 && chunk.byteLength <= WRITE_SLICE_BYTES)
+            ? chunk
+            : chunk.subarray(off, Math.min(chunk.byteLength, off + WRITE_SLICE_BYTES));
+          await writer.ready;
+          if (tx._canceled) break;
+          await writer.write(slice);
+          if (!tx._canceled) recordTransferSample(tx, slice.byteLength);
         }
-        await writer.ready;
-        if (tx._canceled) break;
-        const len = chunk.byteLength;
-        let wp;
-        wp = writer.write(chunk).then(() => {
-          const i = inFlightWrites.indexOf(wp);
-          if (i >= 0) inFlightWrites.splice(i, 1);
-          if (!tx._canceled) recordTransferSample(tx, len);
-        }, err => {
-          const i = inFlightWrites.indexOf(wp);
-          if (i >= 0) inFlightWrites.splice(i, 1);
-          throw err;
-        });
-        inFlightWrites.push(wp);
       }
     }
     if (tx._canceled) {
@@ -3372,12 +3400,19 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
       if (!tx._finished) finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
       return;
     }
-    if (inFlightWrites.length) await Promise.all(inFlightWrites.slice());
-    tx.status = 'saving';
-    tx.statusText = 'Completing disk write...';
-    tx.speedBps = 0;
-    renderTransfersPage(true);
-    await writer.close();
+    const closeNoticeTimer = setTimeout(() => {
+      if (!tx._finished && !tx._canceled) {
+        tx.status = 'saving';
+        tx.statusText = 'Completing disk write...';
+        tx.speedBps = 0;
+        renderTransfersPage(true);
+      }
+    }, 400);
+    try {
+      await writer.close();
+    } finally {
+      clearTimeout(closeNoticeTimer);
+    }
     finishTransferJob(tx, 'done', 'Completed', tx.loadedBytes);
   } catch (err) {
     await writer.abort().catch(() => {});
@@ -3491,7 +3526,7 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   for (let off = 0; off < total; off += chunkSize) {
     parts.push({ start: off, end: Math.min(total - 1, off + chunkSize - 1) });
   }
-  const streamCount = Math.min(6, Math.max(1, parts.length));
+  const streamCount = Math.min(4, Math.max(1, parts.length));
   const destLabel = 'Disk: ' + (state.savedDirHandle ? (state.savedDirHandle.name + '/' + chosenName) : chosenName);
 
   let writable = null;
@@ -3526,12 +3561,12 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   let flushPromise = null;
   let writeError = null;
   let diskCommittedBytes = 0;
-  const inFlightWrites = [];
   const windowWaiters = [];
   const MAX_COALESCE_BYTES = 8 * 1024 * 1024;
   const MAX_READY_BYTES = 128 * 1024 * 1024;
   const MAX_READY_PARTS = 24;
-  const MAX_IN_FLIGHT_WRITES = 2;
+  const MAX_IN_FLIGHT_WRITES = 1;
+  const WRITE_SLICE_BYTES = 4 * 1024 * 1024;
 
   function notifyWaiters() {
     while (windowWaiters.length) {
@@ -3580,40 +3615,30 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
       }
       notifyWaiters();
 
-      while (inFlightWrites.length >= MAX_IN_FLIGHT_WRITES && !tx._canceled && !writeError) {
-        await inFlightWrites[0].catch(() => {});
-      }
-      await writer.ready;
-      if (tx._canceled || writeError) break;
-
-      const writeLen = payload.byteLength;
-      let wp;
-      wp = writer.write(payload).then(() => {
-        const i = inFlightWrites.indexOf(wp);
-        if (i >= 0) inFlightWrites.splice(i, 1);
+      for (let off = 0; off < payload.byteLength && !tx._canceled && !writeError; off += WRITE_SLICE_BYTES) {
+        const slice = (off === 0 && payload.byteLength <= WRITE_SLICE_BYTES)
+          ? payload
+          : payload.subarray(off, Math.min(payload.byteLength, off + WRITE_SLICE_BYTES));
+        await writer.ready;
+        if (tx._canceled || writeError) break;
+        await writer.write(slice);
+        const writeLen = slice.byteLength;
         if (!tx._canceled && !writeError) {
           diskCommittedBytes += writeLen;
           const nextShown = total > 1 ? Math.min(diskCommittedBytes, total - 1) : diskCommittedBytes;
           const delta = nextShown - tx.loadedBytes;
           if (delta > 0) recordTransferSample(tx, delta);
         }
-      }, err => {
-        const i = inFlightWrites.indexOf(wp);
-        if (i >= 0) inFlightWrites.splice(i, 1);
-        if (!writeError) {
-          writeError = err;
-          ctrl.abort();
-          notifyWaiters();
-        }
-      });
-      inFlightWrites.push(wp);
+      }
     }
   }
   function kickWriter() {
     if (!flushPromise) {
       flushPromise = drainSequentialWrites().catch(err => {
-        writeError = err;
-        ctrl.abort();
+        if (!writeError) {
+          writeError = err;
+          ctrl.abort();
+        }
       }).finally(() => {
         flushPromise = null;
         notifyWaiters();
@@ -3663,7 +3688,6 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     await Promise.all(workers);
     if (flushPromise) await flushPromise;
     await kickWriter();
-    if (inFlightWrites.length) await Promise.all(inFlightWrites.slice());
     if (writeError) throw writeError;
 
     if (tx._canceled) {
@@ -3675,11 +3699,19 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
       return;
     }
 
-    tx.status = 'saving';
-    tx.statusText = 'Completing disk write...';
-    tx.speedBps = 0;
-    renderTransfersPage(true);
-    await writer.close();
+    const closeNoticeTimer = setTimeout(() => {
+      if (!tx._finished && !tx._canceled) {
+        tx.status = 'saving';
+        tx.statusText = 'Completing disk write...';
+        tx.speedBps = 0;
+        renderTransfersPage(true);
+      }
+    }, 400);
+    try {
+      await writer.close();
+    } finally {
+      clearTimeout(closeNoticeTimer);
+    }
     finishTransferJob(tx, 'done', 'Completed', total);
   } catch (err) {
     readyChunks.clear();
@@ -6791,10 +6823,9 @@ async function uploadEntries(queue) {
             prevLoaded = ev.loaded;
             if (delta > 0) recordTransferSample(tx, delta);
             const rawPct = ev.total > 0 ? (ev.loaded / ev.total) * 100 : 0;
-            const elapsed = Math.max(0.05, (performance.now() - upStart) / 1000);
-            const mbps = (ev.loaded / (1024 * 1024)) / elapsed;
+            const mbps = tx.speedBps > 0 ? (tx.speedBps / (1024 * 1024)) : ((ev.loaded / (1024 * 1024)) / Math.max(0.05, (performance.now() - upStart) / 1000));
             if (ev.total > 0 && ev.loaded >= ev.total) {
-              pctEl.textContent = '99.9% · Saving to phone...';
+              pctEl.textContent = '99.9% · Completing...';
               barEl.style.width = '99.9%';
             } else {
               const pct = Math.min(99, Math.round(rawPct));

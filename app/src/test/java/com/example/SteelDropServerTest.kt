@@ -3812,12 +3812,16 @@ class SteelDropServerTest {
     }
 
     @Test
-    fun `large file transfer optimizations pipeline 4MB urgent remote slabs, buffered 3MB+ uploads, and 16MB browser chunks`() {
+    fun `large file transfer optimizations pipeline 4MB urgent remote slabs, buffered 3MB+ uploads, HTTPS TLS batching, and 16MB browser chunks`() {
         val html = WebDashboardHtml.HTML
         assertTrue(html.contains("function getOptimalChunkSize("))
         assertTrue(html.contains("16 * 1024 * 1024"))
         assertTrue(html.contains("MAX_READY_BYTES = 128 * 1024 * 1024"))
-        assertTrue(html.contains("MAX_IN_FLIGHT_WRITES = 2"))
+        assertTrue(html.contains("MAX_IN_FLIGHT_WRITES = 1"))
+        assertTrue(html.contains("WRITE_SLICE_BYTES = 4 * 1024 * 1024"))
+        assertTrue(html.contains("Math.min(4, Math.max(1, parts.length))"))
+        assertTrue(html.contains("emaSpeedBps"))
+        assertTrue(html.contains("displayEtaSec"))
         assertTrue(html.contains("id=\"dlConfirmDirectBtn\""))
         assertTrue(html.contains("Completing disk write..."))
 
@@ -3938,6 +3942,54 @@ class SteelDropServerTest {
             assertTrue("Uploaded 3.5 MB multipart file bytes must match exactly", java.util.Arrays.equals(upPayload, savedFile.readBytes()))
         } finally {
             server.close()
+        }
+
+        // Test C: Encrypted HTTPS 3 MB raw upload (exercises batched 128 KB TlsStreamChannel unwrap) + 512 KB fast-start Path 2 download
+        val tlsIdentity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+        val (trustSsl, trustAllHost) = trustAllSsl()
+        val tlsDir = tempFolder.newFolder("tls_transfer_dir")
+        val tlsMount = StorageMount(id = "tls1", name = "TlsShare", rootDir = tlsDir, isQuickShare = false)
+        val tlsStorage = VirtualStorage(contentResolver = null) { listOf(tlsMount) }
+        val tlsServer = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                allowRemoteWrites = true,
+                tlsIdentity = tlsIdentity,
+            ),
+            storage = tlsStorage,
+            canWriteProvider = { true },
+        )
+        tlsServer.start()
+        try {
+            val tlsPayload = ByteArray(3 * 1024 * 1024 + 123_456) { idx -> ((idx * 53 + 11) and 0xFF).toByte() }
+            val tlsUpConn = (URL("https://127.0.0.1:${tlsServer.actualPort}/api/upload?path=%2F&name=tls_3mb.bin")
+                .openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = trustSsl.socketFactory
+                hostnameVerifier = trustAllHost
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Host", "127.0.0.1:${tlsServer.actualPort}")
+                setRequestProperty("Origin", "https://127.0.0.1:${tlsServer.actualPort}")
+                setFixedLengthStreamingMode(tlsPayload.size.toLong())
+            }
+            tlsUpConn.outputStream.use { it.write(tlsPayload) }
+            assertEquals(200, tlsUpConn.responseCode)
+            tlsUpConn.disconnect()
+
+            val tlsDlConn = (URL("https://127.0.0.1:${tlsServer.actualPort}/api/download?path=%2Ftls_3mb.bin")
+                .openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = trustSsl.socketFactory
+                hostnameVerifier = trustAllHost
+            }
+            assertEquals(200, tlsDlConn.responseCode)
+            val tlsDownloaded = tlsDlConn.inputStream.readBytes()
+            tlsDlConn.disconnect()
+            assertTrue("HTTPS batched TLS upload+download 3.1 MB payload must match bit-for-bit", java.util.Arrays.equals(tlsPayload, tlsDownloaded))
+        } finally {
+            tlsServer.close()
         }
     }
 }

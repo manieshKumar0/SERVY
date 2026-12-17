@@ -156,7 +156,7 @@ class LocalHttpServer(
         private const val AUTH_GLOBAL_LOCKOUT_MS = 60_000L
         private const val BUFFER_2M_SIZE = 2 * 1024 * 1024
         private const val BUFFER_1M_SIZE = 1024 * 1024
-        private val bufferPool2M = ArrayBlockingQueue<ByteArray>(24)
+        private val bufferPool2M = ArrayBlockingQueue<ByteArray>(32)
         private val bufferPool1M = ArrayBlockingQueue<ByteArray>(16)
         private const val DASHBOARD_CSP =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
@@ -1067,21 +1067,25 @@ class LocalHttpServer(
                         }
                     }
 
-                    // Path 2: Pipelined async 2 MB triple-buffered read-ahead for large chunks (HTTPS or SAF fallback)
+                    // Path 2: Pipelined async 2 MB read-ahead with 512 KB fast-start first chunk (HTTPS or SAF fallback)
                     if (remaining >= 2L * 1024L * 1024L) {
-                        val freePool = ArrayBlockingQueue<ByteArray>(3).apply {
-                            repeat(3) { offer(borrowBuffer2M()) }
+                        val queueDepth = if (remaining >= 8L * 1024L * 1024L) 4 else 3
+                        val freePool = ArrayBlockingQueue<ByteArray>(queueDepth).apply {
+                            repeat(queueDepth) { offer(borrowBuffer2M()) }
                         }
-                        val readyQueue = ArrayBlockingQueue<ReadAheadChunk>(3)
+                        val readyQueue = ArrayBlockingQueue<ReadAheadChunk>(queueDepth)
                         val canceled = AtomicBoolean(false)
                         val stream = h.openInputStream(pos)
                         val producer = readAheadExecutor.submit {
                             var sentEof = false
+                            var isFirstChunk = true
                             try {
                                 var left = remaining
                                 while (left > 0L && !canceled.get()) {
                                     val buf = freePool.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                                    val target = minOf(buf.size.toLong(), left).toInt()
+                                    val maxTake = if (isFirstChunk) minOf(buf.size.toLong(), 512L * 1024L) else buf.size.toLong()
+                                    val target = minOf(maxTake, left).toInt()
+                                    isFirstChunk = false
                                     var filled = 0
                                     while (filled < target && !canceled.get()) {
                                         val n = stream.read(buf, filled, target - filled)
@@ -2540,7 +2544,7 @@ class LocalHttpServer(
             var remaining = contentLen
             var batchedBytes = 0L
             data class QueuedSlab(val reqId: Int, val fut: java.util.concurrent.CompletableFuture<ByteArray?>)
-            val slabQueue = java.util.ArrayDeque<QueuedSlab>(3)
+            val slabQueue = java.util.ArrayDeque<QueuedSlab>(4)
             try {
                 if (!asAttachment && parsedRange != null && contentLen <= 2L * 1024L * 1024L) {
                     // Route exact media probe/seek range through RemoteFileBlockCache so repeated
@@ -2579,9 +2583,9 @@ class LocalHttpServer(
                         }
                     }
                 } else {
-                    // Explicit attachment download: sliding 4 MB 3-slab urgent pipelining (12 MB in flight)
+                    // Explicit attachment download: sliding 4 MB urgent pipelining (up to 16 MB in flight)
                     val slabSize = 4L * 1024L * 1024L
-                    val prefetchDepth = 3
+                    val prefetchDepth = if (contentLen >= 16L * 1024L * 1024L) 4 else 3
                     val targetEnd = start + contentLen
                     var prefetchPos = pos
                     fun enqueuePrefetch() {

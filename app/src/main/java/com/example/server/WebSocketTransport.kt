@@ -127,7 +127,11 @@ internal class WebSocketHostSession(
                             if (frame.opcode == OPCODE_TEXT) {
                                 handleTextMessage(String(frame.payload, Charsets.UTF_8))
                             } else if (frame.opcode == OPCODE_BINARY) {
-                                handleBinaryMessage(frame.payload)
+                                if (frame.hasSplitBinaryHeader) {
+                                    completeBinaryRpc(frame.binaryReqId, frame.binaryStatusCode, frame.payload)
+                                } else {
+                                    handleBinaryMessage(frame.payload)
+                                }
                             }
                         } else {
                             val effectiveOpcode = if (frame.opcode == OPCODE_CONT) fragmentedOpcode else frame.opcode
@@ -211,7 +215,6 @@ internal class WebSocketHostSession(
 
     private fun handleBinaryMessage(bytes: ByteArray) {
         if (!attached || bytes.size < 8) return
-        registry.touchHost(deviceId, this)
         val reqId = ((bytes[0].toInt() and 0xFF) shl 24) or
             ((bytes[1].toInt() and 0xFF) shl 16) or
             ((bytes[2].toInt() and 0xFF) shl 8) or
@@ -220,8 +223,14 @@ internal class WebSocketHostSession(
             ((bytes[5].toInt() and 0xFF) shl 16) or
             ((bytes[6].toInt() and 0xFF) shl 8) or
             (bytes[7].toInt() and 0xFF)
-        val fut = pending.remove(reqId) ?: return
         val payload = if (bytes.size > 8) bytes.copyOfRange(8, bytes.size) else ByteArray(0)
+        completeBinaryRpc(reqId, statusCode, payload)
+    }
+
+    private fun completeBinaryRpc(reqId: Int, statusCode: Int, payload: ByteArray) {
+        if (!attached) return
+        registry.touchHost(deviceId, this)
+        val fut = pending.remove(reqId) ?: return
         fut.complete(RpcReply.BytesReply(statusCode, payload))
     }
 
@@ -407,7 +416,42 @@ internal class WebSocketHostSession(
     private fun parseStringList(raw: Any?): List<String> =
         (raw as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
 
-    private data class WsFrame(val fin: Boolean, val opcode: Int, val payload: ByteArray)
+    private data class WsFrame(
+        val fin: Boolean,
+        val opcode: Int,
+        val payload: ByteArray,
+        val binaryReqId: Int = 0,
+        val binaryStatusCode: Int = 0,
+        val hasSplitBinaryHeader: Boolean = false,
+    )
+
+    private fun unmask(buf: ByteArray, maskKey: ByteArray) {
+        val len = buf.size
+        if (len == 0) return
+        val m0 = maskKey[0].toInt() and 0xFF
+        val m1 = maskKey[1].toInt() and 0xFF
+        val m2 = maskKey[2].toInt() and 0xFF
+        val m3 = maskKey[3].toInt() and 0xFF
+        var i = 0
+        val fastEnd = len - 3
+        while (i < fastEnd) {
+            buf[i] = ((buf[i].toInt() and 0xFF) xor m0).toByte()
+            buf[i + 1] = ((buf[i + 1].toInt() and 0xFF) xor m1).toByte()
+            buf[i + 2] = ((buf[i + 2].toInt() and 0xFF) xor m2).toByte()
+            buf[i + 3] = ((buf[i + 3].toInt() and 0xFF) xor m3).toByte()
+            i += 4
+        }
+        while (i < len) {
+            val m = when (i and 3) {
+                0 -> m0
+                1 -> m1
+                2 -> m2
+                else -> m3
+            }
+            buf[i] = ((buf[i].toInt() and 0xFF) xor m).toByte()
+            i++
+        }
+    }
 
     private fun readFrame(): WsFrame? {
         val b1 = input.read()
@@ -438,31 +482,35 @@ internal class WebSocketHostSession(
         }
         val maskKey = if (masked) readExact(4) else null
         val len = lenLong.toInt()
+        if (fin && opcode == OPCODE_BINARY && len >= 8) {
+            val hdr = readExact(8)
+            if (maskKey != null) unmask(hdr, maskKey)
+            val reqId = ((hdr[0].toInt() and 0xFF) shl 24) or
+                ((hdr[1].toInt() and 0xFF) shl 16) or
+                ((hdr[2].toInt() and 0xFF) shl 8) or
+                (hdr[3].toInt() and 0xFF)
+            val statusCode = ((hdr[4].toInt() and 0xFF) shl 24) or
+                ((hdr[5].toInt() and 0xFF) shl 16) or
+                ((hdr[6].toInt() and 0xFF) shl 8) or
+                (hdr[7].toInt() and 0xFF)
+            val bodyLen = len - 8
+            val body = if (bodyLen > 0) readExact(bodyLen) else ByteArray(0)
+            if (maskKey != null && bodyLen > 0) {
+                // Header is 8 bytes (multiple of 4), so maskKey phase at body[0] stays aligned at 0
+                unmask(body, maskKey)
+            }
+            return WsFrame(
+                fin = true,
+                opcode = OPCODE_BINARY,
+                payload = body,
+                binaryReqId = reqId,
+                binaryStatusCode = statusCode,
+                hasSplitBinaryHeader = true,
+            )
+        }
         val payload = if (len > 0) readExact(len) else ByteArray(0)
         if (maskKey != null && len > 0) {
-            val m0 = maskKey[0].toInt() and 0xFF
-            val m1 = maskKey[1].toInt() and 0xFF
-            val m2 = maskKey[2].toInt() and 0xFF
-            val m3 = maskKey[3].toInt() and 0xFF
-            var i = 0
-            val fastEnd = len - 3
-            while (i < fastEnd) {
-                payload[i] = ((payload[i].toInt() and 0xFF) xor m0).toByte()
-                payload[i + 1] = ((payload[i + 1].toInt() and 0xFF) xor m1).toByte()
-                payload[i + 2] = ((payload[i + 2].toInt() and 0xFF) xor m2).toByte()
-                payload[i + 3] = ((payload[i + 3].toInt() and 0xFF) xor m3).toByte()
-                i += 4
-            }
-            while (i < len) {
-                val m = when (i and 3) {
-                    0 -> m0
-                    1 -> m1
-                    2 -> m2
-                    else -> m3
-                }
-                payload[i] = ((payload[i].toInt() and 0xFF) xor m).toByte()
-                i++
-            }
+            unmask(payload, maskKey)
         }
         return WsFrame(fin, opcode, payload)
     }
