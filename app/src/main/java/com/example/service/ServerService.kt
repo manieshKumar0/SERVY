@@ -366,6 +366,7 @@ class ServerService : Service() {
                     },
                     addressesProvider = { NetworkUtils.getLocalAddresses(applicationContext) },
                     deviceRegistry = registry,
+                    cacheDir = applicationContext.cacheDir,
                 )
 
                 server.start()

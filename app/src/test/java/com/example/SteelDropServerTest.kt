@@ -4564,7 +4564,160 @@ class SteelDropServerTest {
             server.close()
         }
     }
+
+    @Test
+    fun `socket stream buffers pool cleanly, thumbnails persist across restarts with ETag 304, and directory listing paginates cleanly`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("filePaginationBar"))
+        assertTrue(html.contains("loadMoreDirEntries"))
+        assertTrue(html.contains("DOM_RENDER_BATCH"))
+        assertTrue(html.contains("IntersectionObserver"))
+        assertTrue(html.contains("ensureFileContainerDelegation"))
+
+        val shareDir = tempFolder.newFolder("cache_share")
+        val bulkDir = File(shareDir, "Bulk").apply { mkdirs() }
+        val photoFile = File(shareDir, "photo.jpg").apply {
+            writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4))
+        }
+        val origPhotoMtime = photoFile.lastModified()
+        for (i in 1..25) {
+            val name = if (i % 5 == 0) "clip_%02d.mp4".format(i) else "doc_%02d.txt".format(i)
+            File(bulkDir, name).writeText("item-$i")
+        }
+
+        val mount = StorageMount(id = "c1", name = "Vault", rootDir = shareDir, isQuickShare = false)
+        var listCalls = 0
+        val storage = VirtualStorage(contentResolver = null) {
+            listCalls++
+            listOf(mount)
+        }
+        val appCacheDir = tempFolder.newFolder("app_cache")
+        val thumbPayload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x11, 0x22, 0x33, 0xFF.toByte(), 0xD9.toByte())
+        var genCalls = 0
+
+        val server1 = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, allowRemoteWrites = true),
+            storage = storage,
+            canWriteProvider = { true },
+            cacheDir = appCacheDir,
+        )
+        server1.thumbGenerator = { open ->
+            open()?.close()
+            genCalls++
+            thumbPayload
+        }
+        server1.start()
+        val port1 = server1.actualPort
+        try {
+            // 1. Socket stream buffer pooling: repeated connections reuse 1M/512K buffers instead of leaking or draining
+            repeat(4) {
+                val c = URL("http://127.0.0.1:$port1/api/info").openConnection() as HttpURLConnection
+                c.setRequestProperty("Connection", "close")
+                assertEquals(200, c.responseCode)
+                c.inputStream.readBytes()
+                c.disconnect()
+                Thread.sleep(25)
+            }
+            val (pool1mAfter, pool512kAfter, _) = LocalHttpServer.pooledSocketBufferCounts()
+            assertTrue("1M output buffer pool must have returned buffers (>=1), got $pool1mAfter", pool1mAfter >= 1)
+            assertTrue("512K input buffer pool must have returned buffers (>=1), got $pool512kAfter", pool512kAfter >= 1)
+
+            // 2. Thumbnail generation persists to cacheDir/servy_thumbs + returns ETag and 304 on If-None-Match
+            val thumbConn1 = URL("http://127.0.0.1:$port1/api/thumb?path=%2Fphoto.jpg").openConnection() as HttpURLConnection
+            assertEquals(200, thumbConn1.responseCode)
+            val gotThumb1 = thumbConn1.inputStream.readBytes()
+            val etag = thumbConn1.getHeaderField("ETag")
+            thumbConn1.disconnect()
+            assertArrayEquals(thumbPayload, gotThumb1)
+            assertNotNull("Thumbnail response should include ETag", etag)
+            assertEquals(1, genCalls)
+            val thumbFiles = File(appCacheDir, "servy_thumbs").listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+            assertEquals(1, thumbFiles?.size ?: 0)
+
+            val thumbConn304 = (URL("http://127.0.0.1:$port1/api/thumb?path=%2Fphoto.jpg").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("If-None-Match", etag)
+            }
+            assertEquals(304, thumbConn304.responseCode)
+            thumbConn304.disconnect()
+
+            // 3. Server-side pagination + kind & q filtering + 5s metadata caching & write invalidation
+            val p1Conn = URL("http://127.0.0.1:$port1/api/files?path=%2FBulk&offset=0&limit=10").openConnection() as HttpURLConnection
+            assertEquals(200, p1Conn.responseCode)
+            val p1Json = MiniJson.parseObject(p1Conn.inputStream.bufferedReader().readText())
+            p1Conn.disconnect()
+            assertEquals(25, (p1Json["totalCount"] as Number).toInt())
+            assertEquals(0, (p1Json["offset"] as Number).toInt())
+            assertEquals(10, (p1Json["entries"] as List<*>).size)
+            assertEquals(true, p1Json["hasMore"])
+
+            val callsAfterFirstPage = listCalls
+            val p2Conn = URL("http://127.0.0.1:$port1/api/files?path=%2FBulk&offset=20&limit=10").openConnection() as HttpURLConnection
+            assertEquals(200, p2Conn.responseCode)
+            val p2Json = MiniJson.parseObject(p2Conn.inputStream.bufferedReader().readText())
+            p2Conn.disconnect()
+            assertEquals(25, (p2Json["totalCount"] as Number).toInt())
+            assertEquals(20, (p2Json["offset"] as Number).toInt())
+            assertEquals(5, (p2Json["entries"] as List<*>).size)
+            assertEquals(false, p2Json["hasMore"])
+            assertEquals("Pagination within TTL should hit directory metadata cache", callsAfterFirstPage, listCalls)
+
+            val filterConn = URL("http://127.0.0.1:$port1/api/files?path=%2FBulk&kind=VIDEO&q=clip_2").openConnection() as HttpURLConnection
+            assertEquals(200, filterConn.responseCode)
+            val filterJson = MiniJson.parseObject(filterConn.inputStream.bufferedReader().readText())
+            filterConn.disconnect()
+            val filterEntries = filterJson["entries"] as List<*>
+            assertEquals(2, filterEntries.size) // clip_20.mp4 and clip_25.mp4
+            assertEquals(2, (filterJson["totalCount"] as Number).toInt())
+
+            // Creating a folder invalidates dirMetaCache so new item appears immediately
+            val mkdirConn = (URL("http://127.0.0.1:$port1/api/mkdir").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            mkdirConn.outputStream.use { it.write("""{"parent":"/Bulk","name":"SubA"}""".toByteArray()) }
+            assertEquals(200, mkdirConn.responseCode)
+            mkdirConn.disconnect()
+
+            val afterMkdirConn = URL("http://127.0.0.1:$port1/api/files?path=%2FBulk&offset=0&limit=5").openConnection() as HttpURLConnection
+            assertEquals(200, afterMkdirConn.responseCode)
+            val afterMkdirJson = MiniJson.parseObject(afterMkdirConn.inputStream.bufferedReader().readText())
+            afterMkdirConn.disconnect()
+            assertEquals(26, (afterMkdirJson["totalCount"] as Number).toInt())
+        } finally {
+            server1.close()
+        }
+
+        // 4. Restart server with fresh empty RAM cache and replace source bytes keeping same (path, size, lastModified):
+        //    persistent cacheDir/servy_thumbs must serve exact cached thumbnail without calling thumbGenerator again
+        photoFile.writeBytes(ByteArray(photoFile.length().toInt()) { 0 })
+        photoFile.setLastModified(origPhotoMtime)
+
+        val server2 = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false, allowRemoteWrites = true),
+            storage = storage,
+            canWriteProvider = { true },
+            cacheDir = appCacheDir,
+        )
+        var server2GenCalls = 0
+        server2.thumbGenerator = {
+            server2GenCalls++
+            null
+        }
+        server2.start()
+        try {
+            val port2 = server2.actualPort
+            val thumbConn2 = URL("http://127.0.0.1:$port2/api/thumb?path=%2Fphoto.jpg").openConnection() as HttpURLConnection
+            assertEquals(200, thumbConn2.responseCode)
+            val gotThumb2 = thumbConn2.inputStream.readBytes()
+            thumbConn2.disconnect()
+            assertArrayEquals(thumbPayload, gotThumb2)
+            assertEquals("Restarted server must serve persisted thumbnail from cacheDir", 0, server2GenCalls)
+        } finally {
+            server2.close()
+        }
+    }
 }
+
 
 
 

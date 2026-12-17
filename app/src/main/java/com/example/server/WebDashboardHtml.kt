@@ -342,6 +342,29 @@ button {
 .empty svg { color: var(--s400); margin-bottom: 10px; }
 .empty p { font-size: 14px; font-weight: 500; }
 
+.pagination-bar {
+  margin-top: 14px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--s200);
+  background: var(--white);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pagination-info {
+  font-size: 12.5px;
+  color: var(--s500);
+  font-variant-numeric: tabular-nums;
+}
+.pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 0;
@@ -1823,6 +1846,13 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
         </div>
 
         <div id="fileContainer"></div>
+        <div id="filePaginationBar" class="pagination-bar hidden">
+          <span id="filePaginationInfo" class="pagination-info"></span>
+          <div class="pagination-actions">
+            <button id="loadMoreFilesBtn" class="btn btn-soft" type="button">Load more</button>
+            <button id="loadAllFilesBtn" class="btn btn-soft" type="button">Load all</button>
+          </div>
+        </div>
       </div>
       <input id="hostDirFallbackInput" type="file" webkitdirectory multiple class="hidden">
     </div>
@@ -2063,10 +2093,21 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
 const SVG_SUN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
 const SVG_MOON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
+const DIR_PAGE_SIZE = 200;
+const DOM_RENDER_BATCH = 80;
+
 const state = {
   path: '/',
   entries: [],
   entriesSig: '',
+  totalCount: 0,
+  hasMore: false,
+  loadingMore: false,
+  loadedServerFilter: 'ALL',
+  loadedServerQuery: '',
+  renderedList: [],
+  renderSeq: 0,
+  searchTimer: null,
   filter: 'ALL',
   search: '',
   view: localStorage.getItem('sd_view') || 'grid',
@@ -2421,7 +2462,50 @@ function syncHeaderActionButtons() {
   }
 }
 
-async function loadDir(path, silent = false) {
+function buildDirFilesQuery(path, offset, limit, forceRefresh) {
+  let q = '/files?path=' + encodeURIComponent(path) +
+    '&offset=' + offset +
+    '&limit=' + limit;
+  if (state.filter && state.filter !== 'ALL') {
+    q += '&kind=' + encodeURIComponent(state.filter);
+  }
+  if (state.search) {
+    q += '&q=' + encodeURIComponent(state.search);
+  }
+  if (forceRefresh) {
+    q += '&refresh=1';
+  }
+  return q;
+}
+
+function updatePaginationBar() {
+  const bar = el('filePaginationBar');
+  const info = el('filePaginationInfo');
+  const moreBtn = el('loadMoreFilesBtn');
+  const allBtn = el('loadAllFilesBtn');
+  if (!bar) return;
+  const loaded = (state.renderedList || []).length;
+  const total = Math.max(loaded, state.totalCount || 0);
+  if (!state.hasMore || total <= loaded) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const remaining = total - loaded;
+  if (info) {
+    info.textContent = 'Showing ' + loaded.toLocaleString() + ' of ' + total.toLocaleString() + ' items (' + remaining.toLocaleString() + ' more)';
+  }
+  if (moreBtn) {
+    moreBtn.disabled = state.loadingMore;
+    moreBtn.textContent = state.loadingMore ? 'Loading...' : ('Load next ' + Math.min(DIR_PAGE_SIZE, remaining));
+  }
+  if (allBtn) {
+    allBtn.disabled = state.loadingMore;
+    allBtn.classList.toggle('hidden', remaining <= DIR_PAGE_SIZE);
+  }
+  bar.classList.remove('hidden');
+}
+
+async function loadDir(path, silent = false, forceRefresh = false) {
   const target = path || '/';
   const devId = state.activeDeviceId || 'phone';
   const changedDir = target !== state.path;
@@ -2434,6 +2518,10 @@ async function loadDir(path, silent = false) {
     }
     state.entries = [];
     state.entriesSig = '';
+    state.totalCount = 0;
+    state.hasMore = false;
+    state.loadingMore = false;
+    updatePaginationBar();
   }
   if (!silent || changedDir) {
     state.path = target;
@@ -2446,7 +2534,10 @@ async function loadDir(path, silent = false) {
   if (isRemoteDev && (!activeDev || !activeDev.online)) {
     state.entries = [];
     state.entriesSig = '';
+    state.totalCount = 0;
+    state.hasMore = false;
     state.canWrite = false;
+    updatePaginationBar();
     el('filesBody').classList.add('hidden');
     el('hostLiveBanner').classList.add('hidden');
     el('remoteOfflineStage').classList.remove('hidden');
@@ -2466,16 +2557,20 @@ async function loadDir(path, silent = false) {
     syncHeaderActionButtons();
   }
 
+  const reqLimit = silent ? Math.max(DIR_PAGE_SIZE, (state.entries || []).length || DIR_PAGE_SIZE) : DIR_PAGE_SIZE;
+  const reqFilter = state.filter || 'ALL';
+  const reqSearch = state.search || '';
   const ctrl = new AbortController();
   if (!silent) state.activeDirAbort = ctrl;
   let res;
   try {
-    res = await fetch(apiUrl('/files?path=' + encodeURIComponent(state.path), devId), { signal: ctrl.signal });
+    res = await fetch(apiUrl(buildDirFilesQuery(state.path, 0, reqLimit, forceRefresh), devId), { signal: ctrl.signal });
   } catch (err) {
     if (err && err.name === 'AbortError') return;
     if (mySeq === state.dirLoadSeq && !silent) {
       el('itemCount').textContent = '0 items';
       el('fileContainer').innerHTML = '<div class="empty"><p>Unable to reach device</p></div>';
+      updatePaginationBar();
     }
     return;
   }
@@ -2486,6 +2581,9 @@ async function loadDir(path, silent = false) {
     if (activeDev) activeDev.online = false;
     state.entries = [];
     state.entriesSig = '';
+    state.totalCount = 0;
+    state.hasMore = false;
+    updatePaginationBar();
     renderDeviceTabsBar();
     el('filesBody').classList.add('hidden');
     el('hostLiveBanner').classList.add('hidden');
@@ -2501,6 +2599,7 @@ async function loadDir(path, silent = false) {
     } else if (!silent) {
       el('itemCount').textContent = '0 items';
       el('fileContainer').innerHTML = '<div class="empty"><p>No shared folders available</p></div>';
+      updatePaginationBar();
     }
     return;
   }
@@ -2509,15 +2608,61 @@ async function loadDir(path, silent = false) {
   if (!data || mySeq !== state.dirLoadSeq || state.activeDeviceId !== devId || state.path !== target) return;
 
   const nextEntries = data.entries || [];
-  const nextSig = devId + '|' + target + '|' + JSON.stringify(nextEntries) + '|' + data.canWrite;
+  const nextTotal = typeof data.totalCount === 'number' ? data.totalCount : nextEntries.length;
+  const nextHasMore = Boolean(data.hasMore && nextEntries.length < nextTotal);
+  const nextSig = devId + '|' + target + '|' + reqFilter + '|' + reqSearch + '|' + nextTotal + '|' + nextHasMore + '|' + JSON.stringify(nextEntries) + '|' + data.canWrite;
   if (silent && !changedDir && nextSig === state.entriesSig) return;
 
   state.entries = nextEntries;
   state.entriesSig = nextSig;
+  state.totalCount = nextTotal;
+  state.hasMore = nextHasMore;
+  state.loadedServerFilter = reqFilter;
+  state.loadedServerQuery = reqSearch;
   state.canWrite = !isRemoteDev && !state.readOnly && data.canWrite !== false;
   syncHeaderActionButtons();
   renderBreadcrumbs();
   renderFiles();
+}
+
+async function loadMoreDirEntries(pageLimit = DIR_PAGE_SIZE) {
+  if (state.loadingMore || !state.hasMore) return false;
+  const devId = state.activeDeviceId || 'phone';
+  const target = state.path || '/';
+  const mySeq = state.dirLoadSeq;
+  const offset = state.entries.length;
+  state.loadingMore = true;
+  updatePaginationBar();
+  try {
+    const res = await fetch(apiUrl(buildDirFilesQuery(target, offset, pageLimit, false), devId));
+    if (!res.ok || mySeq !== state.dirLoadSeq || state.activeDeviceId !== devId || state.path !== target) return false;
+    const data = await res.json().catch(() => null);
+    if (!data || mySeq !== state.dirLoadSeq || state.activeDeviceId !== devId || state.path !== target) return false;
+    const batch = Array.isArray(data.entries) ? data.entries : [];
+    const nextTotal = typeof data.totalCount === 'number' ? data.totalCount : (offset + batch.length);
+    if (batch.length) {
+      state.entries = state.entries.concat(batch);
+    }
+    state.totalCount = Math.max(state.entries.length, nextTotal);
+    state.hasMore = Boolean(data.hasMore && batch.length > 0 && state.entries.length < state.totalCount);
+    state.entriesSig = '';
+    appendRenderedEntries(batch);
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    if (mySeq === state.dirLoadSeq) {
+      state.loadingMore = false;
+      updatePaginationBar();
+    }
+  }
+}
+
+async function loadAllRemainingEntries() {
+  while (state.hasMore && !state.loadingMore) {
+    const ok = await loadMoreDirEntries(1000);
+    if (!ok) break;
+  }
 }
 
 function renderBreadcrumbs() {
@@ -2558,10 +2703,119 @@ function updateZipBtnVisibility() {
   }
 }
 
-function renderFiles() {
-  const list = filteredEntries();
-  el('itemCount').textContent = list.length + (list.length === 1 ? ' item' : ' items');
+function buildFileItemHtml(item, idx, isGrid) {
+  const thumbVer = '&v=' + encodeURIComponent((item.size || 0) + '_' + (item.lastModified || 0));
+  const thumb = item.mediaKind === 'IMAGE'
+    ? '<img class="thumb" loading="lazy" decoding="async" src="' + apiUrl('/thumb?path=' + encodeURIComponent(item.path) + thumbVer) + '" alt="">'
+    : (ICONS[item.mediaKind] || ICONS.OTHER);
+  const iconCls = item.isDirectory ? 'icon-box folder' : 'icon-box';
+  const dlHref = item.isDirectory
+    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+    : apiUrl('/download?path=' + encodeURIComponent(item.path));
+  const dlName = item.isDirectory ? (item.name + '.zip') : item.name;
+  const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
+
+  if (isGrid) {
+    return '<div class="card" data-idx="' + idx + '">' +
+      '<div class="card-head">' +
+        '<div class="' + iconCls + '">' + thumb + '</div>' +
+        dlBtn +
+      '</div>' +
+      '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
+      '<div class="item-meta">' + (item.isDirectory ? 'Folder' : fmtBytes(item.size)) + '</div>' +
+      '</div>';
+  }
+  return '<div class="list-row" data-idx="' + idx + '">' +
+    '<div class="' + iconCls + '">' + thumb + '</div>' +
+    '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
+    '<div class="list-size">' + (item.isDirectory ? '—' : fmtBytes(item.size)) + '</div>' +
+    dlBtn +
+    '</div>';
+}
+
+function updateItemCountLabel() {
+  const shown = (state.renderedList || []).length;
+  const total = state.hasMore ? Math.max(shown, state.totalCount || shown) : shown;
+  if (state.hasMore && total > shown) {
+    el('itemCount').textContent = total.toLocaleString() + ' items (showing ' + shown.toLocaleString() + ')';
+  } else {
+    el('itemCount').textContent = total.toLocaleString() + (total === 1 ? ' item' : ' items');
+  }
+}
+
+function ensureFileContainerDelegation() {
+  const box = el('fileContainer');
+  if (!box || box._servyDelegated) return;
+  box._servyDelegated = true;
+  box.addEventListener('click', e => {
+    const dl = e.target.closest('.dl-btn');
+    if (dl) {
+      e.stopPropagation();
+      const card = dl.closest('[data-idx]');
+      if (card) {
+        const item = state.renderedList[Number(card.dataset.idx)];
+        if (item) requestDownloadConfirm(item, dl.href, e);
+      }
+      return;
+    }
+    const card = e.target.closest('[data-idx]');
+    if (card) {
+      const item = state.renderedList[Number(card.dataset.idx)];
+      if (item) openItem(item);
+    }
+  });
+}
+
+function appendRenderedEntries(extraEntries) {
+  const box = el('fileContainer');
+  if (!box || !extraEntries || !extraEntries.length) return;
+  const filteredExtra = extraEntries.filter(item => {
+    if (state.filter !== 'ALL' && !item.isDirectory && item.mediaKind !== state.filter) return false;
+    if (state.search && !item.name.toLowerCase().includes(state.search)) return false;
+    return true;
+  });
+  if (!filteredExtra.length) {
+    updateItemCountLabel();
+    updatePaginationBar();
+    return;
+  }
+  const startIdx = state.renderedList.length;
+  state.renderedList = state.renderedList.concat(filteredExtra);
+  const isGrid = state.view === 'grid';
+  if (startIdx === 0) {
+    renderFiles();
+    return;
+  }
+  const myRenderSeq = state.renderSeq;
+  let pos = 0;
+  function pump() {
+    if (myRenderSeq !== state.renderSeq) return;
+    const end = Math.min(filteredExtra.length, pos + DOM_RENDER_BATCH);
+    let html = '';
+    for (let i = pos; i < end; i++) {
+      html += buildFileItemHtml(filteredExtra[i], startIdx + i, isGrid);
+    }
+    box.insertAdjacentHTML('beforeend', html);
+    pos = end;
+    if (pos < filteredExtra.length) {
+      requestAnimationFrame(pump);
+    }
+  }
+  pump();
+  updateItemCountLabel();
   updateZipBtnVisibility();
+  updatePaginationBar();
+}
+
+function renderFiles() {
+  ensureFileContainerDelegation();
+  const list = filteredEntries();
+  state.renderedList = list;
+  const myRenderSeq = ++state.renderSeq;
+  updateItemCountLabel();
+  updateZipBtnVisibility();
+  updatePaginationBar();
+
   const box = el('fileContainer');
   if (!list.length) {
     box.className = '';
@@ -2571,49 +2825,30 @@ function renderFiles() {
 
   const isGrid = state.view === 'grid';
   box.className = isGrid ? 'grid-view' : 'list-view';
-  box.innerHTML = list.map((item, idx) => {
-    const thumb = item.mediaKind === 'IMAGE'
-      ? '<img class="thumb" loading="lazy" src="' + apiUrl('/thumb?path=' + encodeURIComponent(item.path)) + '" alt="">'
-      : (ICONS[item.mediaKind] || ICONS.OTHER);
-    const iconCls = item.isDirectory ? 'icon-box folder' : 'icon-box';
-    const dlHref = item.isDirectory
-      ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
-      : apiUrl('/download?path=' + encodeURIComponent(item.path));
-    const dlName = item.isDirectory ? (item.name + '.zip') : item.name;
-    const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
+  const firstEnd = Math.min(list.length, DOM_RENDER_BATCH);
+  let firstHtml = '';
+  for (let i = 0; i < firstEnd; i++) {
+    firstHtml += buildFileItemHtml(list[i], i, isGrid);
+  }
+  box.innerHTML = firstHtml;
 
-    if (isGrid) {
-      return '<div class="card" data-idx="' + idx + '">' +
-        '<div class="card-head">' +
-          '<div class="' + iconCls + '">' + thumb + '</div>' +
-          dlBtn +
-        '</div>' +
-        '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
-        '<div class="item-meta">' + (item.isDirectory ? 'Folder' : fmtBytes(item.size)) + '</div>' +
-        '</div>';
-    }
-    return '<div class="list-row" data-idx="' + idx + '">' +
-      '<div class="' + iconCls + '">' + thumb + '</div>' +
-      '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
-      '<div class="list-size">' + (item.isDirectory ? '—' : fmtBytes(item.size)) + '</div>' +
-      dlBtn +
-      '</div>';
-  }).join('');
-
-  box.querySelectorAll('.dl-btn').forEach(a => {
-    a.onclick = e => {
-      e.stopPropagation();
-      const card = a.closest('[data-idx]');
-      if (card) {
-        const item = list[Number(card.dataset.idx)];
-        if (item) requestDownloadConfirm(item, a.href, e);
+  if (firstEnd < list.length) {
+    let cursor = firstEnd;
+    function pumpRemaining() {
+      if (myRenderSeq !== state.renderSeq) return;
+      const nextEnd = Math.min(list.length, cursor + DOM_RENDER_BATCH);
+      let chunkHtml = '';
+      for (let i = cursor; i < nextEnd; i++) {
+        chunkHtml += buildFileItemHtml(list[i], i, isGrid);
       }
-    };
-  });
-  box.querySelectorAll('[data-idx]').forEach(node => {
-    const item = list[Number(node.dataset.idx)];
-    node.onclick = () => openItem(item);
-  });
+      box.insertAdjacentHTML('beforeend', chunkHtml);
+      cursor = nextEnd;
+      if (cursor < list.length) {
+        requestAnimationFrame(pumpRemaining);
+      }
+    }
+    requestAnimationFrame(pumpRemaining);
+  }
 }
 
 function triggerNativeDownload(url, fileName) {
@@ -6921,20 +7156,48 @@ el('newFolderBtn').onclick = async () => {
   loadDir(state.path);
 };
 
-el('refreshBtn').onclick = () => loadDir(state.path);
-el('searchInput').oninput = e => { state.search = e.target.value.trim().toLowerCase(); renderFiles(); };
+el('refreshBtn').onclick = () => loadDir(state.path, false, true);
+el('searchInput').oninput = e => {
+  state.search = e.target.value.trim().toLowerCase();
+  if (state.searchTimer) clearTimeout(state.searchTimer);
+  const allLoadedForAll = !state.hasMore && state.loadedServerFilter === 'ALL' && !state.loadedServerQuery;
+  if (allLoadedForAll) {
+    renderFiles();
+    return;
+  }
+  state.searchTimer = setTimeout(() => loadDir(state.path, false), 180);
+};
 el('filterPills').onclick = e => {
   const btn = e.target.closest('.pill');
   if (!btn) return;
   state.filter = btn.dataset.kind;
   el('filterPills').querySelectorAll('.pill').forEach(p => p.classList.toggle('active', p === btn));
-  renderFiles();
+  const allLoadedForAll = !state.hasMore && state.loadedServerFilter === 'ALL' && !state.loadedServerQuery;
+  if (allLoadedForAll) {
+    renderFiles();
+  } else {
+    loadDir(state.path, false);
+  }
 };
 el('viewToggleBtn').onclick = () => {
   state.view = state.view === 'grid' ? 'list' : 'grid';
   localStorage.setItem('sd_view', state.view);
   renderFiles();
 };
+if (el('loadMoreFilesBtn')) {
+  el('loadMoreFilesBtn').onclick = () => loadMoreDirEntries(DIR_PAGE_SIZE);
+}
+if (el('loadAllFilesBtn')) {
+  el('loadAllFilesBtn').onclick = () => loadAllRemainingEntries();
+}
+if (typeof IntersectionObserver !== 'undefined' && el('filePaginationBar')) {
+  const pagerObserver = new IntersectionObserver(obsEntries => {
+    if (obsEntries.some(entry => entry.isIntersecting) && state.hasMore && !state.loadingMore && state.activeTab === 'files') {
+      loadMoreDirEntries(DIR_PAGE_SIZE);
+    }
+  }, { rootMargin: '400px' });
+  pagerObserver.observe(el('filePaginationBar'));
+}
 
 el('uploadBtn').onclick = () => el('fileInput').click();
 el('fileInput').onchange = e => {
@@ -8462,6 +8725,11 @@ async function selectDeviceTab(devId) {
     state.activeDeviceId = targetId;
     state.entries = [];
     state.entriesSig = '';
+    state.totalCount = 0;
+    state.hasMore = false;
+    state.loadingMore = false;
+    state.loadedServerFilter = 'ALL';
+    state.loadedServerQuery = '';
     state.search = '';
     state.filter = 'ALL';
     if (el('searchInput')) el('searchInput').value = '';

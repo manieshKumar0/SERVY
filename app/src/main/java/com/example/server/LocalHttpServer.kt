@@ -5,6 +5,7 @@ import com.example.network.NetworkUtils
 import com.example.security.PasscodeSecurity
 import com.example.security.TlsIdentity
 import com.example.security.TlsStreamChannel
+import com.example.storage.EntryItem
 import com.example.storage.ImageThumbnailer
 import com.example.storage.MediaKind
 import com.example.storage.VirtualStorage
@@ -15,12 +16,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -84,6 +86,7 @@ class LocalHttpServer(
     private val addressesProvider: () -> List<NetworkAddressInfo> = { NetworkUtils.getLocalAddresses() },
     private val deviceRegistry: DeviceHubRegistry = DeviceHubRegistry(),
     private val phoneStartedAtMs: Long = System.currentTimeMillis(),
+    private val cacheDir: File? = null,
 ) : Closeable {
 
     private var serverChannel: ServerSocketChannel? = null
@@ -114,10 +117,25 @@ class LocalHttpServer(
     private val readAheadExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "servy-readahead").apply { isDaemon = true }
     }
+    private val diskThumbDir: File? = cacheDir?.let { File(it, "servy_thumbs") }
+    private val diskThumbWriteSeq = AtomicInteger(0)
+    private val diskThumbPruneRunning = AtomicBoolean(false)
+    internal var thumbGenerator: (() -> InputStream?) -> ByteArray? = { open ->
+        ImageThumbnailer.createJpegThumbnail(openStream = open)
+    }
     private val thumbCache: MutableMap<String, ByteArray> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
+        object : LinkedHashMap<String, ByteArray>(256, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
-                size > 64
+                size > 256
+        }
+    )
+
+    private data class CachedDirListing(val entries: List<EntryItem>, val cachedAtMs: Long)
+
+    private val dirMetaCache: MutableMap<String, CachedDirListing> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedDirListing>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDirListing>?): Boolean =
+                size > 32
         }
     )
 
@@ -156,8 +174,16 @@ class LocalHttpServer(
         private const val AUTH_GLOBAL_LOCKOUT_MS = 60_000L
         private const val BUFFER_2M_SIZE = 2 * 1024 * 1024
         private const val BUFFER_1M_SIZE = 1024 * 1024
+        private const val BUFFER_512K_SIZE = 512 * 1024
+        private const val BUFFER_256K_SIZE = 256 * 1024
+        private const val DIR_CACHE_TTL_MS = 5_000L
+        private const val MAX_DISK_THUMB_FILES = 3_500
+        private const val MAX_DISK_THUMB_TOTAL_BYTES = 48L * 1024L * 1024L
+        private const val MAX_SINGLE_THUMB_BYTES = 512L * 1024L
         private val bufferPool2M = ArrayBlockingQueue<ByteArray>(32)
         private val bufferPool1M = ArrayBlockingQueue<ByteArray>(16)
+        private val bufferPool512K = ArrayBlockingQueue<ByteArray>(32)
+        private val bufferPool256K = ArrayBlockingQueue<ByteArray>(32)
         private const val DASHBOARD_CSP =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; " +
@@ -182,6 +208,150 @@ class LocalHttpServer(
         private fun borrowBuffer1M(): ByteArray = bufferPool1M.poll() ?: ByteArray(BUFFER_1M_SIZE)
         private fun returnBuffer1M(buf: ByteArray) {
             if (buf.size == BUFFER_1M_SIZE) bufferPool1M.offer(buf)
+        }
+
+        internal fun pooledSocketBufferCounts(): Triple<Int, Int, Int> =
+            Triple(bufferPool1M.size, bufferPool512K.size, bufferPool256K.size)
+
+        internal class PooledBufferedInputStream(
+            private val rawIn: InputStream,
+            private val pool: ArrayBlockingQueue<ByteArray>,
+            private val bufSize: Int,
+        ) : InputStream() {
+            private var buf: ByteArray? = pool.poll() ?: ByteArray(bufSize)
+            private var pos = 0
+            private var count = 0
+            private val released = AtomicBoolean(false)
+
+            private fun fill(): Int {
+                val active = buf ?: throw IOException("Stream closed")
+                pos = 0
+                count = 0
+                val n = rawIn.read(active, 0, active.size)
+                if (n > 0) count = n
+                return n
+            }
+
+            override fun read(): Int {
+                if (pos >= count && fill() <= 0) return -1
+                val active = buf ?: return -1
+                return active[pos++].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len <= 0) return 0
+                val active = buf ?: throw IOException("Stream closed")
+                var avail = count - pos
+                if (avail <= 0) {
+                    if (len >= active.size) {
+                        return rawIn.read(b, off, len)
+                    }
+                    if (fill() <= 0) return -1
+                    avail = count - pos
+                }
+                val toCopy = minOf(avail, len)
+                System.arraycopy(active, pos, b, off, toCopy)
+                pos += toCopy
+                return toCopy
+            }
+
+            override fun available(): Int = (count - pos).coerceAtLeast(0) + rawIn.available()
+
+            fun releaseBuffer() {
+                if (released.compareAndSet(false, true)) {
+                    val b = buf
+                    buf = null
+                    pos = 0
+                    count = 0
+                    if (b != null && b.size == bufSize) {
+                        pool.offer(b)
+                    }
+                }
+            }
+
+            override fun close() {
+                try {
+                    rawIn.close()
+                } finally {
+                    releaseBuffer()
+                }
+            }
+        }
+
+        internal class PooledBufferedOutputStream(
+            private val rawOut: OutputStream,
+            private val pool: ArrayBlockingQueue<ByteArray>,
+            private val bufSize: Int,
+        ) : OutputStream() {
+            private var buf: ByteArray? = pool.poll() ?: ByteArray(bufSize)
+            private var count = 0
+            private val released = AtomicBoolean(false)
+
+            private fun flushBuffer() {
+                val active = buf ?: throw IOException("Stream closed")
+                if (count > 0) {
+                    rawOut.write(active, 0, count)
+                    count = 0
+                }
+            }
+
+            @Synchronized
+            override fun write(b: Int) {
+                val active = buf ?: throw IOException("Stream closed")
+                if (count >= active.size) {
+                    flushBuffer()
+                }
+                active[count++] = b.toByte()
+            }
+
+            @Synchronized
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (len <= 0) return
+                val active = buf ?: throw IOException("Stream closed")
+                if (len >= active.size) {
+                    flushBuffer()
+                    rawOut.write(b, off, len)
+                    return
+                }
+                if (len > active.size - count) {
+                    flushBuffer()
+                }
+                System.arraycopy(b, off, active, count, len)
+                count += len
+            }
+
+            @Synchronized
+            override fun flush() {
+                if (buf != null) {
+                    flushBuffer()
+                }
+                rawOut.flush()
+            }
+
+            @Synchronized
+            fun releaseBuffer() {
+                if (released.compareAndSet(false, true)) {
+                    val b = buf
+                    buf = null
+                    count = 0
+                    if (b != null && b.size == bufSize) {
+                        pool.offer(b)
+                    }
+                }
+            }
+
+            override fun close() {
+                try {
+                    synchronized(this) {
+                        if (buf != null) {
+                            runCatching { flushBuffer() }
+                        }
+                    }
+                    runCatching { rawOut.close() }
+                } finally {
+                    releaseBuffer()
+                }
+            }
         }
 
         internal fun parseClientLabel(userAgent: String?): String {
@@ -280,6 +450,8 @@ class LocalHttpServer(
             currentQrToken = null
         }
         authFailures.clear()
+        thumbCache.clear()
+        dirMetaCache.clear()
         runCatching { storage.clearAllUploadSessions() }
         runCatching { readAheadExecutor.shutdownNow() }
         runCatching { scope?.cancel() }
@@ -326,8 +498,8 @@ class LocalHttpServer(
                     if (nativeSsl != null) {
                         rawSocket.soTimeout = 35_000
                         nativeSsl.startHandshake()
-                        val sslOut = BufferedOutputStream(nativeSsl.outputStream, 256 * 1024)
-                        val sslIn = BufferedInputStream(nativeSsl.inputStream, 256 * 1024)
+                        val sslOut = PooledBufferedOutputStream(nativeSsl.outputStream, bufferPool256K, BUFFER_256K_SIZE)
+                        val sslIn = PooledBufferedInputStream(nativeSsl.inputStream, bufferPool256K, BUFFER_256K_SIZE)
                         val timeoutUpdater: (Int) -> Unit = { ms ->
                             runCatching { rawSocket.soTimeout = ms }
                             runCatching { nativeSsl.soTimeout = ms }
@@ -344,21 +516,24 @@ class LocalHttpServer(
                         } finally {
                             runCatching { sslOut.flush() }
                             runCatching { nativeSsl.close() }
+                            sslIn.releaseBuffer()
+                            sslOut.releaseBuffer()
                         }
                     } else {
-                        val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 512 * 1024)
+                        val rawOut = PooledBufferedOutputStream(rawSocket.getOutputStream(), bufferPool512K, BUFFER_512K_SIZE)
                         val channel = TlsStreamChannel(
                             sslContext = config.tlsIdentity.sslContext,
                             rawIn = rawIn,
                             rawOut = rawOut,
                             initialBytes = peeked,
                         )
+                        val tlsIn = PooledBufferedInputStream(channel.inputStream, bufferPool256K, BUFFER_256K_SIZE)
                         val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                         try {
                             rawSocket.soTimeout = 35_000
                             channel.handshake()
                             serveConnection(
-                                BufferedInputStream(channel.inputStream, 256 * 1024),
+                                tlsIn,
                                 channel.outputStream,
                                 clientIp,
                                 isTls = true,
@@ -367,6 +542,8 @@ class LocalHttpServer(
                             )
                         } finally {
                             runCatching { channel.close() }
+                            tlsIn.releaseBuffer()
+                            rawOut.releaseBuffer()
                         }
                     }
                 } else {
@@ -374,23 +551,30 @@ class LocalHttpServer(
                     val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 8192)
                     val consumed = SequenceInputStream(ByteArrayInputStream(peeked), rawIn)
                     redirectHttpToHttps(
-                        BufferedInputStream(consumed, 8192),
+                        consumed,
                         rawOut,
                         rawSocket.localAddress?.hostAddress ?: "127.0.0.1",
                     )
                 }
             } else {
-                val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 1024 * 1024)
+                val rawOut = PooledBufferedOutputStream(rawSocket.getOutputStream(), bufferPool1M, BUFFER_1M_SIZE)
+                val plainIn = PooledBufferedInputStream(rawIn, bufferPool512K, BUFFER_512K_SIZE)
                 rawSocket.soTimeout = 35_000
                 val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
-                serveConnection(
-                    BufferedInputStream(rawIn, 512 * 1024),
-                    rawOut,
-                    clientIp,
-                    isTls = false,
-                    socketChannel = clientChannel,
-                    setSocketTimeoutMs = timeoutUpdater,
-                )
+                try {
+                    serveConnection(
+                        plainIn,
+                        rawOut,
+                        clientIp,
+                        isTls = false,
+                        socketChannel = clientChannel,
+                        setSocketTimeoutMs = timeoutUpdater,
+                    )
+                } finally {
+                    runCatching { rawOut.flush() }
+                    plainIn.releaseBuffer()
+                    rawOut.releaseBuffer()
+                }
             }
         } catch (_: Exception) {
             // Connection closed or timed out
@@ -407,7 +591,7 @@ class LocalHttpServer(
     }
 
     private fun redirectHttpToHttps(
-        input: BufferedInputStream,
+        input: InputStream,
         output: OutputStream,
         fallbackIp: String,
     ) {
@@ -438,7 +622,7 @@ class LocalHttpServer(
     }
 
     private fun serveConnection(
-        input: BufferedInputStream,
+        input: InputStream,
         output: OutputStream,
         clientIp: String,
         isTls: Boolean,
@@ -493,7 +677,7 @@ class LocalHttpServer(
         queryStr: String,
         query: Map<String, String>,
         headers: Map<String, String>,
-        input: BufferedInputStream,
+        input: InputStream,
         output: OutputStream,
         clientIp: String,
         clientLabel: String = parseClientLabel(headers["user-agent"]),
@@ -697,11 +881,39 @@ class LocalHttpServer(
         return when {
             (method == "GET" || method == "HEAD") && path == "/api/files" -> {
                 val dirPath = query["path"] ?: "/"
-                val result = storage.listDirectory(dirPath)
-                if (result.isSuccess) {
-                    val entries = result.getOrThrow()
+                val forceRefresh = query["refresh"] == "1"
+                val kindFilter = query["kind"]?.trim().orEmpty()
+                val searchQ = query["q"]?.trim().orEmpty()
+                val offset = (query["offset"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                val limit = query["limit"]?.toIntOrNull()?.coerceIn(1, 2_000)
+
+                val cached = if (!forceRefresh) getCachedLocalDir(dirPath) else null
+                val entries: List<EntryItem>? = if (cached != null) {
+                    cached
+                } else {
+                    val res = storage.listDirectory(dirPath)
+                    if (res.isSuccess) {
+                        res.getOrThrow().also { list -> putCachedLocalDir(dirPath, list) }
+                    } else {
+                        writeJson(output, 404, MiniJson.obj("error" to (res.exceptionOrNull()?.message ?: "Not found")))
+                        null
+                    }
+                }
+                if (entries != null) {
+                    val filtered = entries.filter { entry ->
+                        val kindOk = kindFilter.isEmpty() ||
+                            kindFilter.equals("ALL", ignoreCase = true) ||
+                            entry.isDirectory ||
+                            entry.mediaKind.name.equals(kindFilter, ignoreCase = true)
+                        val qOk = searchQ.isEmpty() || entry.name.contains(searchQ, ignoreCase = true)
+                        kindOk && qOk
+                    }
+                    val totalCount = filtered.size
+                    val safeOffset = if (limit != null) offset.coerceAtMost(totalCount) else 0
+                    val endIdx = if (limit != null) minOf(totalCount, safeOffset + limit) else totalCount
+                    val page = if (safeOffset == 0 && endIdx == totalCount) filtered else filtered.subList(safeOffset, endIdx)
                     val arrJson = MiniJson.arr(
-                        entries.map { entry ->
+                        page.map { entry ->
                             MiniJson.obj(
                                 "name" to entry.name,
                                 "path" to entry.path,
@@ -717,11 +929,13 @@ class LocalHttpServer(
                     val json = MiniJson.obj(
                         "path" to dirPath,
                         "canWrite" to (config.allowRemoteWrites && canWriteProvider(dirPath)),
+                        "totalCount" to totalCount,
+                        "offset" to safeOffset,
+                        "limit" to (limit ?: totalCount),
+                        "hasMore" to (endIdx < totalCount),
                         "entries" to MiniJson.RawJson(arrJson),
                     )
                     writeJson(output, 200, json)
-                } else {
-                    writeJson(output, 404, MiniJson.obj("error" to (result.exceptionOrNull()?.message ?: "Not found")))
                 }
                 true
             }
@@ -758,7 +972,7 @@ class LocalHttpServer(
             method == "GET" && path == "/api/thumb" -> {
                 val filePath = query["path"] ?: ""
                 withPermit(previewSemaphore, 1_500L, output) {
-                    serveThumbnail(filePath, output)
+                    serveThumbnail(filePath, output, headers["if-none-match"])
                 }
             }
 
@@ -972,6 +1186,7 @@ class LocalHttpServer(
                     val res = storage.finishChunkedUpload(uploadId)
                     if (res.isSuccess) {
                         val entry = res.getOrThrow()
+                        invalidateDirCache()
                         recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
                         writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size, "path" to entry.path))
                     } else {
@@ -1035,6 +1250,7 @@ class LocalHttpServer(
                         )
                         if (res.isSuccess) {
                             val entry = res.getOrThrow()
+                            invalidateDirCache()
                             onBytesTransferred(entry.size)
                             recordActivity("Upload", entry.name, entry.size, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
                             writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size))
@@ -1069,6 +1285,7 @@ class LocalHttpServer(
                 }
                 val res = storage.createDirectory(parent, name)
                 if (res.isSuccess) {
+                    invalidateDirCache()
                     recordActivity("New Folder", res.getOrThrow().name, 0L, clientIp, DeviceHubRegistry.PHONE_DEVICE_ID, clientLabel)
                     writeJson(output, 200, MiniJson.obj("ok" to true))
                 } else {
@@ -1451,39 +1668,57 @@ class LocalHttpServer(
         return false
     }
 
-    private fun serveThumbnail(filePath: String, output: OutputStream): Boolean {
+    private fun serveThumbnail(filePath: String, output: OutputStream, ifNoneMatch: String? = null): Boolean {
         val stat = storage.stat(filePath)
         if (stat == null || stat.isDirectory) {
             writeJson(output, 404, MiniJson.obj("error" to "Not found"))
             return true
         }
-        val cacheKey = "${stat.path}|${stat.lastModified}|${stat.size}"
-        val cached = thumbCache.get(cacheKey)
+        val cacheKey = "local|${stat.path}|${stat.lastModified}|${stat.size}"
+        val digest = thumbDigestHex(cacheKey)
+        val etag = "\"${digest.take(24)}\""
+        if (etagMatches(ifNoneMatch, etag) && hasCachedThumbnail(cacheKey, digest)) {
+            writeNotModified(output, etag)
+            return true
+        }
+        val cached = readCachedThumbnail(cacheKey, digest)
         if (cached != null) {
-            writeBytesResponse(output, 200, "OK", "image/jpeg", cached, mapOf("Cache-Control" to "private, max-age=300"))
+            writeBytesResponse(
+                output,
+                200,
+                "OK",
+                "image/jpeg",
+                cached,
+                mapOf("Cache-Control" to "private, max-age=86400", "ETag" to etag),
+            )
             return true
         }
 
         val generated = runCatching {
-            ImageThumbnailer.createJpegThumbnail(
-                openStream = {
-                    val h = storage.openStream(filePath) ?: return@createJpegThumbnail null
-                    val raw = h.openInputStream(0L)
-                    object : InputStream() {
-                        override fun read(): Int = raw.read()
-                        override fun read(b: ByteArray, off: Int, len: Int): Int = raw.read(b, off, len)
-                        override fun close() {
-                            runCatching { raw.close() }
-                            runCatching { h.close() }
-                        }
+            thumbGenerator {
+                val h = storage.openStream(filePath) ?: return@thumbGenerator null
+                val raw = h.openInputStream(0L)
+                object : InputStream() {
+                    override fun read(): Int = raw.read()
+                    override fun read(b: ByteArray, off: Int, len: Int): Int = raw.read(b, off, len)
+                    override fun close() {
+                        runCatching { raw.close() }
+                        runCatching { h.close() }
                     }
-                },
-            )
+                }
+            }
         }.getOrNull()
 
         if (generated != null && generated.isNotEmpty()) {
-            thumbCache[cacheKey] = generated
-            writeBytesResponse(output, 200, "OK", "image/jpeg", generated, mapOf("Cache-Control" to "private, max-age=300"))
+            writeCachedThumbnail(cacheKey, digest, generated)
+            writeBytesResponse(
+                output,
+                200,
+                "OK",
+                "image/jpeg",
+                generated,
+                mapOf("Cache-Control" to "private, max-age=86400", "ETag" to etag),
+            )
             return true
         }
 
@@ -2120,16 +2355,133 @@ class LocalHttpServer(
         return false
     }
 
+    private fun getCachedLocalDir(dirPath: String): List<EntryItem>? {
+        val hit = dirMetaCache[dirPath] ?: return null
+        return if (System.currentTimeMillis() - hit.cachedAtMs <= DIR_CACHE_TTL_MS) {
+            hit.entries
+        } else {
+            dirMetaCache.remove(dirPath)
+            null
+        }
+    }
+
+    private fun putCachedLocalDir(dirPath: String, entries: List<EntryItem>) {
+        dirMetaCache[dirPath] = CachedDirListing(entries, System.currentTimeMillis())
+    }
+
+    private fun invalidateDirCache() {
+        dirMetaCache.clear()
+    }
+
+    private fun thumbDigestHex(cacheKey: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(bytes.size * 2)
+        val chars = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = chars[v ushr 4]
+            hex[i * 2 + 1] = chars[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    private fun etagMatches(ifNoneMatch: String?, expectedEtag: String): Boolean {
+        if (ifNoneMatch.isNullOrBlank()) return false
+        return ifNoneMatch.split(',').any { it.trim() == expectedEtag }
+    }
+
+    private fun hasCachedThumbnail(cacheKey: String, digestHex: String): Boolean {
+        if (thumbCache.containsKey(cacheKey)) return true
+        val dir = diskThumbDir ?: return false
+        val f = File(dir, "$digestHex.jpg")
+        return f.isFile && f.length() in 1L..MAX_SINGLE_THUMB_BYTES
+    }
+
+    private fun readCachedThumbnail(cacheKey: String, digestHex: String): ByteArray? {
+        thumbCache[cacheKey]?.let { return it }
+        val dir = diskThumbDir ?: return null
+        val file = File(dir, "$digestHex.jpg")
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len !in 1L..MAX_SINGLE_THUMB_BYTES) {
+            runCatching { file.delete() }
+            return null
+        }
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        thumbCache[cacheKey] = bytes
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() > 60L * 60_000L) {
+            runCatching { file.setLastModified(now) }
+        }
+        return bytes
+    }
+
+    private fun writeCachedThumbnail(cacheKey: String, digestHex: String, jpeg: ByteArray) {
+        thumbCache[cacheKey] = jpeg
+        if (jpeg.size.toLong() > MAX_SINGLE_THUMB_BYTES) return
+        val dir = diskThumbDir ?: return
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val target = File(dir, "$digestHex.jpg")
+            val tmp = File(dir, ".tmp_${Thread.currentThread().id}_$digestHex.jpg")
+            FileOutputStream(tmp).use { it.write(jpeg) }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                }
+            }
+        }
+        if ((diskThumbWriteSeq.incrementAndGet() and 63) == 0) {
+            pruneDiskThumbCacheAsync()
+        }
+    }
+
+    private fun pruneDiskThumbCacheAsync() {
+        val dir = diskThumbDir ?: return
+        if (!diskThumbPruneRunning.compareAndSet(false, true)) return
+        runCatching {
+            readAheadExecutor.execute {
+                try {
+                    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") && !f.name.startsWith(".tmp_") }
+                        ?: return@execute
+                    var totalBytes = 0L
+                    for (f in files) totalBytes += f.length()
+                    if (files.size <= MAX_DISK_THUMB_FILES && totalBytes <= MAX_DISK_THUMB_TOTAL_BYTES) {
+                        return@execute
+                    }
+                    val targetFiles = (MAX_DISK_THUMB_FILES * 3) / 4
+                    val targetBytes = (MAX_DISK_THUMB_TOTAL_BYTES * 3) / 4
+                    files.sortBy { it.lastModified() }
+                    var remainingFiles = files.size
+                    for (f in files) {
+                        if (remainingFiles <= targetFiles && totalBytes <= targetBytes) break
+                        val sz = f.length()
+                        if (f.delete()) {
+                            remainingFiles--
+                            totalBytes -= sz
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    diskThumbPruneRunning.set(false)
+                }
+            }
+        }.onFailure { diskThumbPruneRunning.set(false) }
+    }
+
     private fun evictThumbPrefix(path: String) {
         synchronized(thumbCache) {
             val iter = thumbCache.keys.iterator()
             while (iter.hasNext()) {
-                if (iter.next().startsWith("$path|")) iter.remove()
+                val key = iter.next()
+                if (key.startsWith("local|$path|") || key.startsWith("$path|")) iter.remove()
             }
         }
     }
 
-    private fun readJsonObjectBody(input: BufferedInputStream, contentLength: Long, maxBytes: Long = 4096L): Map<String, Any?> {
+    private fun readJsonObjectBody(input: InputStream, contentLength: Long, maxBytes: Long = 4096L): Map<String, Any?> {
         val toRead = contentLength.coerceAtMost(maxBytes)
         val bodyBytes = readFixedBody(input, toRead)
         if (contentLength > toRead) {
@@ -2172,7 +2524,7 @@ class LocalHttpServer(
     }
 
     private fun handleRegisterDevice(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2198,7 +2550,7 @@ class LocalHttpServer(
     }
 
     private fun handleCheckDeviceOwnership(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2220,7 +2572,7 @@ class LocalHttpServer(
     }
 
     private fun handleClaimDevice(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2246,7 +2598,7 @@ class LocalHttpServer(
     }
 
     private fun handleRenameDevice(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2266,7 +2618,7 @@ class LocalHttpServer(
     }
 
     private fun handleRemoveDevice(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2288,7 +2640,7 @@ class LocalHttpServer(
         query: Map<String, String>,
         headers: Map<String, String>,
         isTls: Boolean,
-        input: BufferedInputStream,
+        input: InputStream,
         output: OutputStream,
         clientIp: String,
         clientLabel: String,
@@ -2370,7 +2722,7 @@ class LocalHttpServer(
     }
 
     private fun handleP2pConnect(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
     ): Boolean {
@@ -2405,7 +2757,7 @@ class LocalHttpServer(
     }
 
     private fun handleP2pReport(
-        input: BufferedInputStream,
+        input: InputStream,
         contentLength: Long,
         output: OutputStream,
         clientIp: String,
@@ -2489,11 +2841,27 @@ class LocalHttpServer(
                     writeJson(output, 400, MiniJson.obj("error" to "Invalid path"))
                     return true
                 }
+                val kindFilter = query["kind"]?.trim().orEmpty()
+                val searchQ = query["q"]?.trim().orEmpty()
+                val offset = (query["offset"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                val limit = query["limit"]?.toIntOrNull()?.coerceIn(1, 2_000)
                 val result = session.listDirectory(dirPath)
                 if (result.isSuccess) {
                     val listRes = result.getOrThrow()
+                    val filtered = listRes.entries.filter { entry ->
+                        val kindOk = kindFilter.isEmpty() ||
+                            kindFilter.equals("ALL", ignoreCase = true) ||
+                            entry.isDirectory ||
+                            entry.mediaKind.equals(kindFilter, ignoreCase = true)
+                        val qOk = searchQ.isEmpty() || entry.name.contains(searchQ, ignoreCase = true)
+                        kindOk && qOk
+                    }
+                    val totalCount = filtered.size
+                    val safeOffset = if (limit != null) offset.coerceAtMost(totalCount) else 0
+                    val endIdx = if (limit != null) minOf(totalCount, safeOffset + limit) else totalCount
+                    val page = if (safeOffset == 0 && endIdx == totalCount) filtered else filtered.subList(safeOffset, endIdx)
                     val arrJson = MiniJson.arr(
-                        listRes.entries.map { entry ->
+                        page.map { entry ->
                             MiniJson.obj(
                                 "name" to entry.name,
                                 "path" to entry.path,
@@ -2513,6 +2881,10 @@ class LocalHttpServer(
                             "path" to listRes.path,
                             "canWrite" to false,
                             "readOnly" to true,
+                            "totalCount" to totalCount,
+                            "offset" to safeOffset,
+                            "limit" to (limit ?: totalCount),
+                            "hasMore" to (endIdx < totalCount),
                             "entries" to MiniJson.RawJson(arrJson),
                         ),
                     )
@@ -2551,7 +2923,7 @@ class LocalHttpServer(
                     return true
                 }
                 withPermit(previewSemaphore, 1_500L, output) {
-                    serveRemoteThumbnail(deviceId, session, filePath, output)
+                    serveRemoteThumbnail(deviceId, session, filePath, output, headers["if-none-match"])
                 }
             }
 
@@ -2958,25 +3330,44 @@ class LocalHttpServer(
         session: RemoteHostSession,
         filePath: String,
         output: OutputStream,
+        ifNoneMatch: String? = null,
     ): Boolean {
         val meta = session.stat(filePath)
         if (meta == null || meta.isDirectory) {
             return respondRemoteNotFoundOrOffline(deviceId, output, "Not found")
         }
         val cacheKey = "r|$deviceId|${meta.path}|${meta.lastModified}|${meta.size}"
-        val cached = thumbCache.get(cacheKey)
+        val digest = thumbDigestHex(cacheKey)
+        val etag = "\"${digest.take(24)}\""
+        if (etagMatches(ifNoneMatch, etag) && hasCachedThumbnail(cacheKey, digest)) {
+            writeNotModified(output, etag)
+            return true
+        }
+        val cached = readCachedThumbnail(cacheKey, digest)
         if (cached != null) {
-            writeBytesResponse(output, 200, "OK", "image/jpeg", cached, mapOf("Cache-Control" to "private, max-age=300"))
+            writeBytesResponse(
+                output,
+                200,
+                "OK",
+                "image/jpeg",
+                cached,
+                mapOf("Cache-Control" to "private, max-age=86400", "ETag" to etag),
+            )
             return true
         }
         val generated = runCatching {
-            ImageThumbnailer.createJpegThumbnail(
-                openStream = { RemoteRangeInputStream(session, filePath, meta.size) },
-            )
+            thumbGenerator { RemoteRangeInputStream(session, filePath, meta.size) }
         }.getOrNull()
         if (generated != null && generated.isNotEmpty()) {
-            thumbCache[cacheKey] = generated
-            writeBytesResponse(output, 200, "OK", "image/jpeg", generated, mapOf("Cache-Control" to "private, max-age=300"))
+            writeCachedThumbnail(cacheKey, digest, generated)
+            writeBytesResponse(
+                output,
+                200,
+                "OK",
+                "image/jpeg",
+                generated,
+                mapOf("Cache-Control" to "private, max-age=86400", "ETag" to etag),
+            )
             return true
         }
         if (meta.mediaKind.equals(MediaKind.IMAGE.name, ignoreCase = true)) {
@@ -3932,7 +4323,7 @@ class LocalHttpServer(
         contentType: String,
         contentLength: Long,
         isChunked: Boolean,
-        input: BufferedInputStream,
+        input: InputStream,
         output: OutputStream,
         clientIp: String,
         clientLabel: String = "",
@@ -4390,6 +4781,21 @@ class LocalHttpServer(
         sb.append("\r\n")
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
         output.write(body)
+    }
+
+    private fun writeNotModified(
+        output: OutputStream,
+        etag: String,
+        cacheControl: String = "private, max-age=86400",
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 304 Not Modified\r\n")
+        sb.append("ETag: ").append(etag).append("\r\n")
+        sb.append("Cache-Control: ").append(cacheControl).append("\r\n")
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        sb.append("Referrer-Policy: no-referrer\r\n")
+        sb.append("Content-Length: 0\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
     }
 
     private fun readLineCrlf(input: InputStream): String? {

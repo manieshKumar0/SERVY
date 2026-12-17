@@ -10,6 +10,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.6] - 2026-12-17
+
+**Build `#24`** — Socket stream buffer pooling, persistent JPEG thumbnail caching across restarts, directory metadata caching, and paginated/incremental large-folder browsing.
+
+### Changed
+- **Socket Stream Buffer Pooling (`LocalHttpServer`):**
+  - Replaced per-connection `BufferedInputStream` (256 KB–512 KB) and `BufferedOutputStream` (256 KB–1 MB) allocations inside `handleClient()` with pooled `PooledBufferedInputStream` and `PooledBufferedOutputStream` wrappers backed by `bufferPool1M`, `bufferPool512K`, and `bufferPool256K` across plain HTTP, native `SSLSocket`, and `TlsStreamChannel` paths.
+  - Passes large (`>= bufferSize`) reads/writes directly through without extra copies and guarantees single-release buffer return in `finally`.
+- **Persistent Thumbnail & Directory Metadata Caching (`LocalHttpServer`, `ServerService`):**
+  - Expanded the hot in-memory L1 `thumbCache` from 64 to 256 entries and added an L2 persistent JPEG cache inside `cacheDir/servy_thumbs/` keyed by SHA-256 of `(source, path, size, lastModified)` with bounded LRU pruning (`48 MB` / `3,500` files) and `ETag` / `If-None-Match` (`304 Not Modified`) responses.
+  - Added a short-TTL (`5s`) `dirMetaCache` with automatic write invalidation (`upload`, `upload/finish`, `mkdir`) and optional `?offset=`, `?limit=`, `?kind=`, `?q=`, `?refresh=1` support on `/api/files` and `/api/d/<id>/files`.
+- **Paginated & Incremental Large-Directory Rendering (`WebDashboardHtml`):**
+  - Dashboard folders now fetch 200 items per page with auto-loading `IntersectionObserver` pagination, **Load more** / **Load all** controls, `80`-item `requestAnimationFrame` batched DOM insertion, and delegated row/card click handlers to keep 5,000+ item directories responsive.
+
+---
+
 ## [1.2.5] - 2026-12-17
 
 **Build `#23`** — Multi-lane WebSocket data channels and automatic Direct LAN Peer Handoff (`RTCDataChannel`) for `+ Add Device` host sessions.
