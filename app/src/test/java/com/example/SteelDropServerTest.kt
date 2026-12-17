@@ -4276,7 +4276,296 @@ class SteelDropServerTest {
             loopback.close()
         }
     }
+
+    @Test
+    fun `multi-lane WebSocket data channels and P2P signaling routes serve parallel host reads and relay SDP offers`() {
+        // 1. Verify dashboard HTML embeds multi-lane WebSocket & Direct LAN WebRTC P2P hooks
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("/api/devices/p2p-connect"))
+        assertTrue(html.contains("/api/devices/p2p-report"))
+        assertTrue(html.contains("role=data&lane="))
+        assertTrue(html.contains("hello-lane"))
+        assertTrue(html.contains("acquireP2pDataChannel"))
+        assertTrue(html.contains("handleHostP2pOffer"))
+
+        val rootDir = tempFolder.newFolder("hub_multilane")
+        val mount = StorageMount(id = "ml1", name = "Vault", rootDir = rootDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val persistFile = File(tempFolder.root, "hub_multilane_devices.json")
+        val registry = DeviceHubRegistry(persistFile = persistFile)
+        val pin = "246810"
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = pin,
+                allowRemoteWrites = true,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+            deviceRegistry = registry,
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            // 2. Authenticate session + create a remote device slot
+            val loginConn = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            loginConn.outputStream.use { it.write("""{"pin":"$pin"}""".toByteArray()) }
+            assertEquals(200, loginConn.responseCode)
+            val cookie = loginConn.getHeaderField("Set-Cookie").substringBefore(';')
+            loginConn.disconnect()
+
+            val addConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            addConn.outputStream.use { it.write("""{"name":"MultiLane Laptop","kind":"desktop"}""".toByteArray()) }
+            assertEquals(200, addConn.responseCode)
+            val addJson = MiniJson.parseObject(addConn.inputStream.bufferedReader().readText())
+            addConn.disconnect()
+            val devObj = addJson["device"] as Map<*, *>
+            val devId = devObj["id"] as String
+            val hostSecret = addJson["hostSecret"] as String
+
+            // 3. Connect primary host WebSocket and read welcome + sessionNonce
+            fun openWs(pathAndQuery: String): Triple<java.net.Socket, java.io.InputStream, java.io.OutputStream> {
+                val sock = java.net.Socket("127.0.0.1", port)
+                sock.soTimeout = 10_000
+                val out = sock.getOutputStream()
+                val inp = sock.getInputStream()
+                out.write(
+                    (
+                        "GET $pathAndQuery HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$port\r\n" +
+                            "Origin: http://127.0.0.1:$port\r\n" +
+                            "Cookie: $cookie\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                            "Sec-WebSocket-Version: 13\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                )
+                out.flush()
+                val (status, _) = readHttpHeadersFromStream(inp)
+                assertTrue("Expected 101 Switching Protocols, got $status", status.contains("101"))
+                return Triple(sock, inp, out)
+            }
+
+            val (primarySock, primaryIn, primaryOut) = openWs("/ws/host?deviceId=$devId")
+            sendMaskedWsFrame(
+                primaryOut,
+                0x1,
+                MiniJson.obj(
+                    "type" to "hello",
+                    "hostSecret" to hostSecret,
+                    "roots" to MiniJson.RawJson("""["Vault"]"""),
+                ).toByteArray(Charsets.UTF_8),
+            )
+            val welcomeFrame = readServerWsFrame(primaryIn)!!
+            val welcomeJson = MiniJson.parseObject(String(welcomeFrame.second, Charsets.UTF_8))
+            assertEquals("welcome", welcomeJson["type"])
+            val sessionNonce = welcomeJson["sessionNonce"] as String
+            assertTrue("welcome should advertise sessionNonce", sessionNonce.isNotBlank())
+            assertTrue((welcomeJson["recommendedLanes"] as Number).toInt() >= 2)
+
+            // 4. Reject data lane presenting an invalid sessionNonce with close code 4003
+            val (badLaneSock, badLaneIn, badLaneOut) = openWs("/ws/host?deviceId=$devId&role=data&lane=99")
+            sendMaskedWsFrame(
+                badLaneOut,
+                0x1,
+                MiniJson.obj(
+                    "type" to "hello-lane",
+                    "lane" to 99,
+                    "hostSecret" to hostSecret,
+                    "sessionNonce" to "wrong-nonce",
+                ).toByteArray(Charsets.UTF_8),
+            )
+            val badCloseFrame = readServerWsFrame(badLaneIn)!!
+            assertEquals(0x8, badCloseFrame.first)
+            val badCloseCode = ((badCloseFrame.second[0].toInt() and 0xFF) shl 8) or (badCloseFrame.second[1].toInt() and 0xFF)
+            assertEquals(4003, badCloseCode)
+            badLaneSock.close()
+
+            // 5. Attach 2 valid WebSocket data lanes and verify active lane tracking
+            val bigRemoteFile = ByteArray(1024 * 1024) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+            val laneReadCounts = intArrayOf(0, 0)
+            val p2pSeenOffers = mutableListOf<String>()
+
+            fun handleReadPacket(req: Map<String, Any?>, out: java.io.OutputStream) {
+                val reqId = (req["reqId"] as Number).toInt()
+                val start = (req["start"] as Number).toInt()
+                val end = minOf((req["end"] as Number).toInt(), bigRemoteFile.size - 1)
+                val len = end - start + 1
+                val pkt = ByteArray(8 + len)
+                pkt[0] = ((reqId ushr 24) and 0xFF).toByte()
+                pkt[1] = ((reqId ushr 16) and 0xFF).toByte()
+                pkt[2] = ((reqId ushr 8) and 0xFF).toByte()
+                pkt[3] = (reqId and 0xFF).toByte()
+                System.arraycopy(bigRemoteFile, start, pkt, 8, len)
+                sendMaskedWsFrame(out, 0x2, pkt)
+            }
+
+            val laneSockets = mutableListOf<java.net.Socket>()
+            val laneThreads = mutableListOf<Thread>()
+            for (laneIdx in 1..2) {
+                val (ls, li, lo) = openWs("/ws/host?deviceId=$devId&role=data&lane=$laneIdx")
+                laneSockets += ls
+                sendMaskedWsFrame(
+                    lo,
+                    0x1,
+                    MiniJson.obj(
+                        "type" to "hello-lane",
+                        "lane" to laneIdx,
+                        "hostSecret" to hostSecret,
+                        "sessionNonce" to sessionNonce,
+                    ).toByteArray(Charsets.UTF_8),
+                )
+                val welcomeLane = readServerWsFrame(li)!!
+                val wlJson = MiniJson.parseObject(String(welcomeLane.second, Charsets.UTF_8))
+                assertEquals("welcome-lane", wlJson["type"])
+                assertEquals(laneIdx, (wlJson["lane"] as Number).toInt())
+
+                laneThreads += Thread {
+                    try {
+                        while (!ls.isClosed) {
+                            val f = readServerWsFrame(li) ?: break
+                            when (f.first) {
+                                0x9 -> sendMaskedWsFrame(lo, 0xA, f.second)
+                                0x8 -> break
+                                0x1 -> {
+                                    val req = MiniJson.parseObject(String(f.second, Charsets.UTF_8))
+                                    if (req["op"] == "read") {
+                                        synchronized(laneReadCounts) { laneReadCounts[laneIdx - 1]++ }
+                                        handleReadPacket(req, lo)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+
+            val primaryThread = Thread {
+                try {
+                    while (!primarySock.isClosed) {
+                        val f = readServerWsFrame(primaryIn) ?: break
+                        when (f.first) {
+                            0x9 -> sendMaskedWsFrame(primaryOut, 0xA, f.second)
+                            0x8 -> break
+                            0x1 -> {
+                                val req = MiniJson.parseObject(String(f.second, Charsets.UTF_8))
+                                val reqId = (req["reqId"] as? Number)?.toInt() ?: continue
+                                when (req["op"]) {
+                                    "stat" -> {
+                                        val entry = """{"name":"payload.bin","path":"/Vault/payload.bin","isDirectory":false,"size":${bigRemoteFile.size},"lastModified":1700000000000,"mimeType":"application/octet-stream","mediaKind":"OTHER","isMountRoot":false}"""
+                                        sendMaskedWsFrame(
+                                            primaryOut,
+                                            0x1,
+                                            MiniJson.obj("reqId" to reqId, "ok" to true, "entry" to MiniJson.RawJson(entry)).toByteArray(Charsets.UTF_8),
+                                        )
+                                    }
+                                    "read" -> handleReadPacket(req, primaryOut)
+                                    "p2p-offer" -> {
+                                        val offerSdp = req["sdp"] as? String ?: ""
+                                        synchronized(p2pSeenOffers) { p2pSeenOffers += offerSdp }
+                                        val answerSdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=answer-for-${offerSdp.length}\r\n"
+                                        sendMaskedWsFrame(
+                                            primaryOut,
+                                            0x1,
+                                            MiniJson.obj("reqId" to reqId, "ok" to true, "sdp" to answerSdp).toByteArray(Charsets.UTF_8),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            // 6. Run 4 parallel Range downloads and confirm data lanes distribute the reads bit-for-bit
+            val partSize = bigRemoteFile.size / 4
+            val dlPool = Executors.newFixedThreadPool(4)
+            try {
+                val futs = (0 until 4).map { partIdx ->
+                    dlPool.submit(Callable {
+                        val s = partIdx * partSize
+                        val e = s + partSize - 1
+                        val c = (URL("http://127.0.0.1:$port/api/d/$devId/download?path=%2FVault%2Fpayload.bin").openConnection() as HttpURLConnection).apply {
+                            setRequestProperty("Cookie", cookie)
+                            setRequestProperty("Range", "bytes=$s-$e")
+                        }
+                        assertEquals(206, c.responseCode)
+                        val bytes = c.inputStream.use { it.readBytes() }
+                        c.disconnect()
+                        partIdx to bytes
+                    })
+                }
+                val rebuilt = ByteArrayOutputStream(bigRemoteFile.size)
+                futs.map { it.get(15, TimeUnit.SECONDS) }.sortedBy { it.first }.forEach { rebuilt.write(it.second) }
+                assertArrayEquals(bigRemoteFile, rebuilt.toByteArray())
+            } finally {
+                dlPool.shutdownNow()
+            }
+            assertTrue(
+                "Both WebSocket data lanes should receive bulk read traffic: lane1=${laneReadCounts[0]}, lane2=${laneReadCounts[1]}",
+                laneReadCounts[0] > 0 && laneReadCounts[1] > 0,
+            )
+
+            // 7. POST /api/devices/p2p-connect relays SDP offer over primary WS and returns answer SDP
+            val fakeOffer = "v=0\r\no=- 42 2 IN IP4 127.0.0.1\r\ns=servy-offer\r\n"
+            val p2pConn = (URL("http://127.0.0.1:$port/api/devices/p2p-connect").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            p2pConn.outputStream.use {
+                it.write(MiniJson.obj("deviceId" to devId, "sdp" to fakeOffer).toByteArray(Charsets.UTF_8))
+            }
+            assertEquals(200, p2pConn.responseCode)
+            val p2pJson = MiniJson.parseObject(p2pConn.inputStream.bufferedReader().readText())
+            p2pConn.disconnect()
+            assertEquals(true, p2pJson["ok"])
+            assertTrue((p2pJson["sdp"] as String).contains("answer-for-${fakeOffer.length}"))
+            assertEquals(listOf(fakeOffer), p2pSeenOffers)
+
+            // 8. POST /api/devices/p2p-report records Direct LAN P2P transfer telemetry
+            val reportConn = (URL("http://127.0.0.1:$port/api/devices/p2p-report").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            reportConn.outputStream.use {
+                it.write(MiniJson.obj("deviceId" to devId, "fileName" to "payload.bin", "bytes" to bigRemoteFile.size).toByteArray(Charsets.UTF_8))
+            }
+            assertEquals(200, reportConn.responseCode)
+            reportConn.disconnect()
+
+            // Cleanup sockets
+            primarySock.close()
+            laneSockets.forEach { runCatching { it.close() } }
+            primaryThread.join(1500)
+            laneThreads.forEach { it.join(1500) }
+        } finally {
+            server.close()
+        }
+    }
 }
+
 
 
 

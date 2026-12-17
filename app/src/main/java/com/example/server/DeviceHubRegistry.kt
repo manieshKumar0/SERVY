@@ -86,6 +86,7 @@ interface RemoteHostSession : Closeable {
         urgent: Boolean = false,
     ): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> = -1 to readRangeAsync(virtualPath, start, endInclusive, urgent)
     fun cancelReadRequests(reqIds: List<Int>) {}
+    fun sendP2pOffer(offerSdp: String): String? = null
     fun ping(): Boolean
 }
 

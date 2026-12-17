@@ -3509,6 +3509,204 @@ async function fetchRangeChunkBytes(dlUrl, start, end, signal, onProgress) {
   }
 }
 
+const p2pViewerState = {
+  peer: null,
+  cooldownByDevice: new Map(),
+};
+
+function gatherIceWithTimeout(pc) {
+  return new Promise(resolve => {
+    if (pc.iceGatheringState === 'complete') { resolve(); return; }
+    let done = false;
+    let firstCandTimer = null;
+    const hardTimer = setTimeout(finish, 1200);
+    function finish() {
+      if (done) return;
+      done = true;
+      clearTimeout(hardTimer);
+      if (firstCandTimer) clearTimeout(firstCandTimer);
+      pc.removeEventListener('icegatheringstatechange', onState);
+      pc.removeEventListener('icecandidate', onCand);
+      resolve();
+    }
+    function onState() {
+      if (pc.iceGatheringState === 'complete') finish();
+    }
+    function onCand(ev) {
+      if (!ev.candidate) {
+        finish();
+      } else if (!firstCandTimer) {
+        firstCandTimer = setTimeout(finish, 500);
+      }
+    }
+    pc.addEventListener('icegatheringstatechange', onState);
+    pc.addEventListener('icecandidate', onCand);
+  });
+}
+
+function closeViewerP2pPeer(peer) {
+  if (!peer) return;
+  if (p2pViewerState.peer === peer) p2pViewerState.peer = null;
+  for (const [, rec] of peer.pending) {
+    if (rec.timer) clearTimeout(rec.timer);
+    rec.reject(new Error('P2P channel closed'));
+  }
+  peer.pending.clear();
+  try { peer.dc.close(); } catch (_) {}
+  try { peer.pc.close(); } catch (_) {}
+}
+
+async function acquireP2pDataChannel(deviceId) {
+  if (!deviceId || deviceId === 'phone') return null;
+  if (typeof RTCPeerConnection !== 'function' || !window.isSecureContext) return null;
+  const existing = p2pViewerState.peer;
+  if (existing && existing.deviceId === deviceId && existing.dc && existing.dc.readyState === 'open') {
+    return existing;
+  }
+  const cooldownUntil = p2pViewerState.cooldownByDevice.get(deviceId) || 0;
+  if (Date.now() < cooldownUntil) return null;
+  if (existing) closeViewerP2pPeer(existing);
+
+  let pc = null;
+  let dc = null;
+  try {
+    pc = new RTCPeerConnection({ iceServers: [] });
+    dc = pc.createDataChannel('servy-p2p', { ordered: true });
+    dc.binaryType = 'arraybuffer';
+    const peer = {
+      deviceId: deviceId,
+      pc: pc,
+      dc: dc,
+      nextReqId: 1,
+      pending: new Map(),
+    };
+    dc.onmessage = ev => {
+      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 8) return;
+      const dv = new DataView(ev.data);
+      const reqId = dv.getInt32(0, false);
+      const flags = dv.getInt32(4, false);
+      const rec = peer.pending.get(reqId);
+      if (!rec) return;
+      if (flags === 2) {
+        if (rec.timer) clearTimeout(rec.timer);
+        peer.pending.delete(reqId);
+        rec.reject(new Error('P2P read failed'));
+        return;
+      }
+      if (ev.data.byteLength > 8) {
+        const sub = new Uint8Array(ev.data, 8);
+        if (rec.filled + sub.byteLength <= rec.out.byteLength) {
+          rec.out.set(sub, rec.filled);
+          rec.filled += sub.byteLength;
+        }
+        if (rec.resetTimer) rec.resetTimer();
+      }
+      if (flags === 1) {
+        if (rec.timer) clearTimeout(rec.timer);
+        peer.pending.delete(reqId);
+        rec.resolve(rec.filled === rec.out.byteLength ? rec.out : rec.out.subarray(0, rec.filled));
+      }
+    };
+    const openPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('P2P open timeout')), 2000);
+      dc.onopen = () => { clearTimeout(t); resolve(); };
+      dc.onerror = () => { clearTimeout(t); reject(new Error('P2P datachannel error')); };
+      dc.onclose = () => { clearTimeout(t); closeViewerP2pPeer(peer); };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+          closeViewerP2pPeer(peer);
+        }
+      };
+    });
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await gatherIceWithTimeout(pc);
+    const localSdp = pc.localDescription && pc.localDescription.sdp ? pc.localDescription.sdp : '';
+    if (!localSdp) throw new Error('Empty P2P offer');
+
+    const sigCtrl = new AbortController();
+    const sigTimer = setTimeout(() => sigCtrl.abort(), 3500);
+    let sigRes;
+    try {
+      sigRes = await fetch('/api/devices/p2p-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: deviceId, sdp: localSdp }),
+        signal: sigCtrl.signal,
+      });
+    } finally {
+      clearTimeout(sigTimer);
+    }
+    if (!sigRes.ok) throw new Error('Signaling rejected');
+    const sigData = await sigRes.json().catch(() => ({}));
+    if (!sigData.sdp) throw new Error('Missing answer SDP');
+    await pc.setRemoteDescription({ type: 'answer', sdp: sigData.sdp });
+    await openPromise;
+    p2pViewerState.peer = peer;
+    return peer;
+  } catch (_) {
+    p2pViewerState.cooldownByDevice.set(deviceId, Date.now() + 60000);
+    try { if (dc) dc.close(); } catch (_) {}
+    try { if (pc) pc.close(); } catch (_) {}
+    return null;
+  }
+}
+
+function fetchP2pRangeBytes(peer, filePath, start, end, signal) {
+  return new Promise((resolve, reject) => {
+    if (!peer || !peer.dc || peer.dc.readyState !== 'open') {
+      reject(new Error('P2P channel unavailable'));
+      return;
+    }
+    if (signal && signal.aborted) {
+      const ae = new Error('Aborted');
+      ae.name = 'AbortError';
+      reject(ae);
+      return;
+    }
+    const expectedLen = Math.max(0, end - start + 1);
+    const reqId = peer.nextReqId++;
+    const rec = {
+      out: new Uint8Array(expectedLen),
+      filled: 0,
+      resolve: data => { cleanup(); resolve(data); },
+      reject: err => { cleanup(); reject(err); },
+      timer: null,
+      resetTimer: null,
+    };
+    function resetTimer() {
+      if (rec.timer) clearTimeout(rec.timer);
+      rec.timer = setTimeout(() => {
+        peer.pending.delete(reqId);
+        try { peer.dc.send(JSON.stringify({ op: 'cancel', ids: [reqId] })); } catch (_) {}
+        rec.reject(new Error('P2P stream stalled'));
+      }, 6000);
+    }
+    function onAbort() {
+      peer.pending.delete(reqId);
+      try { peer.dc.send(JSON.stringify({ op: 'cancel', ids: [reqId] })); } catch (_) {}
+      const ae = new Error('Aborted');
+      ae.name = 'AbortError';
+      rec.reject(ae);
+    }
+    function cleanup() {
+      if (rec.timer) clearTimeout(rec.timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+    rec.resetTimer = resetTimer;
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    peer.pending.set(reqId, rec);
+    resetTimer();
+    try {
+      peer.dc.send(JSON.stringify({ op: 'read', reqId: reqId, path: filePath, start: start, end: end }));
+    } catch (err) {
+      peer.pending.delete(reqId);
+      rec.reject(err);
+    }
+  });
+}
+
 function getOptimalChunkSize(total) {
   if (total >= 2 * 1024 * 1024 * 1024) return 16 * 1024 * 1024;
   if (total >= 256 * 1024 * 1024) return 8 * 1024 * 1024;
@@ -3521,6 +3719,7 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     startDirectBrowserDownload(item, chosenName, fallbackUrl);
     return;
   }
+  const srcDeviceId = state.activeDeviceId || 'phone';
   const dlUrl = apiUrl('/download?path=' + encodeURIComponent(item.path));
   const resolvedFallback = fallbackUrl || dlUrl;
   const total = item.size;
@@ -3543,6 +3742,13 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     return;
   }
 
+  let p2pPeer = null;
+  if (srcDeviceId !== 'phone' && total >= 512 * 1024) {
+    p2pPeer = await acquireP2pDataChannel(srcDeviceId);
+  }
+  let p2pBytesServed = 0;
+  let httpFallbackUsed = !p2pPeer;
+
   const ctrl = new AbortController();
   const tx = createTransferJob({
     name: chosenName || item.name,
@@ -3551,7 +3757,7 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
     mimeType: item.mimeType || 'application/octet-stream',
     fallbackUrl: resolvedFallback,
     direction: 'download',
-    modeLabel: streamCount + '-Stream Turbo',
+    modeLabel: p2pPeer ? 'P2P Direct · LAN' : (streamCount + '-Stream Turbo'),
     destLabel: destLabel,
     totalBytes: total,
     ctrl: ctrl,
@@ -3666,6 +3872,22 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
         let lastErr = null;
         for (let attempt = 0; attempt < 6 && !tx._canceled && !writeError; attempt++) {
           try {
+            if (p2pPeer && p2pPeer.dc && p2pPeer.dc.readyState === 'open') {
+              try {
+                bytes = await fetchP2pRangeBytes(p2pPeer, item.path, part.start, part.end, ctrl.signal);
+                p2pBytesServed += bytes.byteLength;
+                lastErr = null;
+                break;
+              } catch (p2pErr) {
+                if (tx._canceled || writeError || (p2pErr && p2pErr.name === 'AbortError')) throw p2pErr;
+                closeViewerP2pPeer(p2pPeer);
+                p2pPeer = null;
+                httpFallbackUsed = true;
+                tx.modeLabel = streamCount + '-Stream Hub';
+                renderTransfersPage(true);
+              }
+            }
+            httpFallbackUsed = true;
             bytes = await fetchRangeChunkBytes(dlUrl, part.start, part.end, ctrl.signal, () => {});
             lastErr = null;
             break;
@@ -3714,6 +3936,17 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
       await writer.close();
     } finally {
       clearTimeout(closeNoticeTimer);
+    }
+    if (p2pBytesServed > 0 && srcDeviceId !== 'phone') {
+      fetch('/api/devices/p2p-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: srcDeviceId,
+          fileName: chosenName || item.name,
+          bytes: httpFallbackUsed ? p2pBytesServed : total,
+        }),
+      }).catch(() => {});
     }
     finishTransferJob(tx, 'done', 'Completed', total);
   } catch (err) {
@@ -7177,6 +7410,9 @@ setInterval(() => {
 const hostState = {
   activeDeviceId: null,
   ws: null,
+  sessionNonce: '',
+  dataSockets: [],
+  p2pPeers: new Set(),
   connected: false,
   connecting: false,
   heartbeatTimer: null,
@@ -7758,20 +7994,7 @@ async function startHostServer(devId) {
       throw new Error('Device creator secret missing in this browser.');
     }
 
-    const openSocket = hostSecret => new Promise((resolve, reject) => {
-      const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-      const ws = new WebSocket(wsProto + location.host + '/ws/host?deviceId=' + encodeURIComponent(devId));
-      ws.binaryType = 'arraybuffer';
-      let settled = false;
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({
-          type: 'hello',
-          hostSecret: hostSecret,
-          roots: getHostRoots(devId).map(r => r.name),
-        }));
-      };
-
+    const createReadQueueDispatcher = (ws, devId) => {
       const canceledReqs = new Set();
       const urgentQueue = [];
       const bgQueue = [];
@@ -7784,7 +8007,6 @@ async function startHostServer(devId) {
           clearTimeout(bgThrottleTimer);
           bgThrottleTimer = null;
         }
-        // First dispatch all urgent active-playback reads without waiting on WebSocket bufferedAmount
         while (activeReads < 8 && urgentQueue.length > 0) {
           if (ws.bufferedAmount > 16 * 1024 * 1024 && activeReads > 0) {
             if (!bgThrottleTimer) {
@@ -7821,7 +8043,6 @@ async function startHostServer(devId) {
           })();
         }
 
-        // Background prefetches stay strictly bounded and yield when urgent reads exist or socket backpressure builds
         while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 2) {
           if (ws.bufferedAmount > 384 * 1024) {
             if (!bgThrottleTimer) {
@@ -7859,20 +8080,9 @@ async function startHostServer(devId) {
         }
       }
 
-      ws.onmessage = async ev => {
-        if (typeof ev.data !== 'string') return;
-        let msg = null;
-        try { msg = JSON.parse(ev.data); } catch (_) { return; }
-        if (!msg) return;
-        if (msg.type === 'welcome') {
-          if (!settled) {
-            settled = true;
-            resolve(ws);
-          }
-          return;
-        }
-        if (msg.op === 'cancel' && Array.isArray(msg.ids)) {
-          for (const id of msg.ids) canceledReqs.add(Number(id));
+      return {
+        handleCancel(ids) {
+          for (const id of ids) canceledReqs.add(Number(id));
           if (canceledReqs.size > 512) {
             const keep = Array.from(canceledReqs).slice(-256);
             canceledReqs.clear();
@@ -7884,6 +8094,197 @@ async function startHostServer(devId) {
           for (let i = bgQueue.length - 1; i >= 0; i--) {
             if (canceledReqs.has(bgQueue[i].reqId)) bgQueue.splice(i, 1);
           }
+        },
+        enqueueRead(msg) {
+          if (canceledReqs.has(msg.reqId)) return;
+          const job = { reqId: msg.reqId, path: msg.path, start: msg.start, end: msg.end, urgent: !!msg.urgent };
+          if (job.urgent) urgentQueue.push(job); else bgQueue.push(job);
+          pumpHostReads();
+        },
+      };
+    };
+
+    async function handleHostP2pOffer(ws, hostDevId, msg) {
+      if (typeof RTCPeerConnection !== 'function' || hostState.p2pPeers.size >= 6 || !msg.sdp) {
+        try { ws.send(JSON.stringify({ reqId: msg.reqId, ok: false })); } catch (_) {}
+        return;
+      }
+      let pc = null;
+      try {
+        pc = new RTCPeerConnection({ iceServers: [] });
+        hostState.p2pPeers.add(pc);
+        const canceledP2pReqs = new Set();
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+            hostState.p2pPeers.delete(pc);
+            try { pc.close(); } catch (_) {}
+          }
+        };
+        pc.ondatachannel = ev => {
+          const dc = ev.channel;
+          dc.binaryType = 'arraybuffer';
+          dc.bufferedAmountLowThreshold = 512 * 1024;
+          let waitBufferResolve = null;
+          dc.onbufferedamountlow = () => {
+            if (waitBufferResolve) {
+              const fn = waitBufferResolve;
+              waitBufferResolve = null;
+              fn();
+            }
+          };
+          const waitBufferDrain = () => {
+            if (dc.bufferedAmount <= 4 * 1024 * 1024 || dc.readyState !== 'open') return Promise.resolve();
+            return new Promise(r => { waitBufferResolve = r; });
+          };
+          dc.onmessage = async mev => {
+            if (typeof mev.data !== 'string') return;
+            let cmd = null;
+            try { cmd = JSON.parse(mev.data); } catch (_) { return; }
+            if (!cmd) return;
+            if (cmd.op === 'cancel' && Array.isArray(cmd.ids)) {
+              for (const id of cmd.ids) canceledP2pReqs.add(Number(id));
+              return;
+            }
+            if (cmd.op !== 'read') return;
+            const reqId = Number(cmd.reqId);
+            if (canceledP2pReqs.has(reqId)) return;
+            try {
+              const ab = await hostReadRange(hostDevId, cmd.path, cmd.start, cmd.end);
+              if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
+              if (ab === null) {
+                const errPkt = new Uint8Array(8);
+                const dv = new DataView(errPkt.buffer);
+                dv.setInt32(0, reqId, false);
+                dv.setInt32(4, 2, false);
+                dc.send(errPkt.buffer);
+                return;
+              }
+              const payload = new Uint8Array(ab);
+              const maxSlice = 65536;
+              for (let off = 0; off < payload.byteLength; off += maxSlice) {
+                if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
+                if (dc.bufferedAmount > 4 * 1024 * 1024) await waitBufferDrain();
+                if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
+                const endOff = Math.min(payload.byteLength, off + maxSlice);
+                const slice = payload.subarray(off, endOff);
+                const pkt = new Uint8Array(8 + slice.byteLength);
+                const dv = new DataView(pkt.buffer);
+                dv.setInt32(0, reqId, false);
+                dv.setInt32(4, 0, false);
+                pkt.set(slice, 8);
+                dc.send(pkt.buffer);
+              }
+              const donePkt = new Uint8Array(8);
+              const doneDv = new DataView(donePkt.buffer);
+              doneDv.setInt32(0, reqId, false);
+              doneDv.setInt32(4, 1, false);
+              if (dc.readyState === 'open') dc.send(donePkt.buffer);
+            } catch (_) {
+              try {
+                const errPkt = new Uint8Array(8);
+                const dv = new DataView(errPkt.buffer);
+                dv.setInt32(0, reqId, false);
+                dv.setInt32(4, 2, false);
+                if (dc.readyState === 'open') dc.send(errPkt.buffer);
+              } catch (_) {}
+            }
+          };
+        };
+        await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await gatherIceWithTimeout(pc);
+        const ansSdp = pc.localDescription && pc.localDescription.sdp ? pc.localDescription.sdp : '';
+        try {
+          ws.send(JSON.stringify({ reqId: msg.reqId, ok: !!ansSdp, sdp: ansSdp }));
+        } catch (_) {}
+      } catch (_) {
+        if (pc) {
+          hostState.p2pPeers.delete(pc);
+          try { pc.close(); } catch (_) {}
+        }
+        try { ws.send(JSON.stringify({ reqId: msg.reqId, ok: false })); } catch (_) {}
+      }
+    }
+
+    function openDataLane(hostDevId, hostSecret, sessionNonce, laneIdx) {
+      if (!hostState.connected || hostState.activeDeviceId !== hostDevId || hostState.sessionNonce !== sessionNonce) return;
+      const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const laneWs = new WebSocket(
+        wsProto + location.host + '/ws/host?deviceId=' + encodeURIComponent(hostDevId) + '&role=data&lane=' + laneIdx
+      );
+      laneWs.binaryType = 'arraybuffer';
+      hostState.dataSockets.push(laneWs);
+      const dispatcher = createReadQueueDispatcher(laneWs, hostDevId);
+
+      laneWs.onopen = () => {
+        try {
+          laneWs.send(JSON.stringify({
+            type: 'hello-lane',
+            hostSecret: hostSecret,
+            sessionNonce: sessionNonce,
+            lane: laneIdx,
+          }));
+        } catch (_) {}
+      };
+      laneWs.onmessage = ev => {
+        if (typeof ev.data !== 'string') return;
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (!msg) return;
+        if (msg.type === 'welcome-lane') return;
+        if (msg.op === 'cancel' && Array.isArray(msg.ids)) {
+          dispatcher.handleCancel(msg.ids);
+        } else if (msg.op === 'read') {
+          dispatcher.enqueueRead(msg);
+        }
+      };
+      laneWs.onclose = () => {
+        const idx = hostState.dataSockets.indexOf(laneWs);
+        if (idx >= 0) hostState.dataSockets.splice(idx, 1);
+        if (hostState.connected && hostState.activeDeviceId === hostDevId && hostState.sessionNonce === sessionNonce) {
+          setTimeout(() => {
+            if (hostState.connected && hostState.activeDeviceId === hostDevId && hostState.sessionNonce === sessionNonce) {
+              openDataLane(hostDevId, hostSecret, sessionNonce, laneIdx);
+            }
+          }, 1000);
+        }
+      };
+      laneWs.onerror = () => {
+        try { laneWs.close(); } catch (_) {}
+      };
+    }
+
+    const openSocket = hostSecret => new Promise((resolve, reject) => {
+      const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const ws = new WebSocket(wsProto + location.host + '/ws/host?deviceId=' + encodeURIComponent(devId));
+      ws.binaryType = 'arraybuffer';
+      let settled = false;
+      const dispatcher = createReadQueueDispatcher(ws, devId);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'hello',
+          hostSecret: hostSecret,
+          roots: getHostRoots(devId).map(r => r.name),
+        }));
+      };
+
+      ws.onmessage = async ev => {
+        if (typeof ev.data !== 'string') return;
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (!msg) return;
+        if (msg.type === 'welcome') {
+          hostState.sessionNonce = msg.sessionNonce || '';
+          if (!settled) {
+            settled = true;
+            resolve({ ws: ws, welcome: msg });
+          }
+          return;
+        }
+        if (msg.op === 'cancel' && Array.isArray(msg.ids)) {
+          dispatcher.handleCancel(msg.ids);
           return;
         }
         if (msg.op === 'list') {
@@ -7892,11 +8293,10 @@ async function startHostServer(devId) {
         } else if (msg.op === 'stat') {
           const st = await hostStat(devId, msg.path);
           try { ws.send(JSON.stringify({ reqId: msg.reqId, ok: !!st, entry: st })); } catch (_) {}
+        } else if (msg.op === 'p2p-offer') {
+          handleHostP2pOffer(ws, devId, msg);
         } else if (msg.op === 'read') {
-          if (canceledReqs.has(msg.reqId)) return;
-          const job = { reqId: msg.reqId, path: msg.path, start: msg.start, end: msg.end, urgent: !!msg.urgent };
-          if (job.urgent) urgentQueue.push(job); else bgQueue.push(job);
-          pumpHostReads();
+          dispatcher.enqueueRead(msg);
         }
       };
 
@@ -7920,15 +8320,29 @@ async function startHostServer(devId) {
       };
     });
 
-    const activeWs = await openSocket(secret);
+    const opened = await openSocket(secret);
+    const activeWs = opened.ws;
+    const welcomeMsg = opened.welcome || {};
     hostState.activeDeviceId = devId;
     hostState.ws = activeWs;
+    hostState.sessionNonce = welcomeMsg.sessionNonce || '';
     hostState.connected = true;
     hostState.connecting = false;
+    const laneCount = Math.min(4, Math.max(0, Number(welcomeMsg.recommendedLanes) || 0));
+    if (hostState.sessionNonce && laneCount > 0) {
+      for (let l = 1; l <= laneCount; l++) {
+        openDataLane(devId, secret, hostState.sessionNonce, l);
+      }
+    }
     if (hostState.heartbeatTimer) clearInterval(hostState.heartbeatTimer);
     hostState.heartbeatTimer = setInterval(() => {
       if (hostState.ws && hostState.ws.readyState === 1) {
         try { hostState.ws.send('{"type":"heartbeat"}'); } catch (_) {}
+      }
+      for (const dws of hostState.dataSockets) {
+        if (dws && dws.readyState === 1) {
+          try { dws.send('{"type":"heartbeat"}'); } catch (_) {}
+        }
       }
     }, 4000);
     if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
@@ -7954,6 +8368,15 @@ function cleanupHostSocketState() {
     try { hostState.wakeLock.release(); } catch (_) {}
     hostState.wakeLock = null;
   }
+  hostState.sessionNonce = '';
+  const lanes = hostState.dataSockets.splice(0, hostState.dataSockets.length);
+  for (const dws of lanes) {
+    try { dws.close(1000, 'Host stopped'); } catch (_) {}
+  }
+  for (const pc of hostState.p2pPeers) {
+    try { pc.close(); } catch (_) {}
+  }
+  hostState.p2pPeers.clear();
   hostState.fsaDirCache.clear();
   hostState.fsaFileCache.clear();
   hostState.ws = null;

@@ -1107,6 +1107,14 @@ class LocalHttpServer(
                 handleRemoveDevice(input, contentLength, output)
             }
 
+            method == "POST" && path == "/api/devices/p2p-connect" -> {
+                handleP2pConnect(input, contentLength, output)
+            }
+
+            method == "POST" && path == "/api/devices/p2p-report" -> {
+                handleP2pReport(input, contentLength, output, clientIp, clientLabel)
+            }
+
             method == "GET" && path == "/ws/host" -> {
                 handleWebSocketHostUpgrade(query, headers, isTls, input, output, clientIp, clientLabel, setSocketTimeoutMs)
             }
@@ -2305,6 +2313,9 @@ class LocalHttpServer(
             return false
         }
 
+        val role = query["role"]?.trim() ?: ""
+        val laneIdx = query["lane"]?.toIntOrNull() ?: 1
+
         val acceptKey = WebSocketCodec.computeAcceptKey(wsKey)
         val resp = "HTTP/1.1 101 Switching Protocols\r\n" +
             "Upgrade: websocket\r\n" +
@@ -2313,6 +2324,37 @@ class LocalHttpServer(
             "Cache-Control: no-store\r\n\r\n"
         output.write(resp.toByteArray(Charsets.US_ASCII))
         output.flush()
+
+        if (role == "data") {
+            runCatching { setSocketTimeoutMs(6_000) }
+            val helloRaw = runCatching { WebSocketHostSession.readSingleTextMessage(input) }.getOrNull()
+            val helloObj = helloRaw?.let { runCatching { MiniJson.parseObject(it) }.getOrNull() }
+            if (helloObj == null || helloObj["type"] != "hello-lane") {
+                WebSocketHostSession.sendCloseFrame(output, 4001, "Expected hello-lane frame")
+                return false
+            }
+            val secret = helloObj["hostSecret"] as? String ?: ""
+            val nonce = helloObj["sessionNonce"] as? String ?: ""
+            val activeSession = deviceRegistry.getActiveSession(deviceId) as? WebSocketHostSession
+            if (activeSession == null) {
+                WebSocketHostSession.sendCloseFrame(output, 4004, "Primary device session offline")
+                return false
+            }
+            val lane = activeSession.attachDataLane(
+                laneIndex = (helloObj["lane"] as? Number)?.toInt() ?: laneIdx,
+                hostSecret = secret,
+                candidateNonce = nonce,
+                laneInput = input,
+                laneOutput = output,
+                laneSetSocketTimeoutMs = setSocketTimeoutMs,
+            )
+            if (lane == null) {
+                WebSocketHostSession.sendCloseFrame(output, 4003, "Invalid or rejected data lane")
+                return false
+            }
+            lane.runLoop()
+            return false
+        }
 
         val wsSession = WebSocketHostSession(
             deviceId = deviceId,
@@ -2325,6 +2367,75 @@ class LocalHttpServer(
         )
         wsSession.runLoop()
         return false
+    }
+
+    private fun handleP2pConnect(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        if (contentLength <= 0L || contentLength > 65_536L) {
+            drainBody(input, contentLength)
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid P2P signaling payload size"))
+            return true
+        }
+        val body = readJsonObjectBody(input, contentLength, maxBytes = 65_536)
+        val deviceId = (body["deviceId"] as? String)?.trim() ?: ""
+        val offerSdp = body["sdp"] as? String ?: ""
+        if (!DeviceHubRegistry.isValidDeviceId(deviceId) ||
+            deviceId == DeviceHubRegistry.PHONE_DEVICE_ID ||
+            offerSdp.isBlank() ||
+            offerSdp.length > 60_000
+        ) {
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid P2P signaling request"))
+            return true
+        }
+        val session = deviceRegistry.getActiveSession(deviceId)
+        if (session == null) {
+            writeJson(output, 404, MiniJson.obj("error" to "Device is offline"))
+            return true
+        }
+        val answerSdp = session.sendP2pOffer(offerSdp)
+        if (answerSdp.isNullOrBlank()) {
+            writeJson(output, 503, MiniJson.obj("error" to "Direct peer handoff unavailable"))
+            return true
+        }
+        writeJson(output, 200, MiniJson.obj("ok" to true, "sdp" to answerSdp))
+        return true
+    }
+
+    private fun handleP2pReport(
+        input: BufferedInputStream,
+        contentLength: Long,
+        output: OutputStream,
+        clientIp: String,
+        clientLabel: String,
+    ): Boolean {
+        val body = readJsonObjectBody(input, contentLength, maxBytes = 4096)
+        val deviceId = (body["deviceId"] as? String)?.trim() ?: ""
+        val fileName = (body["fileName"] as? String)?.trim()?.take(180) ?: ""
+        val bytes = (body["bytes"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        if (!DeviceHubRegistry.isValidDeviceId(deviceId) ||
+            deviceId == DeviceHubRegistry.PHONE_DEVICE_ID ||
+            fileName.isBlank()
+        ) {
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid P2P telemetry report"))
+            return true
+        }
+        if (bytes > 0L) {
+            deviceRegistry.recordBytesServed(
+                deviceId = deviceId,
+                bytes = bytes,
+                clientIp = clientIp,
+                clientLabel = clientLabel,
+                countAsTransfer = false,
+                action = "Download (P2P)",
+                fileName = fileName,
+            )
+        }
+        recordActivity("Download (P2P)", fileName, bytes, clientIp, deviceId, clientLabel)
+        writeJson(output, 200, MiniJson.obj("ok" to true))
+        return true
     }
 
     private fun normalizeAndValidateRemotePath(raw: String): String? {

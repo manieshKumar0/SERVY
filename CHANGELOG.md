@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.5] - 2026-12-17
+
+**Build `#23`** — Multi-lane WebSocket data channels and automatic Direct LAN Peer Handoff (`RTCDataChannel`) for `+ Add Device` host sessions.
+
+### Added
+- **Multi-Lane WebSocket Data Pooling (`WebSocketTransport`, `LocalHttpServer`, `WebDashboardHtml`):**
+  - Primary host sessions now advertise a random `sessionNonce` and `recommendedLanes = 3` in the `welcome` handshake so connected browser hosts automatically open 3 parallel binary WebSocket data lanes (`/ws/host?deviceId=...&role=data&lane=1..3`) with independent TCP sockets and per-lane ping/reconnect handling.
+  - Bulk read RPCs distribute least-loaded round-robin across open data lanes (while keeping metadata, heartbeats, and cancels ordered safely), removing single-WebSocket head-of-line blocking and serialized frame masking bottlenecks.
+- **Automatic Direct LAN Peer Handoff (`DeviceHubRegistry`, `LocalHttpServer`, `WebDashboardHtml`):**
+  - Added `/api/devices/p2p-connect` SDP offer/answer signaling over the authenticated host WebSocket and `/api/devices/p2p-report` P2P telemetry reporting.
+  - When a downloading browser and a `+ Add Device` host browser share a local subnet over HTTPS, transfers negotiate a local host-ICE WebRTC `RTCDataChannel` (`64 KB` framed chunks with `bufferedAmount` backpressure) and stream bytes directly peer-to-peer without doubling Wi-Fi airtime through the phone—falling back seamlessly to the Multi-Lane Phone Hub if WebRTC fails or disconnects.
+
+---
+
 ## [1.2.4] - 2026-12-17
 
 **Build `#22`** — Native Android TLS (`SSLSocket` / Conscrypt) fast path and pooled `ByteBuffer` reuse for fallback `SSLEngine` connections.
