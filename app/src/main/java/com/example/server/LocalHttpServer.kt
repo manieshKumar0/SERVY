@@ -311,33 +311,67 @@ class LocalHttpServer(
             }
 
             val rawIn = rawSocket.getInputStream()
-            val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 1024 * 1024)
             if (config.encrypted && config.tlsIdentity != null) {
                 val firstByte = rawIn.read()
                 if (firstByte == -1) return
                 val peeked = byteArrayOf(firstByte.toByte())
                 if (firstByte == 0x16) {
-                    // TLS ClientHello detected -> run SSLEngine TLS handshake on the same socket
-                    val channel = TlsStreamChannel(
+                    // TLS ClientHello detected: prefer native SSLSocket (Conscrypt/BoringSSL on Android),
+                    // falling back to pooled-buffer TlsStreamChannel on older devices.
+                    val nativeSsl = TlsStreamChannel.tryCreateNativeServerSocket(
                         sslContext = config.tlsIdentity.sslContext,
-                        rawIn = rawIn,
-                        rawOut = rawOut,
-                        initialBytes = peeked,
+                        rawSocket = rawSocket,
+                        peeked = peeked,
                     )
-                    rawSocket.soTimeout = 35_000
-                    channel.handshake()
-                    val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
-                    serveConnection(
-                        BufferedInputStream(channel.inputStream, 512 * 1024),
-                        channel.outputStream,
-                        clientIp,
-                        isTls = true,
-                        socketChannel = null,
-                        setSocketTimeoutMs = timeoutUpdater,
-                    )
-                    channel.outputStream.close()
+                    if (nativeSsl != null) {
+                        rawSocket.soTimeout = 35_000
+                        nativeSsl.startHandshake()
+                        val sslOut = BufferedOutputStream(nativeSsl.outputStream, 256 * 1024)
+                        val sslIn = BufferedInputStream(nativeSsl.inputStream, 256 * 1024)
+                        val timeoutUpdater: (Int) -> Unit = { ms ->
+                            runCatching { rawSocket.soTimeout = ms }
+                            runCatching { nativeSsl.soTimeout = ms }
+                        }
+                        try {
+                            serveConnection(
+                                sslIn,
+                                sslOut,
+                                clientIp,
+                                isTls = true,
+                                socketChannel = null,
+                                setSocketTimeoutMs = timeoutUpdater,
+                            )
+                        } finally {
+                            runCatching { sslOut.flush() }
+                            runCatching { nativeSsl.close() }
+                        }
+                    } else {
+                        val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 512 * 1024)
+                        val channel = TlsStreamChannel(
+                            sslContext = config.tlsIdentity.sslContext,
+                            rawIn = rawIn,
+                            rawOut = rawOut,
+                            initialBytes = peeked,
+                        )
+                        val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
+                        try {
+                            rawSocket.soTimeout = 35_000
+                            channel.handshake()
+                            serveConnection(
+                                BufferedInputStream(channel.inputStream, 256 * 1024),
+                                channel.outputStream,
+                                clientIp,
+                                isTls = true,
+                                socketChannel = null,
+                                setSocketTimeoutMs = timeoutUpdater,
+                            )
+                        } finally {
+                            runCatching { channel.close() }
+                        }
+                    }
                 } else {
                     // Plain HTTP sent to HTTPS port (e.g., user typed IP:PORT without https://)
+                    val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 8192)
                     val consumed = SequenceInputStream(ByteArrayInputStream(peeked), rawIn)
                     redirectHttpToHttps(
                         BufferedInputStream(consumed, 8192),
@@ -346,6 +380,7 @@ class LocalHttpServer(
                     )
                 }
             } else {
+                val rawOut = BufferedOutputStream(rawSocket.getOutputStream(), 1024 * 1024)
                 rawSocket.soTimeout = 35_000
                 val timeoutUpdater: (Int) -> Unit = { ms -> runCatching { rawSocket.soTimeout = ms } }
                 serveConnection(

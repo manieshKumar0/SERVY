@@ -1,59 +1,214 @@
 package com.example.security
 
+import java.io.ByteArrayInputStream
+import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
+import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketAddress
 import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLEngineResult
+import javax.net.ssl.SSLSocket
 
 /**
- * Pure-JSSE [SSLEngine] stream wrapper so we can peek the first byte of an incoming TCP socket
- * (to redirect accidental plain HTTP requests to HTTPS) and seamlessly run TLS on the same port
- * across all Android API levels (24+).
+ * TLS transport helper that preserves first-byte plain-HTTP vs TLS ClientHello peeking
+ * on a single port across all Android API levels (24+):
+ * 1) Fast path (`tryCreateNativeServerSocket`): upgrades the accepted socket directly to a
+ *    native platform [SSLSocket] (Android Conscrypt / BoringSSL or JVM JSSE) via the standard
+ *    public `SSLSocketFactory.createSocket(Socket, host, port, autoClose)` API over a thin
+ *    peeked-byte stream adapter, eliminating Kotlin `SSLEngine` wrap/unwrap buffer copies.
+ * 2) Fallback path (`TlsStreamChannel`): pooled-buffer [SSLEngine] stream wrapper for older
+ *    devices or providers requiring raw `FileDescriptor` sockets, reusing 512 KB [ByteBuffer]s
+ *    across connections via a bounded lock-free pool.
  */
 class TlsStreamChannel(
     sslContext: SSLContext,
     private val rawIn: InputStream,
     private val rawOut: OutputStream,
     initialBytes: ByteArray,
-) {
-    private val engine: SSLEngine = sslContext.createSSLEngine().apply {
-        useClientMode = false
-        runCatching {
-            val secureProtocols = supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
-            if (secureProtocols.isNotEmpty()) {
-                enabledProtocols = secureProtocols.toTypedArray()
+) : Closeable {
+
+    private class PeekedSocket(
+        private val delegate: Socket,
+        peeked: ByteArray,
+    ) : Socket() {
+        private val combinedIn = SequenceInputStream(ByteArrayInputStream(peeked), delegate.getInputStream())
+
+        override fun getInputStream(): InputStream = combinedIn
+        override fun getOutputStream(): OutputStream = delegate.getOutputStream()
+        override fun isConnected(): Boolean = delegate.isConnected
+        override fun isClosed(): Boolean = delegate.isClosed
+        override fun isBound(): Boolean = delegate.isBound
+        override fun isInputShutdown(): Boolean = delegate.isInputShutdown
+        override fun isOutputShutdown(): Boolean = delegate.isOutputShutdown
+        override fun getInetAddress(): InetAddress? = delegate.inetAddress
+        override fun getLocalAddress(): InetAddress? = delegate.localAddress
+        override fun getPort(): Int = delegate.port
+        override fun getLocalPort(): Int = delegate.localPort
+        override fun getRemoteSocketAddress(): SocketAddress? = delegate.remoteSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress? = delegate.localSocketAddress
+        override fun setSoTimeout(timeout: Int) {
+            delegate.soTimeout = timeout
+        }
+
+        override fun getSoTimeout(): Int = delegate.soTimeout
+        override fun setTcpNoDelay(on: Boolean) {
+            delegate.tcpNoDelay = on
+        }
+
+        override fun getTcpNoDelay(): Boolean = delegate.tcpNoDelay
+        override fun setReceiveBufferSize(size: Int) {
+            delegate.receiveBufferSize = size
+        }
+
+        override fun getReceiveBufferSize(): Int = delegate.receiveBufferSize
+        override fun setSendBufferSize(size: Int) {
+            delegate.sendBufferSize = size
+        }
+
+        override fun getSendBufferSize(): Int = delegate.sendBufferSize
+        override fun setKeepAlive(on: Boolean) {
+            delegate.keepAlive = on
+        }
+
+        override fun getKeepAlive(): Boolean = delegate.keepAlive
+        override fun shutdownInput() = delegate.shutdownInput()
+        override fun shutdownOutput() = delegate.shutdownOutput()
+        override fun close() = delegate.close()
+    }
+
+    companion object {
+        const val POOLED_BUFFER_BYTES = 512 * 1024
+        private const val MAX_POOLED_BUFFERS = 36 // up to 12 concurrent fallback sockets
+
+        private val PREFERRED_PROTOCOLS = listOf("TLSv1.3", "TLSv1.2")
+        private val PREFERRED_CIPHERS = listOf(
+            "TLS_AES_128_GCM_SHA256",
+            "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_AES_256_GCM_SHA384",
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+        )
+
+        private val tlsBufferPool = ArrayBlockingQueue<ByteBuffer>(MAX_POOLED_BUFFERS)
+        private val nativeWrapperSupported = AtomicBoolean(true)
+
+        internal val nativeSocketUsageCount = AtomicInteger(0)
+        internal val fallbackChannelUsageCount = AtomicInteger(0)
+
+        internal fun pooledBufferCount(): Int = tlsBufferPool.size
+
+        private fun borrowBuffer(minCapacity: Int): ByteBuffer {
+            if (minCapacity <= POOLED_BUFFER_BYTES) {
+                val pooled = tlsBufferPool.poll()
+                if (pooled != null) {
+                    pooled.clear()
+                    return pooled
+                }
+                return ByteBuffer.allocate(POOLED_BUFFER_BYTES)
+            }
+            return ByteBuffer.allocate(minCapacity)
+        }
+
+        private fun returnBuffer(buf: ByteBuffer?) {
+            if (buf != null && buf.capacity() == POOLED_BUFFER_BYTES) {
+                buf.clear()
+                tlsBufferPool.offer(buf)
             }
         }
-        runCatching {
-            val preferredOrder = listOf(
-                "TLS_AES_128_GCM_SHA256",
-                "TLS_CHACHA20_POLY1305_SHA256",
-                "TLS_AES_256_GCM_SHA384",
-                "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-                "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
-                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
-                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-            )
-            val supported = supportedCipherSuites.toSet()
-            val strongSuites = preferredOrder.filter { it in supported }
-            if (strongSuites.isNotEmpty()) {
-                enabledCipherSuites = strongSuites.toTypedArray()
+
+        private fun selectProtocols(supported: Array<String>?): Array<String>? {
+            if (supported == null) return null
+            val chosen = supported.filter { it in PREFERRED_PROTOCOLS }
+            return if (chosen.isNotEmpty()) chosen.toTypedArray() else null
+        }
+
+        private fun selectCiphers(supported: Array<String>?): Array<String>? {
+            if (supported == null) return null
+            val set = supported.toSet()
+            val chosen = PREFERRED_CIPHERS.filter { it in set }
+            return if (chosen.isNotEmpty()) chosen.toTypedArray() else null
+        }
+
+        /**
+         * Wraps an already-accepted TCP [Socket] whose first ClientHello byte(s) were peeked
+         * into [peeked] as a native server-mode [SSLSocket] (Conscrypt/BoringSSL on Android,
+         * JSSE on JVM). Returns `null` without consuming [rawSocket] if unsupported by the
+         * device's TLS provider so the caller can fall back cleanly to [TlsStreamChannel].
+         */
+        fun tryCreateNativeServerSocket(
+            sslContext: SSLContext,
+            rawSocket: Socket,
+            peeked: ByteArray,
+        ): SSLSocket? {
+            if (!nativeWrapperSupported.get()) return null
+            val host = rawSocket.inetAddress?.hostAddress ?: "127.0.0.1"
+            val port = rawSocket.port.takeIf { it > 0 } ?: 443
+            val wrapped = PeekedSocket(rawSocket, peeked)
+            val sock = try {
+                sslContext.socketFactory.createSocket(
+                    wrapped,
+                    host,
+                    port,
+                    true,
+                ) as? SSLSocket
+            } catch (_: UnsupportedOperationException) {
+                nativeWrapperSupported.set(false)
+                return null
+            } catch (_: Throwable) {
+                return null
+            } ?: return null
+
+            return try {
+                if (sock.useClientMode) {
+                    sock.useClientMode = false
+                }
+                runCatching {
+                    selectProtocols(sock.supportedProtocols)?.let { sock.enabledProtocols = it }
+                }
+                runCatching {
+                    selectCiphers(sock.supportedCipherSuites)?.let { sock.enabledCipherSuites = it }
+                }
+                nativeSocketUsageCount.incrementAndGet()
+                sock
+            } catch (_: Throwable) {
+                // Configuration failed before handshake started; rawSocket was not consumed
+                null
             }
         }
     }
 
+    private val engine: SSLEngine = sslContext.createSSLEngine().apply {
+        useClientMode = false
+        runCatching {
+            selectProtocols(supportedProtocols)?.let { enabledProtocols = it }
+        }
+        runCatching {
+            selectCiphers(supportedCipherSuites)?.let { enabledCipherSuites = it }
+        }
+    }
+
     private val wrapLock = Any()
-    private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(512 * 1024))
-    private var netOut: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(512 * 1024))
-    private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize.coerceAtLeast(512 * 1024))
+    private val released = AtomicBoolean(false)
+    private var netIn: ByteBuffer = borrowBuffer(engine.session.packetBufferSize.coerceAtLeast(POOLED_BUFFER_BYTES))
+    private var netOut: ByteBuffer = borrowBuffer(engine.session.packetBufferSize.coerceAtLeast(POOLED_BUFFER_BYTES))
+    private var appIn: ByteBuffer = borrowBuffer(engine.session.applicationBufferSize.coerceAtLeast(POOLED_BUFFER_BYTES))
     private val emptyBuf: ByteBuffer = ByteBuffer.allocate(0)
 
     init {
+        fallbackChannelUsageCount.incrementAndGet()
         if (initialBytes.isNotEmpty()) {
             netIn.put(initialBytes)
         }
@@ -114,8 +269,9 @@ class TlsStreamChannel(
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
+            if (released.get()) return -1
             while (!appIn.hasRemaining()) {
-                if (!fillAppIn()) return -1
+                if (released.get() || !fillAppIn()) return -1
             }
             val count = minOf(len, appIn.remaining())
             appIn.get(b, off, count)
@@ -135,6 +291,7 @@ class TlsStreamChannel(
             if (len == 0) return
             val src = ByteBuffer.wrap(b, off, len)
             synchronized(wrapLock) {
+                if (released.get()) throw IOException("TLS channel closed")
                 val minRoom = engine.session.packetBufferSize.coerceAtLeast(20 * 1024)
                 while (src.hasRemaining()) {
                     if (netOut.remaining() < minRoom) {
@@ -148,9 +305,11 @@ class TlsStreamChannel(
                         SSLEngineResult.Status.BUFFER_OVERFLOW -> {
                             netOut.flip()
                             writeNetOut()
+                            val prev = netOut
                             netOut = ByteBuffer.allocate(
-                                engine.session.packetBufferSize.coerceAtLeast(netOut.capacity() * 2)
+                                engine.session.packetBufferSize.coerceAtLeast(prev.capacity() * 2)
                             )
+                            returnBuffer(prev)
                         }
                         SSLEngineResult.Status.CLOSED -> throw IOException("TLS connection closed")
                         else -> Unit
@@ -166,31 +325,51 @@ class TlsStreamChannel(
 
         override fun flush() {
             synchronized(wrapLock) {
-                rawOut.flush()
+                if (!released.get()) {
+                    rawOut.flush()
+                }
             }
         }
 
         override fun close() {
+            this@TlsStreamChannel.close()
+        }
+    }
+
+    override fun close() {
+        if (!released.compareAndSet(false, true)) return
+        val inBuf = netIn
+        val outBuf = netOut
+        val appBuf = appIn
+        try {
             synchronized(wrapLock) {
                 runCatching {
                     engine.closeOutbound()
                     while (!engine.isOutboundDone) {
-                        netOut.clear()
-                        val res = engine.wrap(emptyBuf, netOut)
-                        netOut.flip()
-                        writeNetOut()
-                        netOut.clear()
+                        outBuf.clear()
+                        val res = engine.wrap(emptyBuf, outBuf)
+                        outBuf.flip()
+                        if (outBuf.hasRemaining()) {
+                            val len = outBuf.remaining()
+                            rawOut.write(outBuf.array(), outBuf.arrayOffset() + outBuf.position(), len)
+                            outBuf.position(outBuf.limit())
+                        }
+                        outBuf.clear()
                         if (res.status == SSLEngineResult.Status.CLOSED) break
                     }
                     rawOut.flush()
                 }
             }
+        } finally {
+            returnBuffer(inBuf)
+            returnBuffer(outBuf)
+            returnBuffer(appBuf)
         }
     }
 
     private fun fillAppIn(): Boolean {
         val batchTarget = minOf(128 * 1024, appIn.capacity() / 2)
-        while (true) {
+        while (!released.get()) {
             if (netIn.position() > 0) {
                 netIn.flip()
                 appIn.compact()
@@ -232,6 +411,7 @@ class TlsStreamChannel(
                 if (!tryReadIntoNetIn()) return false
             }
         }
+        return false
     }
 
     private fun wrapAndFlushEmpty(): SSLEngineResult {
@@ -240,9 +420,11 @@ class TlsStreamChannel(
                 netOut.clear()
                 val res = engine.wrap(emptyBuf, netOut)
                 if (res.status == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                    val prev = netOut
                     netOut = ByteBuffer.allocate(
-                        engine.session.packetBufferSize.coerceAtLeast(netOut.capacity() * 2)
+                        engine.session.packetBufferSize.coerceAtLeast(prev.capacity() * 2)
                     )
+                    returnBuffer(prev)
                     continue
                 }
                 netOut.flip()
@@ -263,11 +445,13 @@ class TlsStreamChannel(
     }
 
     private fun growAppIn() {
-        val needed = engine.session.applicationBufferSize.coerceAtLeast(appIn.capacity() * 2)
+        val prev = appIn
+        val needed = engine.session.applicationBufferSize.coerceAtLeast(prev.capacity() * 2)
         val bigger = ByteBuffer.allocate(needed)
-        bigger.put(appIn)
+        bigger.put(prev)
         bigger.flip()
         appIn = bigger
+        returnBuffer(prev)
     }
 
     private fun readIntoNetIn() {
@@ -275,11 +459,14 @@ class TlsStreamChannel(
     }
 
     private fun tryReadIntoNetIn(): Boolean {
+        if (released.get()) return false
         if (!netIn.hasRemaining()) {
-            val bigger = ByteBuffer.allocate(netIn.capacity() * 2)
-            netIn.flip()
-            bigger.put(netIn)
+            val prev = netIn
+            val bigger = ByteBuffer.allocate(prev.capacity() * 2)
+            prev.flip()
+            bigger.put(prev)
             netIn = bigger
+            returnBuffer(prev)
         }
         val buf = netIn.array()
         val offset = netIn.arrayOffset() + netIn.position()

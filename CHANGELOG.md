@@ -10,6 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.4] - 2026-12-17
+
+**Build `#22`** — Native Android TLS (`SSLSocket` / Conscrypt) fast path and pooled `ByteBuffer` reuse for fallback `SSLEngine` connections.
+
+### Changed
+- **Native TLS `SSLSocket` Fast Path (`TlsStreamChannel`, `LocalHttpServer`):**
+  - Added `TlsStreamChannel.tryCreateNativeServerSocket()` using `SSLSocketFactory.createSocket(Socket, InputStream, autoClose)` so TLS ClientHello (`0x16`) connections upgrade straight into the platform's native `SSLSocket` (Android Conscrypt / BoringSSL or JVM JSSE) while preserving same-port plain `http://` → `https://` `307` redirection.
+  - Eliminates the Kotlin `SSLEngine` wrap/unwrap loop, duplicate `1 MB` `rawOut` buffer allocation, and `1.5 MB` per-socket `ByteBuffer` allocations on supported devices, cutting CPU and GC pressure across 4-stream encrypted transfers.
+- **Bounded 512 KB `ByteBuffer` Pool for `TlsStreamChannel` Fallback:**
+  - Implemented `Closeable` with an atomic single-release guard (`released`) and bounded 36-buffer `ArrayBlockingQueue` pool (`POOLED_BUFFER_BYTES = 512 KB`) inside `TlsStreamChannel` so older Android devices falling back to `SSLEngine` reuse existing buffers across repeated Range requests instead of allocating and GC'ing 1.5 MB per connection.
+
+---
+
 ## [1.2.3] - 2026-12-17
 
 **Build `#21`** — Chunked, parallel, and automatically resumable multi-stream uploads to the phone alongside 3x concurrent small-file uploads.

@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.security.SelfSignedCertGenerator
+import com.example.security.TlsStreamChannel
 import com.example.server.ClientPlaybackCaps
 import com.example.server.ContainerInspector
 import com.example.server.DeviceHubRegistry
@@ -4138,6 +4139,141 @@ class SteelDropServerTest {
             assertTrue("Aborted temp file must be deleted cleanly", upDir.listFiles()?.none { it.name.startsWith(".upload_$abortId") } == true)
         } finally {
             server.close()
+        }
+    }
+
+    @Test
+    fun `native SSLSocket fast path handles concurrent HTTPS Range downloads and fallback TlsStreamChannel pools buffers cleanly`() {
+        val dir = tempFolder.newFolder("native_tls_dir")
+        val testData = ByteArray(2 * 1024 * 1024 + 54321) { idx -> ((idx * 37 + 13) and 0xFF).toByte() }
+        File(dir, "sample.bin").writeBytes(testData)
+        val mount = StorageMount(id = "nt1", name = "NativeTls", rootDir = dir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val identity = SelfSignedCertGenerator.generate(listOf("127.0.0.1"))
+        val (trustSsl, trustAllHost) = trustAllSsl()
+
+        val beforeNativeCount = TlsStreamChannel.nativeSocketUsageCount.get()
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = true,
+                passcodeEnabled = false,
+                passcode = "",
+                allowRemoteWrites = true,
+                tlsIdentity = identity,
+            ),
+            storage = storage,
+            canWriteProvider = { true },
+        )
+        server.start()
+        val port = server.actualPort
+        try {
+            // 1. Plain HTTP redirect on encrypted port still works
+            val redirectConn = (URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+            }
+            assertEquals(307, redirectConn.responseCode)
+            assertTrue(redirectConn.getHeaderField("Location").startsWith("https://"))
+            redirectConn.disconnect()
+
+            // 2. 4 concurrent HTTPS Range requests
+            val partSize = (testData.size + 3) / 4
+            val pool = Executors.newFixedThreadPool(4)
+            try {
+                val futures = (0 until 4).map { idx ->
+                    pool.submit(Callable {
+                        val start = idx * partSize
+                        val end = minOf(testData.size - 1, start + partSize - 1)
+                        val conn = (URL("https://127.0.0.1:$port/api/download?path=%2Fsample.bin")
+                            .openConnection() as HttpsURLConnection).apply {
+                            sslSocketFactory = trustSsl.socketFactory
+                            hostnameVerifier = trustAllHost
+                            setRequestProperty("Range", "bytes=$start-$end")
+                        }
+                        assertEquals(206, conn.responseCode)
+                        val slice = conn.inputStream.readBytes()
+                        conn.disconnect()
+                        idx to slice
+                    })
+                }
+                val assembled = ByteArrayOutputStream(testData.size)
+                futures.map { it.get(15, TimeUnit.SECONDS) }.sortedBy { it.first }.forEach { assembled.write(it.second) }
+                assertTrue("4-stream HTTPS Range download must match bit-for-bit", java.util.Arrays.equals(testData, assembled.toByteArray()))
+            } finally {
+                pool.shutdownNow()
+            }
+            assertTrue(
+                "Native SSLSocket fast path must handle TLS connections when supported",
+                TlsStreamChannel.nativeSocketUsageCount.get() > beforeNativeCount,
+            )
+        } finally {
+            server.close()
+        }
+
+        // 3. Verify TlsStreamChannel fallback borrows, releases, and reuses 512 KB ByteBuffers cleanly
+        val initialPoolSize = TlsStreamChannel.pooledBufferCount()
+        val smallPayload = ByteArray(128 * 1024) { idx -> (idx and 0xFF).toByte() }
+        val loopback = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        try {
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                repeat(2) {
+                    val serverFuture = worker.submit(Callable {
+                        loopback.accept().use { accepted ->
+                            val rawIn = accepted.getInputStream()
+                            val first = rawIn.read()
+                            assertEquals(0x16, first)
+                            val ch = TlsStreamChannel(
+                                sslContext = identity.sslContext,
+                                rawIn = rawIn,
+                                rawOut = accepted.getOutputStream(),
+                                initialBytes = byteArrayOf(first.toByte()),
+                            )
+                            ch.use {
+                                ch.handshake()
+                                val reqBuf = ByteArray(smallPayload.size)
+                                var got = 0
+                                while (got < reqBuf.size) {
+                                    val n = ch.inputStream.read(reqBuf, got, reqBuf.size - got)
+                                    if (n <= 0) break
+                                    got += n
+                                }
+                                assertEquals(smallPayload.size, got)
+                                assertTrue(java.util.Arrays.equals(smallPayload, reqBuf))
+                                ch.outputStream.write(smallPayload)
+                                ch.outputStream.flush()
+                            }
+                            // Double close must be idempotent and never double-return buffers
+                            ch.close()
+                        }
+                    })
+                    val clientSock = (trustSsl.socketFactory.createSocket("127.0.0.1", loopback.localPort) as javax.net.ssl.SSLSocket)
+                    clientSock.use { cs ->
+                        cs.startHandshake()
+                        cs.outputStream.write(smallPayload)
+                        cs.outputStream.flush()
+                        val respBuf = ByteArray(smallPayload.size)
+                        var got = 0
+                        while (got < respBuf.size) {
+                            val n = cs.inputStream.read(respBuf, got, respBuf.size - got)
+                            if (n <= 0) break
+                            got += n
+                        }
+                        assertEquals(smallPayload.size, got)
+                        assertTrue(java.util.Arrays.equals(smallPayload, respBuf))
+                    }
+                    serverFuture.get(10, TimeUnit.SECONDS)
+                    assertEquals(
+                        "Pooled TLS buffer count should stabilize at initial + 3 buffers after fallback channel reuse",
+                        minOf(36, initialPoolSize + 3),
+                        TlsStreamChannel.pooledBufferCount(),
+                    )
+                }
+            } finally {
+                worker.shutdownNow()
+            }
+        } finally {
+            loopback.close()
         }
     }
 }
