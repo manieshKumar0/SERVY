@@ -36,6 +36,7 @@ internal class JellyfinMediaEngine(
     private val inspectProvider: (String) -> MediaInspectResult?,
     private val mkvMetaProvider: (String) -> MkvContainerMeta?,
     private val mp4MetaProvider: (String) -> Mp4ContainerMeta?,
+    private val probeCache: MediaProbeCache? = null,
 ) {
     private val cacheLock = Any()
     private val segmentCache = object : LinkedHashMap<String, List<MediaSegmentEntry>>(16, 0.75f, true) {
@@ -54,13 +55,20 @@ internal class JellyfinMediaEngine(
 
     private fun cacheKey(virtualPath: String): String {
         val stat = storage.stat(virtualPath)
-        return "$virtualPath|${stat?.size ?: -1L}"
+        return "$virtualPath|${stat?.size ?: -1L}|${stat?.lastModified ?: -1L}"
     }
 
     fun getSegments(virtualPath: String): List<MediaSegmentEntry> {
-        val key = cacheKey(virtualPath)
+        val stat = storage.stat(virtualPath)
+        val fileSize = stat?.size ?: -1L
+        val lastModified = stat?.lastModified ?: -1L
+        val key = "$virtualPath|$fileSize|$lastModified"
         synchronized(cacheLock) {
             segmentCache[key]?.let { return it }
+        }
+        probeCache?.getSegments(virtualPath, fileSize, lastModified)?.let { diskSegs ->
+            synchronized(cacheLock) { segmentCache[key] = diskSegs }
+            return diskSegs
         }
         val inspect = inspectProvider(virtualPath) ?: return emptyList()
         val mkv = mkvMetaProvider(virtualPath)
@@ -96,6 +104,7 @@ internal class JellyfinMediaEngine(
         }
         val nonEmpty = built.ifEmpty { MediaSegmentIndex.uniform(inspect.durationMs.coerceAtLeast(4000L)) }
         synchronized(cacheLock) { segmentCache[key] = nonEmpty }
+        probeCache?.putSegments(virtualPath, fileSize, lastModified, nonEmpty)
         return nonEmpty
     }
 

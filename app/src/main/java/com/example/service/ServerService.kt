@@ -297,7 +297,10 @@ class ServerService : Service() {
                     excludedPathsProvider = { activeExcludedPaths },
                     stagingDir = applicationContext.cacheDir,
                 )
-                val audioBridge = com.example.server.AndroidMediaAudioBridge(storage)
+                val audioBridge = com.example.server.AndroidMediaAudioBridge(
+                    storage = storage,
+                    cacheDir = applicationContext.cacheDir,
+                )
 
                 val registry = DeviceHubRegistry(
                     persistFile = File(applicationContext.filesDir, "servy_devices.json"),

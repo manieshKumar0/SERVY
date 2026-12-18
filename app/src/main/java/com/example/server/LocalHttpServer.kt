@@ -113,7 +113,15 @@ class LocalHttpServer(
     private val zipSemaphore = Semaphore(3, true)
     private val previewSemaphore = Semaphore(6, true)
     private val speedTestSemaphore = Semaphore(8, true)
-    internal val remoteMediaBridge by lazy { RemoteMediaBridge() }
+    internal val remoteMediaBridge by lazy { RemoteMediaBridge(cacheDir) }
+    private val localMediaProbeCache = MediaProbeCache(cacheDir, scope = "local")
+    private val mediaPrewarmExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "servy-media-prewarm").apply {
+            priority = (Thread.MIN_PRIORITY + 1).coerceAtMost(Thread.NORM_PRIORITY)
+            isDaemon = true
+        }
+    }
+    private val prewarmedMediaKeys = ConcurrentHashMap.newKeySet<String>()
     private val readAheadExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "servy-readahead").apply { isDaemon = true }
     }
@@ -180,6 +188,8 @@ class LocalHttpServer(
         private const val MAX_DISK_THUMB_FILES = 3_500
         private const val MAX_DISK_THUMB_TOTAL_BYTES = 48L * 1024L * 1024L
         private const val MAX_SINGLE_THUMB_BYTES = 512L * 1024L
+        private const val MAX_DIR_PREWARM_VIDEOS = 6
+        private const val MAX_PREWARMED_KEYS = 2_048
         private val bufferPool2M = ArrayBlockingQueue<ByteArray>(32)
         private val bufferPool1M = ArrayBlockingQueue<ByteArray>(16)
         private val bufferPool512K = ArrayBlockingQueue<ByteArray>(32)
@@ -452,7 +462,9 @@ class LocalHttpServer(
         authFailures.clear()
         thumbCache.clear()
         dirMetaCache.clear()
+        prewarmedMediaKeys.clear()
         runCatching { storage.clearAllUploadSessions() }
+        runCatching { mediaPrewarmExecutor.shutdownNow() }
         runCatching { readAheadExecutor.shutdownNow() }
         runCatching { scope?.cancel() }
         serverChannel = null
@@ -936,6 +948,7 @@ class LocalHttpServer(
                         "entries" to MiniJson.RawJson(arrJson),
                     )
                     writeJson(output, 200, json)
+                    scheduleVideoPrewarm(page)
                 }
                 true
             }
@@ -1737,13 +1750,82 @@ class LocalHttpServer(
         return true
     }
 
+    private fun inspectLocalMediaCached(stat: EntryItem): MediaInspectResult? {
+        val bridge = mediaAudioBridge ?: return null
+        if (bridge is AndroidMediaAudioBridge) {
+            return bridge.inspect(stat.path)
+        }
+        localMediaProbeCache.getInspect(stat.path, stat.size, stat.lastModified)?.let { return it }
+        return bridge.inspect(stat.path)?.also { res ->
+            localMediaProbeCache.putInspect(stat.path, stat.size, stat.lastModified, res)
+        }
+    }
+
+    private fun getLocalSegmentsCached(stat: EntryItem): List<MediaSegmentEntry> {
+        val bridge = mediaAudioBridge ?: return emptyList()
+        if (bridge is AndroidMediaAudioBridge) {
+            return bridge.getSegments(stat.path)
+        }
+        localMediaProbeCache.getSegments(stat.path, stat.size, stat.lastModified)?.let { return it }
+        return bridge.getSegments(stat.path).also { segs ->
+            if (segs.isNotEmpty()) {
+                localMediaProbeCache.putSegments(stat.path, stat.size, stat.lastModified, segs)
+            }
+        }
+    }
+
+    private fun scheduleVideoPrewarm(entries: List<EntryItem>, maxCount: Int = MAX_DIR_PREWARM_VIDEOS) {
+        val bridge = mediaAudioBridge ?: return
+        if (entries.isEmpty()) return
+        var queued = 0
+        for (entry in entries) {
+            if (queued >= maxCount) break
+            if (entry.isDirectory || entry.mediaKind != MediaKind.VIDEO || entry.size <= 0L) continue
+            val key = "${entry.path}|${entry.size}|${entry.lastModified}"
+            if (localMediaProbeCache.hasComplete(entry.path, entry.size, entry.lastModified)) {
+                prewarmedMediaKeys.add(key)
+                continue
+            }
+            if (!prewarmedMediaKeys.add(key)) continue
+            if (prewarmedMediaKeys.size > MAX_PREWARMED_KEYS) {
+                prewarmedMediaKeys.clear()
+                prewarmedMediaKeys.add(key)
+            }
+            queued++
+            runCatching {
+                mediaPrewarmExecutor.execute {
+                    runCatching {
+                        if (bridge is AndroidMediaAudioBridge) {
+                            bridge.prewarm(entry.path)
+                        } else {
+                            val ins = localMediaProbeCache.getInspect(entry.path, entry.size, entry.lastModified)
+                                ?: bridge.inspect(entry.path)?.also {
+                                    localMediaProbeCache.putInspect(entry.path, entry.size, entry.lastModified, it)
+                                }
+                            if (ins != null && ins.videoTrack != null) {
+                                val hasSegs = localMediaProbeCache.getSegments(entry.path, entry.size, entry.lastModified) != null
+                                if (!hasSegs) {
+                                    bridge.prewarm(entry.path)
+                                    val segs = bridge.getSegments(entry.path)
+                                    if (segs.isNotEmpty()) {
+                                        localMediaProbeCache.putSegments(entry.path, entry.size, entry.lastModified, segs)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun serveMediaInfo(filePath: String, output: OutputStream): Boolean {
         val stat = storage.stat(filePath)
         if (stat == null || stat.isDirectory) {
             writeJson(output, 404, MiniJson.obj("error" to "Not found"))
             return true
         }
-        val info = mediaAudioBridge?.inspect(filePath)
+        val info = inspectLocalMediaCached(stat)
         if (info == null) {
             writeJson(
                 output,
@@ -1812,6 +1894,9 @@ class LocalHttpServer(
                 "chapters" to MiniJson.RawJson(chaptersJson),
             ),
         )
+        if (stat.mediaKind == MediaKind.VIDEO) {
+            scheduleVideoPrewarm(listOf(stat), maxCount = 1)
+        }
         return true
     }
 
@@ -1849,7 +1934,21 @@ class LocalHttpServer(
             requestedAudioOrdinal = query["audioTrack"]?.toIntOrNull(),
         )
         val bridge = mediaAudioBridge
-        val planned = bridge?.planPlayback(filePath, caps)
+        val planned: Pair<MediaInspectResult, PlaybackPlan>? = when {
+            bridge == null -> null
+            bridge is AndroidMediaAudioBridge -> bridge.planPlayback(filePath, caps)
+            else -> {
+                val cachedInspect = localMediaProbeCache.getInspect(stat.path, stat.size, stat.lastModified)
+                if (cachedInspect != null) {
+                    val ext = cachedInspect.containerExt.ifBlank { filePath.substringAfterLast('.', "") }
+                    cachedInspect to PlaybackPlanner.decide(cachedInspect, ext, caps)
+                } else {
+                    bridge.planPlayback(filePath, caps)?.also { (ins, _) ->
+                        localMediaProbeCache.putInspect(stat.path, stat.size, stat.lastModified, ins)
+                    }
+                }
+            }
+        }
         if (planned == null) {
             writeJson(
                 output,
@@ -1882,7 +1981,7 @@ class LocalHttpServer(
 
         val (info, plan) = planned
         val segments = if (plan.mode != PlaybackMode.DIRECT_PLAY) {
-            bridge.getSegments(filePath)
+            getLocalSegmentsCached(stat)
         } else {
             emptyList()
         }
@@ -1963,6 +2062,9 @@ class LocalHttpServer(
                 "chapters" to MiniJson.RawJson(chaptersJson),
             ),
         )
+        if (plan.mode == PlaybackMode.DIRECT_PLAY && stat.mediaKind == MediaKind.VIDEO) {
+            scheduleVideoPrewarm(listOf(stat), maxCount = 1)
+        }
         return true
     }
 
@@ -1978,7 +2080,7 @@ class LocalHttpServer(
         val audioOrd = query["audioTrack"]?.toIntOrNull() ?: -1
         val copyInt = if (parseBoolParam(query["copyAudio"], default = false)) 1 else 0
         val delayMs = (query["delayMs"]?.toIntOrNull() ?: 0).coerceIn(-5000, 5000)
-        val segments = bridge.getSegments(filePath)
+        val segments = getLocalSegmentsCached(stat)
         if (segments.isEmpty()) {
             writeJson(output, 404, MiniJson.obj("error" to "No segments available"))
             return true

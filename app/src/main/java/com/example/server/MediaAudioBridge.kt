@@ -101,4 +101,11 @@ interface MediaAudioBridge {
         copyAudioDirectly: Boolean,
         audioDelayMs: Int = 0,
     ): ByteArray? = null
+
+    fun prewarm(virtualPath: String) {
+        val info = inspect(virtualPath) ?: return
+        if (info.videoTrack != null) {
+            getSegments(virtualPath)
+        }
+    }
 }

@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegPcmBridge
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.lang.ref.WeakReference
@@ -34,7 +35,11 @@ import kotlin.math.roundToLong
  * offset memoization, and background segment prefetch so remote playback matches local hub responsiveness.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class RemoteMediaBridge {
+internal class RemoteMediaBridge(
+    cacheDir: File? = null,
+) {
+
+    private val probeCache = MediaProbeCache(cacheDir, scope = "remote")
 
     private val codecInfos by lazy {
         runCatching { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }.getOrDefault(emptyArray())
@@ -536,6 +541,7 @@ internal class RemoteMediaBridge {
         val meta = session.stat(filePath) ?: return null
         if (meta.isDirectory) return null
         val key = metaCacheKey(deviceId, filePath, meta)
+        val probePath = "$deviceId|$filePath"
         val ext = filePath.substringAfterLast('.', "").lowercase(Locale.US)
         val externalSubs = findExternalSubtitles(session, filePath)
         synchronized(cacheLock) {
@@ -543,6 +549,11 @@ internal class RemoteMediaBridge {
                 val embedded = cached.subtitles.filter { !it.isExternal }
                 return cached.copy(subtitles = externalSubs + embedded)
             }
+        }
+        probeCache.getInspect(probePath, meta.size, meta.lastModified)?.let { diskCached ->
+            synchronized(cacheLock) { inspectCache[key] = diskCached }
+            val embedded = diskCached.subtitles.filter { !it.isExternal }
+            return diskCached.copy(subtitles = externalSubs + embedded)
         }
 
         val blockCache = getOrCreateBlockCache(deviceId, session, filePath, meta)
@@ -657,6 +668,7 @@ internal class RemoteMediaBridge {
                 containerExt = ext,
             )
             synchronized(cacheLock) { inspectCache[key] = result }
+            probeCache.putInspect(probePath, meta.size, meta.lastModified, result)
             return result
         }
 
@@ -688,6 +700,7 @@ internal class RemoteMediaBridge {
                 containerExt = ext,
             )
             synchronized(cacheLock) { inspectCache[key] = result }
+            probeCache.putInspect(probePath, meta.size, meta.lastModified, result)
             return result
         }
 
@@ -699,6 +712,7 @@ internal class RemoteMediaBridge {
         }
         if (finalRes != null) {
             synchronized(cacheLock) { inspectCache[key] = finalRes }
+            probeCache.putInspect(probePath, meta.size, meta.lastModified, finalRes)
         }
         return finalRes
     }
@@ -723,8 +737,13 @@ internal class RemoteMediaBridge {
         val meta = session.stat(filePath) ?: return emptyList()
         if (meta.isDirectory) return emptyList()
         val key = metaCacheKey(deviceId, filePath, meta)
+        val probePath = "$deviceId|$filePath"
         synchronized(cacheLock) {
             segmentCache[key]?.let { return it }
+        }
+        probeCache.getSegments(probePath, meta.size, meta.lastModified)?.let { diskSegs ->
+            synchronized(cacheLock) { segmentCache[key] = diskSegs }
+            return diskSegs
         }
         val inspectRes = inspect(deviceId, session, filePath) ?: return emptyList()
         val mkv = loadOrGetMkvMeta(deviceId, session, filePath, meta)
@@ -749,6 +768,7 @@ internal class RemoteMediaBridge {
         }
         val nonEmpty = built.ifEmpty { MediaSegmentIndex.uniform(inspectRes.durationMs.coerceAtLeast(4000L)) }
         synchronized(cacheLock) { segmentCache[key] = nonEmpty }
+        probeCache.putSegments(probePath, meta.size, meta.lastModified, nonEmpty)
         return nonEmpty
     }
 

@@ -10,6 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.7] - 2026-12-17
+
+**Build `#25`** — Persistent server-side media probe & segment caching and background container cue pre-warming for instant playback startup and zero-stall seeking.
+
+### Added
+- **Persistent Media Probe & Segment Caching (`MediaProbeCache`, `AndroidMediaAudioBridge`, `JellyfinMediaEngine`, `RemoteMediaBridge`, `LocalHttpServer`):**
+  - Added a two-tier cache (`128`-entry in-memory LRU + atomic disk JSON files in `cacheDir/servy_media_cache/`) keyed by `(scope, path, size, lastModified)` for both `MediaInspectResult` track metadata and parsed container cue/segment tables (`MediaSegmentEntry`), automatically keeping dynamic external sibling subtitles fresh and pruning older entries at `512` files / `24 MB`.
+  - Re-opening previously played local or connected-device videos—even after server restarts—returns track metadata, chapters, and seek segment maps with 0 ms probe delay, while any file size or modification-time update invalidates stale entries automatically.
+- **Background Container Cue Pre-Warming (`LocalHttpServer`, `MediaAudioBridge`):**
+  - Added a bounded 2-thread low-priority `mediaPrewarmExecutor` that pre-parses container tracks and cue/cluster seek tables in the background right after directory listings (`/api/files`), media info requests (`/api/media-info`), and direct-play opens (`/api/playback-info`) so sparse MKVs and non-faststart MP4s seek immediately without first-access stalls.
+
+---
+
 ## [1.2.6] - 2026-12-17
 
 **Build `#24`** — Socket stream buffer pooling, persistent JPEG thumbnail caching across restarts, directory metadata caching, and paginated/incremental large-folder browsing.

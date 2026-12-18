@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegPcmBridge
 import com.example.storage.VirtualStorage
+import java.io.File
 import java.io.FileInputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -18,11 +19,14 @@ import java.util.Locale
 @androidx.annotation.OptIn(UnstableApi::class)
 class AndroidMediaAudioBridge(
     private val storage: VirtualStorage,
+    cacheDir: File? = null,
 ) : MediaAudioBridge {
 
     private val codecInfos by lazy {
         MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
     }
+
+    private val probeCache = MediaProbeCache(cacheDir, scope = "local")
 
     private val cacheLock = Any()
     private val mkvMetaCache = object : LinkedHashMap<String, MkvContainerMeta>(16, 0.75f, true) {
@@ -41,12 +45,13 @@ class AndroidMediaAudioBridge(
             inspectProvider = ::inspect,
             mkvMetaProvider = ::loadOrGetMkvMeta,
             mp4MetaProvider = ::loadOrGetMp4Meta,
+            probeCache = probeCache,
         )
     }
 
     private fun buildCacheKey(virtualPath: String): String {
         val stat = storage.stat(virtualPath)
-        return "$virtualPath|${stat?.size ?: -1L}"
+        return "$virtualPath|${stat?.size ?: -1L}|${stat?.lastModified ?: -1L}"
     }
 
     private fun getCachedMkvMeta(key: String): MkvContainerMeta? = synchronized(cacheLock) { mkvMetaCache[key] }
@@ -90,7 +95,10 @@ class AndroidMediaAudioBridge(
     }
 
     override fun inspect(virtualPath: String): MediaInspectResult? {
-        val cacheKey = buildCacheKey(virtualPath)
+        val stat = storage.stat(virtualPath)
+        val fileSize = stat?.size ?: -1L
+        val lastModified = stat?.lastModified ?: -1L
+        val cacheKey = "$virtualPath|$fileSize|$lastModified"
         val ext = virtualPath.substringAfterLast('.', "").lowercase(Locale.US)
         val externalSubs = findExternalSubtitles(virtualPath)
         synchronized(cacheLock) {
@@ -98,6 +106,11 @@ class AndroidMediaAudioBridge(
                 val embedded = cached.subtitles.filter { !it.isExternal }
                 return cached.copy(subtitles = externalSubs + embedded)
             }
+        }
+        probeCache.getInspect(virtualPath, fileSize, lastModified)?.let { diskCached ->
+            synchronized(cacheLock) { inspectCache[cacheKey] = diskCached }
+            val embedded = diskCached.subtitles.filter { !it.isExternal }
+            return diskCached.copy(subtitles = externalSubs + embedded)
         }
 
         var mkvMeta: MkvContainerMeta? = getCachedMkvMeta(cacheKey)
@@ -215,6 +228,7 @@ class AndroidMediaAudioBridge(
                 containerExt = ext,
             )
             synchronized(cacheLock) { inspectCache[cacheKey] = result }
+            probeCache.putInspect(virtualPath, fileSize, lastModified, result)
             return result
         }
 
@@ -246,6 +260,7 @@ class AndroidMediaAudioBridge(
                 containerExt = ext,
             )
             synchronized(cacheLock) { inspectCache[cacheKey] = result }
+            probeCache.putInspect(virtualPath, fileSize, lastModified, result)
             return result
         }
 
@@ -257,8 +272,20 @@ class AndroidMediaAudioBridge(
         }
         if (finalRes != null) {
             synchronized(cacheLock) { inspectCache[cacheKey] = finalRes }
+            probeCache.putInspect(virtualPath, fileSize, lastModified, finalRes)
         }
         return finalRes
+    }
+
+    override fun prewarm(virtualPath: String) {
+        val stat = storage.stat(virtualPath)
+        if (stat != null && probeCache.hasComplete(virtualPath, stat.size, stat.lastModified)) {
+            return
+        }
+        val info = inspect(virtualPath) ?: return
+        if (info.videoTrack != null) {
+            getSegments(virtualPath)
+        }
     }
 
     override fun planPlayback(virtualPath: String, caps: ClientPlaybackCaps): Pair<MediaInspectResult, PlaybackPlan>? {

@@ -12,12 +12,14 @@ import com.example.server.MediaAudioBridge
 import com.example.server.MediaAudioTrackInfo
 import com.example.server.MediaChapterInfo
 import com.example.server.MediaInspectResult
+import com.example.server.MediaProbeCache
 import com.example.server.MediaSegmentEntry
 import com.example.server.MediaSegmentIndex
 import com.example.server.MediaSubtitleTrackInfo
 import com.example.server.MediaVideoTrackInfo
 import com.example.server.MkvCuePoint
 import com.example.server.PlaybackMode
+import com.example.server.PlaybackPlan
 import com.example.server.PlaybackPlanner
 import com.example.server.ServerConfig
 import com.example.server.WebDashboardHtml
@@ -43,6 +45,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipInputStream
 import javax.net.ssl.HostnameVerifier
@@ -4716,7 +4719,260 @@ class SteelDropServerTest {
             server2.close()
         }
     }
+
+    @Test
+    fun `media probe cache persists inspect and cue segments across restarts, invalidates on mtime change, and prewarms videos on folder browse`() {
+        val probeCacheDir = tempFolder.newFolder("media_probe_cache")
+        val directCache1 = MediaProbeCache(probeCacheDir, scope = "unit")
+
+        val videoPrivate = byteArrayOf(0x01, 0x64, 0x00, 0x28, 0xFF.toByte())
+        val stripBytes = byteArrayOf(0x00, 0x00, 0x01)
+        val audioPrivate = byteArrayOf(0x11, 0x90.toByte())
+        val sampleInspect = MediaInspectResult(
+            durationMs = 5_400_000L,
+            width = 1920,
+            height = 1080,
+            containerExt = "mkv",
+            videoTrack = MediaVideoTrackInfo(
+                trackNumber = 1L,
+                extractorIndex = 0,
+                codecId = "V_MPEG4/ISO/AVC",
+                mimeType = "video/avc",
+                codecLabel = "H.264",
+                rfcCodec = "avc1.640028",
+                width = 1920,
+                height = 1080,
+                fps = 23.976,
+                bitDepth = 8,
+                codecPrivate = videoPrivate,
+                headerStripBytes = stripBytes,
+            ),
+            audioTracks = listOf(
+                MediaAudioTrackInfo(
+                    index = 1,
+                    trackNumber = 2L,
+                    mimeType = "audio/ac3",
+                    codecLabel = "AC-3",
+                    codecId = "A_AC3",
+                    channels = 6,
+                    sampleRate = 48000,
+                    language = "eng",
+                    name = "English 5.1",
+                    browserNative = false,
+                    serverDecodable = true,
+                    codecPrivate = audioPrivate,
+                ),
+            ),
+            subtitles = listOf(
+                MediaSubtitleTrackInfo(
+                    id = "mkv:3",
+                    label = "English · SRT",
+                    language = "eng",
+                    format = "SRT",
+                    isExternal = false,
+                    trackNumber = 3L,
+                ),
+                MediaSubtitleTrackInfo(
+                    id = "ext:/Movies/epic.en.srt",
+                    label = "External",
+                    language = "en",
+                    format = "SRT",
+                    isExternal = true,
+                    path = "/Movies/epic.en.srt",
+                ),
+            ),
+            chapters = listOf(
+                MediaChapterInfo("Prologue", 0.0),
+                MediaChapterInfo("Climax", 4120.25),
+            ),
+        )
+        val sampleSegments = listOf(
+            MediaSegmentEntry(index = 0, startUs = 0L, endUs = 4_000_000L, clusterOffsetInSegment = 4096L),
+            MediaSegmentEntry(index = 1, startUs = 4_000_000L, endUs = 8_500_000L, clusterOffsetInSegment = 98304L),
+        )
+
+        // 1. Direct MediaProbeCache L2 persistence round-trip + external subtitle stripping + key invalidation
+        directCache1.putInspect("/Movies/epic.mkv", 1_000_000L, 1_700_000_000_000L, sampleInspect)
+        directCache1.putSegments("/Movies/epic.mkv", 1_000_000L, 1_700_000_000_000L, sampleSegments)
+
+        val directCache2 = MediaProbeCache(probeCacheDir, scope = "unit")
+        assertTrue(directCache2.hasComplete("/Movies/epic.mkv", 1_000_000L, 1_700_000_000_000L))
+        val loadedInspect = directCache2.getInspect("/Movies/epic.mkv", 1_000_000L, 1_700_000_000_000L)
+        assertNotNull(loadedInspect)
+        assertEquals(5_400_000L, loadedInspect!!.durationMs)
+        assertEquals("mkv", loadedInspect.containerExt)
+        assertEquals(1, loadedInspect.subtitles.size) // external subtitle stripped so dynamic files stay fresh
+        assertFalse(loadedInspect.subtitles[0].isExternal)
+        assertArrayEquals(videoPrivate, loadedInspect.videoTrack?.codecPrivate)
+        assertArrayEquals(stripBytes, loadedInspect.videoTrack?.headerStripBytes)
+        assertArrayEquals(audioPrivate, loadedInspect.audioTracks[0].codecPrivate)
+        assertEquals(2, loadedInspect.chapters.size)
+        assertEquals("Climax", loadedInspect.chapters[1].title)
+
+        val loadedSegs = directCache2.getSegments("/Movies/epic.mkv", 1_000_000L, 1_700_000_000_000L)
+        assertEquals(2, loadedSegs?.size)
+        assertEquals(98304L, loadedSegs?.get(1)?.clusterOffsetInSegment)
+
+        // Size or lastModified mutation must miss cleanly
+        assertEquals(null, directCache2.getInspect("/Movies/epic.mkv", 1_000_001L, 1_700_000_000_000L))
+        assertEquals(null, directCache2.getSegments("/Movies/epic.mkv", 1_000_000L, 1_700_000_005_000L))
+
+        // 2. End-to-end LocalHttpServer background pre-warm on directory browse + 0-probe restart reuse
+        val shareDir = tempFolder.newFolder("media_share")
+        val moviesDir = File(shareDir, "Movies").apply { mkdirs() }
+        val mkvFile = File(moviesDir, "epic.mkv").apply {
+            writeBytes(ByteArray(2048) { (it % 251).toByte() })
+        }
+        val origMtime = mkvFile.lastModified()
+        val mount = StorageMount(id = "m1", name = "Media", rootDir = shareDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val serverCacheDir = tempFolder.newFolder("srv_media_cache")
+
+        val inspectCalls1 = AtomicInteger(0)
+        val planCalls1 = AtomicInteger(0)
+        val segCalls1 = AtomicInteger(0)
+        val prewarmDone = CountDownLatch(1)
+
+        val bridge1 = object : MediaAudioBridge {
+            override fun inspect(virtualPath: String): MediaInspectResult? {
+                if (!virtualPath.endsWith("epic.mkv")) return null
+                inspectCalls1.incrementAndGet()
+                return sampleInspect.copy(subtitles = listOf(sampleInspect.subtitles[0]))
+            }
+
+            override fun streamAudioAsWav(
+                virtualPath: String,
+                trackIndex: Int?,
+                startSeconds: Double,
+                output: java.io.OutputStream,
+                trackNumber: Long?,
+                audioOrdinal: Int?,
+            ): Boolean = false
+
+            override fun planPlayback(virtualPath: String, caps: ClientPlaybackCaps): Pair<MediaInspectResult, PlaybackPlan>? {
+                if (!virtualPath.endsWith("epic.mkv")) return null
+                planCalls1.incrementAndGet()
+                return sampleInspect to PlaybackPlanner.decide(sampleInspect, "mkv", caps)
+            }
+
+            override fun getSegments(virtualPath: String): List<MediaSegmentEntry> {
+                if (!virtualPath.endsWith("epic.mkv")) return emptyList()
+                segCalls1.incrementAndGet()
+                prewarmDone.countDown()
+                return sampleSegments
+            }
+        }
+
+        val server1 = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false),
+            storage = storage,
+            canWriteProvider = { false },
+            mediaAudioBridge = bridge1,
+            cacheDir = serverCacheDir,
+        )
+        server1.start()
+        try {
+            val port1 = server1.actualPort
+            val listConn = URL("http://127.0.0.1:$port1/api/files?path=%2FMovies").openConnection() as HttpURLConnection
+            assertEquals(200, listConn.responseCode)
+            listConn.inputStream.readBytes()
+            listConn.disconnect()
+
+            // Wait for background prewarm thread to inspect + cache container segments
+            assertTrue("Background cue pre-warming must complete after /api/files", prewarmDone.await(5, TimeUnit.SECONDS))
+            val probeDir = File(serverCacheDir, "servy_media_cache")
+            // Give disk write thread a brief moment to flush JSON file
+            var persisted = false
+            val deadline = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadline) {
+                if ((probeDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.size ?: 0) >= 1) {
+                    persisted = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Persisted media probe cache file should be written to servy_media_cache/", persisted)
+            assertTrue(inspectCalls1.get() >= 1)
+            assertTrue(segCalls1.get() >= 1)
+        } finally {
+            server1.close()
+        }
+
+        // 3. Restart server with empty RAM cache and assert 0-ms probe reuse on /api/media-info and /api/playback-info
+        val inspectCalls2 = AtomicInteger(0)
+        val planCalls2 = AtomicInteger(0)
+        val segCalls2 = AtomicInteger(0)
+        val bridge2 = object : MediaAudioBridge {
+            override fun inspect(virtualPath: String): MediaInspectResult? {
+                inspectCalls2.incrementAndGet()
+                return sampleInspect
+            }
+
+            override fun streamAudioAsWav(
+                virtualPath: String,
+                trackIndex: Int?,
+                startSeconds: Double,
+                output: java.io.OutputStream,
+                trackNumber: Long?,
+                audioOrdinal: Int?,
+            ): Boolean = false
+
+            override fun planPlayback(virtualPath: String, caps: ClientPlaybackCaps): Pair<MediaInspectResult, PlaybackPlan>? {
+                planCalls2.incrementAndGet()
+                return sampleInspect to PlaybackPlanner.decide(sampleInspect, "mkv", caps)
+            }
+
+            override fun getSegments(virtualPath: String): List<MediaSegmentEntry> {
+                segCalls2.incrementAndGet()
+                return sampleSegments
+            }
+        }
+
+        val server2 = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false),
+            storage = storage,
+            canWriteProvider = { false },
+            mediaAudioBridge = bridge2,
+            cacheDir = serverCacheDir,
+        )
+        server2.start()
+        try {
+            val port2 = server2.actualPort
+            val infoConn = URL("http://127.0.0.1:$port2/api/media-info?path=%2FMovies%2Fepic.mkv").openConnection() as HttpURLConnection
+            assertEquals(200, infoConn.responseCode)
+            val infoJson = MiniJson.parseObject(infoConn.inputStream.bufferedReader().readText())
+            infoConn.disconnect()
+            assertEquals(5_400_000L, (infoJson["durationMs"] as Number).toLong())
+            assertEquals("H.264", infoJson["videoCodec"])
+            assertEquals(1, (infoJson["audioTracks"] as List<*>).size)
+
+            val playConn = URL("http://127.0.0.1:$port2/api/playback-info?path=%2FMovies%2Fepic.mkv&mse=1&avc=1").openConnection() as HttpURLConnection
+            assertEquals(200, playConn.responseCode)
+            val playJson = MiniJson.parseObject(playConn.inputStream.bufferedReader().readText())
+            playConn.disconnect()
+            assertEquals("Remux", playJson["mode"])
+            val segStarts = playJson["segStartsSec"] as List<*>
+            assertEquals(2, segStarts.size)
+            assertEquals(0.0, (segStarts[0] as Number).toDouble(), 0.001)
+            assertEquals(4.0, (segStarts[1] as Number).toDouble(), 0.001)
+            assertEquals("Persistent cache hit must skip inspect()", 0, inspectCalls2.get())
+            assertEquals("Persistent cache hit must skip planPlayback()", 0, planCalls2.get())
+            assertEquals("Persistent cache hit must skip getSegments()", 0, segCalls2.get())
+
+            // 4. Touching file lastModified (same size) must invalidate cache cleanly and trigger re-probe
+            assertTrue(mkvFile.setLastModified(origMtime + 5_000L))
+            val stalePlayConn = URL("http://127.0.0.1:$port2/api/playback-info?path=%2FMovies%2Fepic.mkv&mse=1&avc=1").openConnection() as HttpURLConnection
+            assertEquals(200, stalePlayConn.responseCode)
+            stalePlayConn.inputStream.readBytes()
+            stalePlayConn.disconnect()
+            assertTrue("Modified file mtime must bypass stale probe cache", planCalls2.get() >= 1)
+            assertTrue("Modified file mtime must bypass stale segment cache", segCalls2.get() >= 1)
+        } finally {
+            server2.close()
+        }
+    }
 }
+
 
 
 
