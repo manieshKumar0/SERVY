@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -50,6 +52,8 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -120,6 +125,7 @@ fun ActivityScreen(
     selectedDetailSection: ActivityDetailSection? = null,
     onOpenDetailSection: (ActivityDetailSection) -> Unit = {},
     onSelectDetailSection: (ActivityDetailSection) -> Unit = {},
+    onSendFilesToDevice: (deviceId: String, targetPath: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -317,6 +323,9 @@ fun ActivityScreen(
                             deviceEvents = deviceEvents,
                             onToggleExpand = {
                                 expandedDeviceIds[device.id] = !isExpanded
+                            },
+                            onSendFiles = { targetPath ->
+                                onSendFilesToDevice(device.id, targetPath)
                             },
                         )
                     }
@@ -680,6 +689,7 @@ private fun DeviceTelemetryCard(
     expanded: Boolean,
     deviceEvents: List<DeviceTimelineEvent>,
     onToggleExpand: () -> Unit,
+    onSendFiles: (targetPath: String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val isDark = LocalServyDarkTheme.current
@@ -699,6 +709,73 @@ private fun DeviceTelemetryCard(
     }
 
     val activeOrLastFolders = if (device.online) device.roots else device.lastRoots
+    val writableFolders = if (!isPhone && device.online) device.writableRoots else emptyList()
+    var showDestinationPicker by remember(device.id) { mutableStateOf(false) }
+
+    if (showDestinationPicker && writableFolders.size > 1) {
+        AlertDialog(
+            onDismissRequest = { showDestinationPicker = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.device_pick_folder_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.device_pick_folder_subtitle, device.name),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    writableFolders.forEach { folderName ->
+                        Surface(
+                            onClick = {
+                                showDestinationPicker = false
+                                onSendFiles("/$folderName")
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("pick_dest_${device.id}_$folderName"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = folderName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDestinationPicker = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
     val shareFraction = if (maxDeviceBytes > 0L && device.totalBytesShared > 0L) {
         (device.totalBytesShared.toFloat() / maxDeviceBytes.toFloat()).coerceIn(0.04f, 1f)
     } else {
@@ -915,6 +992,34 @@ private fun DeviceTelemetryCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                if (writableFolders.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (writableFolders.size == 1) {
+                                onSendFiles("/${writableFolders.first()}")
+                            } else {
+                                showDestinationPicker = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("send_to_device_${device.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.UploadFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${stringResource(R.string.device_send_files)} to ${device.name}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 

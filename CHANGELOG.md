@@ -10,6 +10,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.9] - 2026-12-18
+
+**Build `#27`** — Cross-device "Continue Watching" video resume timestamps, file-card progress bars, and last-30-second "Next Episode" overlay with auto-next queueing.
+
+### Added
+- **Cross-Device Playback Progress Sync (`PlaybackProgressStore`, `LocalHttpServer`, `ServerService`):**
+  - Added disk-backed `PlaybackProgressStore` (`filesDir/servy_playback_progress.json`, 200-entry LRU cap with atomic temp-file writes) keyed strictly by `(deviceId, path, fileSize)` so replaced or re-encoded files never inherit stale seek offsets.
+  - Added authenticated, same-origin protected `GET`, `POST`, and `DELETE` `/api/playback-progress` and `/api/d/<id>/playback-progress` endpoints with automatic cleanup on playback completion (`>= 95%` or last `15s`) and device removal.
+- **Continue Watching Strip & Auto-Next Episode Queue (`WebDashboardHtml`):**
+  - Added a **Continue Watching** horizontal strip at the top of the **Video** filter with resume timestamp, duration, relative recency, amber progress fill, one-click resume across folders (with background sibling episode queue hydration), and remove buttons, plus inline progress bars on Grid and List video items.
+  - Added automatic resume at the saved timestamp with a quick **From 0:00** restart pill, throttled + `keepalive` progress sync (`pause`, `seeked`, `modalClose`, `beforeunload`), Private Mode opt-out, and a last-30-second **Up Next** overlay (`Play Now`, countdown, `Cancel`, and dismiss) synced with the **Auto-Play Next** queue.
+
+---
+
+## [1.2.8] - 2026-12-18
+
+**Build `#26`** — Bi-directional file uploads & folder creation for connected `+ Add Device` hub peers (from any browser or Android) and multi-select batch downloads in the web dashboard.
+
+### Added
+- **Bi-Directional Uploads to Connected Hub Devices (`DeviceHubRegistry`, `WebSocketTransport`, `LocalHttpServer`, `WebDashboardHtml`, `ServerService`, `ActivityScreen`):**
+  - Connected browser hosts (`+ Add Device`) can opt into **Allow uploads to my shared folders** (`readwrite` File System Access permission with automatic fallback to `read` when read-only or unsupported) and advertise explicit `writableRoots` independently of the phone's own Read-Only setting.
+  - Added binary chunked upload and folder-creation RPCs (`mkdir`, `write_init`, binary `write_chunk` across multi-lane WebSockets, `write_finish`, `write_abort`) plus `/api/d/<id>/mkdir`, `/api/d/<id>/upload`, `/api/d/<id>/upload/init`, `/api/d/<id>/upload/chunk`, `/api/d/<id>/upload/finish`, and `/api/d/<id>/upload/abort` endpoints.
+  - Added **Send Files** (with writable root folder picker and document multi-select) directly inside the Android **Activity** tab's device telemetry card to push files straight from the phone into a connected laptop's shared folder.
+- **Multi-Select Batch Operations (`LocalHttpServer`, `WebDashboardHtml`):**
+  - Added selection checkboxes on every file and folder card/row in both **Grid** and **List** views, supporting **Select All**, **Invert**, **Clear**, Shift+click range selection, `Ctrl/Cmd+A`, and `Esc`.
+  - Added `#batchActionBar` with **Download Selected (ZIP)** (`POST /api/zip` and `POST /api/d/<id>/zip` with collision-safe entry names and validation) and **Download Individual Files** (recursive subfolder expansion, 2-worker disk folder saving or paced fallback downloads), using themed in-app confirmation modals with zero native browser dialogs.
+
+---
+
 ## [1.2.7] - 2026-12-17
 
 **Build `#25`** — Persistent server-side media probe & segment caching and background container cue pre-warming for instant playback startup and zero-stall seeking.

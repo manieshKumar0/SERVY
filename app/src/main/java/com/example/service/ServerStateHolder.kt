@@ -5,8 +5,11 @@ import com.example.network.NetworkAddressInfo
 import com.example.network.NetworkUtils
 import com.example.server.HubTelemetrySnapshot
 import com.example.server.TransferActivity
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -55,6 +58,15 @@ data class ServerRuntimeState(
 object ServerStateHolder {
     private val _state = MutableStateFlow(ServerRuntimeState())
     val state: StateFlow<ServerRuntimeState> = _state.asStateFlow()
+
+    private val _userMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val userMessages: SharedFlow<String> = _userMessages.asSharedFlow()
+
+    fun postUserMessage(message: String) {
+        if (message.isNotBlank()) {
+            _userMessages.tryEmit(message)
+        }
+    }
 
     fun update(block: (ServerRuntimeState) -> ServerRuntimeState) {
         _state.update(block)

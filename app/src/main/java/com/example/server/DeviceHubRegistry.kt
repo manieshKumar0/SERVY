@@ -26,6 +26,7 @@ data class DeviceTabSnapshot(
     val sessionCount: Int = 0,
     val totalOnlineMs: Long = 0L,
     val connectedAtMs: Long = 0L,
+    val writableRoots: List<String> = emptyList(),
 )
 
 data class DeviceTimelineEvent(
@@ -87,8 +88,41 @@ interface RemoteHostSession : Closeable {
     ): Pair<Int, java.util.concurrent.CompletableFuture<ByteArray?>> = -1 to readRangeAsync(virtualPath, start, endInclusive, urgent)
     fun cancelReadRequests(reqIds: List<Int>) {}
     fun sendP2pOffer(offerSdp: String): String? = null
+    fun writableRoots(): List<String> = emptyList()
+    fun canWritePath(virtualPath: String): Boolean {
+        val roots = writableRoots()
+        if (roots.isEmpty()) return false
+        val clean = virtualPath.trim()
+        if (!clean.startsWith("/") || clean == "/") return false
+        val firstSeg = clean.removePrefix("/").substringBefore('/')
+        return firstSeg.isNotEmpty() && roots.contains(firstSeg)
+    }
+    fun createDirectory(parentVirtualPath: String, name: String): Result<RemoteFileMeta> =
+        Result.failure(UnsupportedOperationException("Remote host is read-only"))
+    fun initWrite(
+        parentVirtualPath: String,
+        fileName: String,
+        totalSize: Long,
+        lastModified: Long = 0L,
+    ): Result<RemoteWriteInit> =
+        Result.failure(UnsupportedOperationException("Remote host is read-only"))
+    fun writeChunk(
+        writeId: String,
+        offset: Long,
+        bytes: ByteArray,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Remote host is read-only"))
+    fun finishWrite(writeId: String): Result<RemoteFileMeta> =
+        Result.failure(UnsupportedOperationException("Remote host is read-only"))
+    fun abortWrite(writeId: String) {}
     fun ping(): Boolean
 }
+
+data class RemoteWriteInit(
+    val writeId: String,
+    val targetPath: String,
+    val chunkSize: Int = 4 * 1024 * 1024,
+)
 
 data class RemoteFileMeta(
     val name: String,
@@ -130,6 +164,7 @@ class DeviceHubRegistry(
         @Volatile var totalOnlineMs: Long = 0L,
         @Volatile var currentSessionStartedAtMs: Long = 0L,
         @Volatile var sessionBytesAccumulator: Long = 0L,
+        @Volatile var writableRoots: List<String> = emptyList(),
     )
 
     private class ClientPeerEntry(
@@ -594,6 +629,7 @@ class DeviceHubRegistry(
         session: RemoteHostSession,
         hostIp: String = "",
         userAgentHint: String = "",
+        writableRoots: List<String> = emptyList(),
     ): AttachResult {
         if (deviceId == PHONE_DEVICE_ID || !isValidDeviceId(deviceId)) {
             return AttachResult.Err(4004, "Unknown device")
@@ -602,6 +638,7 @@ class DeviceHubRegistry(
         val candidateHash = sha256Hex(hostSecret)
         val now = System.currentTimeMillis()
         val cleanRoots = sanitizeRoots(roots)
+        val cleanWritable = sanitizeRoots(writableRoots).filter { cleanRoots.contains(it) }
         val cleanIp = hostIp.trim()
         val cleanUa = userAgentHint.trim().take(48)
         synchronized(entry) {
@@ -613,6 +650,7 @@ class DeviceHubRegistry(
             }
             entry.activeSession = session
             entry.roots = cleanRoots
+            entry.writableRoots = cleanWritable
             if (cleanRoots.isNotEmpty()) entry.lastRoots = cleanRoots
             entry.lastSeenAtMs = now
             entry.currentSessionStartedAtMs = now
@@ -639,13 +677,20 @@ class DeviceHubRegistry(
         return AttachResult.Ok
     }
 
-    fun updateHostRoots(deviceId: String, session: RemoteHostSession, roots: List<String>) {
+    fun updateHostRoots(
+        deviceId: String,
+        session: RemoteHostSession,
+        roots: List<String>,
+        writableRoots: List<String> = emptyList(),
+    ) {
         val entry = entries[deviceId] ?: return
         val cleanRoots = sanitizeRoots(roots)
+        val cleanWritable = sanitizeRoots(writableRoots).filter { cleanRoots.contains(it) }
         val changed = synchronized(entry) {
             if (entry.activeSession !== session) return
-            val diff = entry.roots != cleanRoots
+            val diff = entry.roots != cleanRoots || entry.writableRoots != cleanWritable
             entry.roots = cleanRoots
+            entry.writableRoots = cleanWritable
             if (cleanRoots.isNotEmpty()) entry.lastRoots = cleanRoots
             entry.lastSeenAtMs = System.currentTimeMillis()
             diff
@@ -681,6 +726,7 @@ class DeviceHubRegistry(
             entry.activeSession = null
             if (entry.roots.isNotEmpty()) entry.lastRoots = entry.roots
             entry.roots = emptyList()
+            entry.writableRoots = emptyList()
             if (entry.currentSessionStartedAtMs > 0L) {
                 sessionDur = (now - entry.currentSessionStartedAtMs).coerceAtLeast(0L)
                 entry.totalOnlineMs += sessionDur
@@ -722,6 +768,7 @@ class DeviceHubRegistry(
                     entry.activeSession = null
                     if (entry.roots.isNotEmpty()) entry.lastRoots = entry.roots
                     entry.roots = emptyList()
+                    entry.writableRoots = emptyList()
                     val dur = if (entry.currentSessionStartedAtMs > 0L) (now - entry.currentSessionStartedAtMs).coerceAtLeast(0L) else 0L
                     entry.totalOnlineMs += dur
                     val bytes = entry.sessionBytesAccumulator
@@ -810,7 +857,8 @@ class DeviceHubRegistry(
         clientLabel: String = "",
     ) {
         val now = System.currentTimeMillis()
-        val isUploadToPhone = action.equals("Upload", ignoreCase = true)
+        val isUploadAction = action.equals("Upload", ignoreCase = true)
+        val isUploadToPhone = isUploadAction && sourceDeviceId == PHONE_DEVICE_ID
         val sourceName = getDeviceDisplayName(sourceDeviceId)
 
         if (isUploadToPhone) {
@@ -827,6 +875,10 @@ class DeviceHubRegistry(
         } else {
             entries[sourceDeviceId]?.let { entry ->
                 synchronized(entry) {
+                    if (isUploadAction && bytes > 0L) {
+                        entry.totalBytesShared += bytes
+                        entry.sessionBytesAccumulator += bytes
+                    }
                     entry.totalTransfersCount++
                     entry.lastSeenAtMs = now
                 }
@@ -837,7 +889,7 @@ class DeviceHubRegistry(
             val peer = getOrCreatePeer(clientIp, clientLabel, now)
             synchronized(peer) {
                 if (clientLabel.isNotBlank()) peer.clientLabel = clientLabel
-                if (isUploadToPhone && bytes > 0L) peer.bytesUploaded += bytes
+                if (isUploadAction && bytes > 0L) peer.bytesUploaded += bytes
                 peer.transferCount++
                 peer.lastAction = action
                 peer.lastFileName = fileName
@@ -1046,6 +1098,7 @@ class DeviceHubRegistry(
             sessionCount = e.sessionCount,
             totalOnlineMs = e.totalOnlineMs + liveSessionMs,
             connectedAtMs = if (e.activeSession != null) e.currentSessionStartedAtMs else 0L,
+            writableRoots = if (e.activeSession != null) e.writableRoots else emptyList(),
         )
     }
 

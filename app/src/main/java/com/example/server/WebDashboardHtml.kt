@@ -259,11 +259,40 @@ button {
   cursor: pointer;
 }
 .card:hover { border-color: var(--s400); background: var(--s100); }
+.card.selected { border-color: var(--s700); background: var(--s100); box-shadow: inset 0 0 0 1px var(--s500); }
 .card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+}
+.card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sel-check {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1.5px solid var(--s300);
+  background: var(--white);
+  color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.sel-check:hover { border-color: var(--s600); background: var(--s50); }
+.sel-check[aria-checked="true"],
+.card.selected .sel-check,
+.list-row.selected .sel-check {
+  background: var(--s800);
+  border-color: var(--s800);
+  color: var(--s50);
 }
 .dl-btn {
   width: 32px;
@@ -316,9 +345,9 @@ button {
 }
 .list-row {
   display: grid;
-  grid-template-columns: 40px 1fr 90px 38px;
+  grid-template-columns: 32px 40px 1fr 90px 38px;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--s100);
   transition: background 0.12s;
@@ -326,11 +355,171 @@ button {
 }
 .list-row:last-child { border-bottom: none; }
 .list-row:hover { background: var(--s100); }
+.list-row.selected { background: var(--s100); }
 .list-row .icon-box { width: 34px; height: 34px; border-radius: 8px; }
 .list-size { font-size: 12px; color: var(--s500); text-align: right; font-variant-numeric: tabular-nums; }
+.batch-bar {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--s300);
+  background: var(--white);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+.batch-bar-left, .batch-bar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.batch-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--s800);
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cw-strip {
+  margin-bottom: 14px;
+  padding: 12px 14px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--s200);
+  background: var(--white);
+}
+.cw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.cw-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--s800);
+}
+.cw-title-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--vlc);
+  flex-shrink: 0;
+}
+.cw-sub {
+  font-size: 11.5px;
+  color: var(--s500);
+  font-variant-numeric: tabular-nums;
+}
+.cw-row {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scroll-snap-type: x proximity;
+}
+.cw-card {
+  position: relative;
+  flex: 0 0 236px;
+  max-width: 260px;
+  background: var(--s50);
+  border: 1px solid var(--s200);
+  border-radius: 12px;
+  padding: 11px 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+  overflow: hidden;
+  scroll-snap-align: start;
+  transition: border-color 0.14s, background 0.14s;
+}
+.cw-card:hover {
+  border-color: var(--vlc);
+  background: var(--s100);
+}
+.cw-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cw-play-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(252, 163, 17, 0.16);
+  color: #c77700;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme="dark"] .cw-play-pill { color: #ffc266; }
+.cw-remove {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--s500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+.cw-remove:hover { background: var(--s200); color: var(--s800); }
+.cw-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--s800);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-meta {
+  font-size: 11px;
+  color: var(--s500);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.cw-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--s200);
+}
+.cw-fill {
+  height: 100%;
+  background: var(--vlc);
+  transition: width 0.2s;
+}
+.card-prog {
+  height: 3px;
+  border-radius: 99px;
+  background: var(--s200);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.card-prog-fill {
+  height: 100%;
+  background: var(--vlc);
+}
 
 @media (max-width: 640px) {
-  .list-row { grid-template-columns: 36px 1fr 72px 36px; }
+  .list-row { grid-template-columns: 28px 36px 1fr 72px 36px; gap: 8px; padding: 10px 10px; }
   .search-wrap { width: 100%; order: 5; }
 }
 
@@ -663,6 +852,99 @@ button {
   font-size: 11px;
   white-space: nowrap;
 }
+
+.vlc-restart-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(252, 163, 17, 0.22);
+  border: 1px solid rgba(252, 163, 17, 0.45);
+  color: #ffc266;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vlc-restart-pill:hover { background: rgba(252, 163, 17, 0.34); }
+.vlc-next-up {
+  position: absolute;
+  right: 18px;
+  bottom: 92px;
+  z-index: 6;
+  width: min(320px, calc(100% - 36px));
+  background: rgba(16, 19, 24, 0.94);
+  border: 1px solid rgba(252, 163, 17, 0.55);
+  border-radius: 14px;
+  padding: 12px 14px;
+  color: #F8F9FA;
+  box-shadow: 0 14px 36px rgba(0,0,0,0.55);
+  backdrop-filter: blur(10px);
+  transition: bottom 0.2s ease;
+}
+.vlc-player.idle .vlc-next-up { bottom: 26px; }
+.vlc-next-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.vlc-next-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #ffc266;
+  font-variant-numeric: tabular-nums;
+}
+.vlc-next-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: #ADB5BD;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+}
+.vlc-next-close:hover { background: rgba(255,255,255,0.12); color: #fff; }
+.vlc-next-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #F8F9FA;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 10px;
+}
+.vlc-next-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vlc-next-play {
+  flex: 1;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--vlc);
+  color: #14171a;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.vlc-next-play:hover { filter: brightness(1.06); }
+.vlc-next-skip {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.12);
+  color: #DEE2E6;
+  font-size: 12px;
+  font-weight: 600;
+}
+.vlc-next-skip:hover { background: rgba(255,255,255,0.2); }
 
 .vlc-center-btn {
   position: absolute;
@@ -1828,12 +2110,15 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
       <div id="filesBody">
         <div class="subbar">
           <nav id="breadcrumbs" class="breadcrumbs"></nav>
-          <div class="pills" id="filterPills">
-            <button class="pill active" data-kind="ALL">All</button>
-            <button class="pill" data-kind="VIDEO">Video</button>
-            <button class="pill" data-kind="AUDIO">Audio</button>
-            <button class="pill" data-kind="IMAGE">Images</button>
-            <button class="pill" data-kind="DOCUMENT">Docs</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="pills" id="filterPills">
+              <button class="pill active" data-kind="ALL">All</button>
+              <button class="pill" data-kind="VIDEO">Video</button>
+              <button class="pill" data-kind="AUDIO">Audio</button>
+              <button class="pill" data-kind="IMAGE">Images</button>
+              <button class="pill" data-kind="DOCUMENT">Docs</button>
+            </div>
+            <button id="quickSelectAllBtn" class="pill hidden" type="button" title="Select all shown items (Ctrl/Cmd+A)">Select All</button>
           </div>
         </div>
 
@@ -1844,6 +2129,27 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
           </div>
           <span id="itemCount" style="font-variant-numeric:tabular-nums;"></span>
         </div>
+
+        <div id="batchActionBar" class="batch-bar hidden" role="region" aria-label="Selected items actions">
+          <div class="batch-bar-left">
+            <span id="batchCountLabel" class="batch-count">0 selected</span>
+            <button id="batchSelectAllBtn" class="btn btn-soft" type="button" style="height:30px;padding:0 10px;font-size:12px;">Select All</button>
+            <button id="batchInvertBtn" class="btn btn-soft" type="button" style="height:30px;padding:0 10px;font-size:12px;">Invert</button>
+            <button id="batchClearBtn" class="btn btn-soft" type="button" style="height:30px;padding:0 10px;font-size:12px;">Clear</button>
+          </div>
+          <div class="batch-bar-right">
+            <button id="batchFilesBtn" class="btn btn-soft" type="button" style="height:32px;padding:0 12px;font-size:12.5px;">Download Individual Files</button>
+            <button id="batchZipBtn" class="btn btn-primary" type="button" style="height:32px;padding:0 12px;font-size:12.5px;">Download Selected (ZIP)</button>
+          </div>
+        </div>
+
+        <section id="continueWatchingSection" class="cw-strip hidden" aria-label="Continue Watching">
+          <div class="cw-head">
+            <span class="cw-title"><span class="cw-title-dot"></span>Continue Watching</span>
+            <span id="cwCountLabel" class="cw-sub"></span>
+          </div>
+          <div id="continueWatchingRow" class="cw-row"></div>
+        </section>
 
         <div id="fileContainer"></div>
         <div id="filePaginationBar" class="pagination-bar hidden">
@@ -2013,7 +2319,7 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
       <div class="settings-group-row">
         <div>
           <div class="settings-label">Private Mode</div>
-          <div class="settings-hint">Do not save transfer history on this browser</div>
+          <div class="settings-hint">Do not save transfer history or watch progress on this browser</div>
         </div>
         <button id="wsPrivateModeSwitch" class="switch-btn" role="switch" aria-checked="false"></button>
       </div>
@@ -2052,6 +2358,7 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
     </div>
     <p id="noticeBody" class="dialog-body"></p>
     <div class="dialog-actions">
+      <button id="noticeCancel" class="btn btn-soft hidden" type="button">Cancel</button>
       <button id="noticeOk" class="btn btn-primary" type="button">OK</button>
     </div>
   </div>
@@ -2143,7 +2450,189 @@ const state = {
   activeDirAbort: null,
   devicePollAbort: null,
   devicePollRunning: false,
+  selectedPaths: new Set(),
+  lastSelectedIdx: -1,
+  progressMap: new Map(),
 };
+
+const PROGRESS_STORAGE_KEY = 'servy_playback_progress_v1';
+
+function progressKey(devId, path, size) {
+  return (devId || 'phone') + '|' + String(path || '/') + '|' + String(Number(size || 0));
+}
+
+function isProgressCompleted(posSec, durSec) {
+  const pos = Number(posSec || 0);
+  const dur = Number(durSec || 0);
+  return dur > 0 && ((pos / dur) >= 0.95 || (dur - pos) <= 15);
+}
+
+function loadLocalProgressCache() {
+  if (state.privateMode) return;
+  try {
+    const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
+    if (!raw) return;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return;
+    for (const r of arr) {
+      if (!r || !r.path || Number(r.positionSec || 0) < 5) continue;
+      if (isProgressCompleted(r.positionSec, r.durationSec)) continue;
+      const devId = r.deviceId || 'phone';
+      const size = Number(r.size || 0);
+      state.progressMap.set(progressKey(devId, r.path, size), {
+        deviceId: devId,
+        path: r.path,
+        size,
+        fileName: r.fileName || r.path.split('/').pop() || 'Video',
+        positionSec: Number(r.positionSec || 0),
+        durationSec: Number(r.durationSec || 0),
+        updatedAtMs: Number(r.updatedAtMs || 0),
+      });
+    }
+  } catch (_) {}
+}
+
+function persistLocalProgressCache() {
+  if (state.privateMode) return;
+  try {
+    const arr = Array.from(state.progressMap.values())
+      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+      .slice(0, 120);
+    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(arr));
+  } catch (_) {}
+}
+
+function getSavedProgressEntry(devId, item) {
+  if (!item || item.isDirectory || !item.path) return null;
+  return state.progressMap.get(progressKey(devId || state.activeDeviceId || 'phone', item.path, item.size)) || null;
+}
+
+function setLocalProgressRecord(record) {
+  if (state.privateMode || !record || !record.path) return;
+  const devId = record.deviceId || 'phone';
+  const size = Number(record.size || 0);
+  const pos = Number(record.positionSec || 0);
+  const dur = Number(record.durationSec || 0);
+  for (const [k, v] of state.progressMap.entries()) {
+    if (v.deviceId === devId && v.path === record.path && (v.size !== size || pos < 5 || isProgressCompleted(pos, dur))) {
+      state.progressMap.delete(k);
+    }
+  }
+  if (pos >= 5 && !isProgressCompleted(pos, dur)) {
+    state.progressMap.set(progressKey(devId, record.path, size), {
+      deviceId: devId,
+      path: record.path,
+      size,
+      fileName: record.fileName || record.path.split('/').pop() || 'Video',
+      positionSec: Math.round(pos * 10) / 10,
+      durationSec: Math.round(dur * 10) / 10,
+      updatedAtMs: Number(record.updatedAtMs || Date.now()),
+    });
+  }
+  persistLocalProgressCache();
+}
+
+function deleteLocalProgressRecord(devId, path, size) {
+  const id = devId || 'phone';
+  for (const [k, v] of state.progressMap.entries()) {
+    if (v.deviceId === id && v.path === path && (size == null || v.size === Number(size))) {
+      state.progressMap.delete(k);
+    }
+  }
+  persistLocalProgressCache();
+}
+
+async function refreshPlaybackProgress(devId) {
+  const targetDev = devId || state.activeDeviceId || 'phone';
+  try {
+    const res = await fetch('/api/playback-progress?deviceId=' + encodeURIComponent(targetDev) + '&limit=40');
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.items)) return;
+    for (const [k, v] of state.progressMap.entries()) {
+      if (v.deviceId === targetDev) state.progressMap.delete(k);
+    }
+    for (const r of data.items) {
+      if (!r || !r.path) continue;
+      setLocalProgressRecord(Object.assign({}, r, { deviceId: r.deviceId || targetDev }));
+    }
+    persistLocalProgressCache();
+    renderContinueWatching();
+    if (state.activeTab === 'files' && state.renderedList && state.renderedList.length) {
+      renderFiles();
+    }
+  } catch (_) {}
+}
+
+function fmtRelativeAgo(tsMs) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - Number(tsMs || 0)) / 1000));
+  if (diffSec < 60) return 'just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return mins + 'm ago';
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs + 'h ago';
+  return Math.floor(hrs / 24) + 'd ago';
+}
+
+function renderContinueWatching() {
+  const sec = el('continueWatchingSection');
+  const row = el('continueWatchingRow');
+  const cnt = el('cwCountLabel');
+  if (!sec || !row) return;
+  const devId = state.activeDeviceId || 'phone';
+  const items = Array.from(state.progressMap.values())
+    .filter(it => it.deviceId === devId && it.positionSec >= 5 && !isProgressCompleted(it.positionSec, it.durationSec))
+    .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+    .slice(0, 12);
+  const showStrip = state.activeTab === 'files' && state.filter === 'VIDEO' && items.length > 0 && !state.privateMode;
+  if (!showStrip) {
+    sec.classList.add('hidden');
+    row.innerHTML = '';
+    return;
+  }
+  if (cnt) cnt.textContent = items.length + (items.length === 1 ? ' video' : ' videos');
+  row.innerHTML = items.map((it, idx) => {
+    const pct = it.durationSec > 0 ? Math.min(98, Math.max(4, Math.round((it.positionSec / it.durationSec) * 100))) : 16;
+    const timeLabel = it.durationSec > 0
+      ? (fmtTime(it.positionSec) + ' / ' + fmtTime(it.durationSec))
+      : ('At ' + fmtTime(it.positionSec));
+    const slashIdx = it.path.lastIndexOf('/');
+    const parentLabel = slashIdx > 0 ? it.path.slice(0, slashIdx) : '';
+    const metaLine = timeLabel + ' · ' + fmtRelativeAgo(it.updatedAtMs) + (parentLabel ? (' · ' + parentLabel) : '');
+    return '<div class="cw-card" data-cw-idx="' + idx + '" title="' + escHtml(it.path) + '">' +
+      '<div class="cw-card-top">' +
+        '<span class="cw-play-pill"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>Resume ' + fmtTime(it.positionSec) + '</span>' +
+        '<button type="button" class="cw-remove" data-cw-rm="' + idx + '" title="Remove from Continue Watching" aria-label="Remove from Continue Watching">&times;</button>' +
+      '</div>' +
+      '<div class="cw-name">' + escHtml(it.fileName) + '</div>' +
+      '<div class="cw-meta">' + escHtml(metaLine) + '</div>' +
+      '<div class="cw-track"><div class="cw-fill" style="width:' + pct + '%;"></div></div>' +
+    '</div>';
+  }).join('');
+  sec.classList.remove('hidden');
+
+  row.querySelectorAll('[data-cw-rm]').forEach(btn => {
+    btn.onclick = ev => {
+      ev.stopPropagation();
+      const target = items[Number(btn.dataset.cwRm)];
+      if (!target) return;
+      deleteLocalProgressRecord(target.deviceId, target.path, target.size);
+      renderContinueWatching();
+      renderFiles();
+      fetch('/api/playback-progress?deviceId=' + encodeURIComponent(target.deviceId) + '&path=' + encodeURIComponent(target.path) + '&size=' + target.size, {
+        method: 'DELETE'
+      }).catch(() => {});
+    };
+  });
+  row.querySelectorAll('[data-cw-idx]').forEach(card => {
+    card.onclick = () => {
+      const target = items[Number(card.dataset.cwIdx)];
+      if (target) openVideoFromContinueWatching(target);
+    };
+  });
+}
+
+loadLocalProgressCache();
 
 function apiUrl(endpoint, devId) {
   const id = devId || state.activeDeviceId || 'phone';
@@ -2319,10 +2808,15 @@ el('wsPrivateModeSwitch').onclick = () => {
   if (state.privateMode) {
     localStorage.setItem('servy_private_mode', 'true');
     localStorage.removeItem('servy_transfer_history');
+    localStorage.removeItem(PROGRESS_STORAGE_KEY);
     state.history = [];
+    state.progressMap.clear();
+    renderContinueWatching();
+    renderFiles();
     if (typeof renderTransfersPage === 'function') renderTransfersPage(true);
   } else {
     localStorage.removeItem('servy_private_mode');
+    refreshPlaybackProgress(state.activeDeviceId || 'phone');
   }
   syncWebSettingsUi();
 };
@@ -2412,6 +2906,7 @@ async function init() {
     }
     renderDeviceTabsBar();
     loadDir(route.path || '/');
+    refreshPlaybackProgress(state.activeDeviceId || 'phone');
     startDevicePollLoop();
     renderTransfersPage(true);
     maybeShowDirectRouteHint();
@@ -2439,19 +2934,25 @@ function syncHeaderActionButtons() {
   const isRemoteDev = (state.activeDeviceId || 'phone') !== 'phone';
   const activeDev = getDeviceById(state.activeDeviceId);
   const isRemoteOffline = isRemoteDev && (!activeDev || !activeDev.online);
-  const allowLocalWrite = onFiles && !isRemoteDev && !state.readOnly;
-  const allowFolderDrop = allowLocalWrite && state.canWrite;
+  const allowDeviceWrite = onFiles && !isRemoteOffline && (!isRemoteDev ? !state.readOnly : true);
+  const allowFolderDrop = allowDeviceWrite && state.canWrite;
 
   if (el('uploadBtn')) {
     el('uploadBtn').disabled = !allowFolderDrop;
-    el('uploadBtn').classList.toggle('hidden', !allowLocalWrite);
+    el('uploadBtn').classList.toggle('hidden', !allowDeviceWrite);
   }
   if (el('newFolderBtn')) {
     el('newFolderBtn').disabled = !allowFolderDrop;
-    el('newFolderBtn').classList.toggle('hidden', !allowLocalWrite);
+    el('newFolderBtn').classList.toggle('hidden', !allowDeviceWrite);
   }
   if (el('dropStrip')) {
     el('dropStrip').classList.toggle('hidden', !allowFolderDrop);
+  }
+  if (el('readOnlyBadge')) {
+    const showRo = isRemoteDev
+      ? (!isRemoteOffline && !state.canWrite && (state.path || '/') !== '/')
+      : state.readOnly;
+    el('readOnlyBadge').classList.toggle('hidden', !showRo);
   }
   if (el('viewToggleBtn')) el('viewToggleBtn').classList.toggle('hidden', !onFiles);
   if (el('refreshBtn')) el('refreshBtn').classList.toggle('hidden', !onFiles);
@@ -2527,6 +3028,11 @@ async function loadDir(path, silent = false, forceRefresh = false) {
     state.path = target;
     state.pathByDevice[devId] = target;
     writeHashRoute(devId, target);
+    if (changedDir) {
+      state.selectedPaths.clear();
+      state.lastSelectedIdx = -1;
+      syncBatchToolbar();
+    }
   }
 
   const isRemoteDev = devId !== 'phone';
@@ -2537,6 +3043,9 @@ async function loadDir(path, silent = false, forceRefresh = false) {
     state.totalCount = 0;
     state.hasMore = false;
     state.canWrite = false;
+    state.selectedPaths.clear();
+    state.lastSelectedIdx = -1;
+    syncBatchToolbar();
     updatePaginationBar();
     el('filesBody').classList.add('hidden');
     el('hostLiveBanner').classList.add('hidden');
@@ -2619,7 +3128,7 @@ async function loadDir(path, silent = false, forceRefresh = false) {
   state.hasMore = nextHasMore;
   state.loadedServerFilter = reqFilter;
   state.loadedServerQuery = reqSearch;
-  state.canWrite = !isRemoteDev && !state.readOnly && data.canWrite !== false;
+  state.canWrite = isRemoteDev ? Boolean(data.canWrite) : (!state.readOnly && data.canWrite !== false);
   syncHeaderActionButtons();
   renderBreadcrumbs();
   renderFiles();
@@ -2703,7 +3212,117 @@ function updateZipBtnVisibility() {
   }
 }
 
+const SVG_CHECK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>';
+
+function clearSelection(syncDom = true) {
+  state.selectedPaths.clear();
+  state.lastSelectedIdx = -1;
+  if (syncDom) applySelectionToDom();
+  syncBatchToolbar();
+}
+
+function applySelectionToDom() {
+  const box = el('fileContainer');
+  if (!box) return;
+  box.querySelectorAll('[data-idx]').forEach(node => {
+    const item = state.renderedList[Number(node.dataset.idx)];
+    const on = !!(item && state.selectedPaths.has(item.path));
+    node.classList.toggle('selected', on);
+    const cb = node.querySelector('.sel-check');
+    if (cb) cb.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+
+function getSelectedItems() {
+  if (!state.selectedPaths.size) return [];
+  const byPath = new Map();
+  for (const item of (state.renderedList || [])) {
+    if (state.selectedPaths.has(item.path)) byPath.set(item.path, item);
+  }
+  for (const item of (state.entries || [])) {
+    if (state.selectedPaths.has(item.path) && !byPath.has(item.path)) byPath.set(item.path, item);
+  }
+  return Array.from(byPath.values());
+}
+
+function syncBatchToolbar() {
+  const onFiles = state.activeTab === 'files';
+  const isRemoteDev = (state.activeDeviceId || 'phone') !== 'phone';
+  const activeDev = getDeviceById(state.activeDeviceId);
+  const isRemoteOffline = isRemoteDev && (!activeDev || !activeDev.online);
+  const list = state.renderedList || [];
+
+  const quickBtn = el('quickSelectAllBtn');
+  if (quickBtn) {
+    const showQuick = onFiles && !isRemoteOffline && list.length > 0;
+    quickBtn.classList.toggle('hidden', !showQuick);
+    const allShownSelected = showQuick && list.every(it => state.selectedPaths.has(it.path));
+    quickBtn.classList.toggle('active', allShownSelected);
+    quickBtn.textContent = allShownSelected ? 'Deselect All' : 'Select All';
+  }
+
+  const bar = el('batchActionBar');
+  if (!bar) return;
+  const selItems = getSelectedItems();
+  const count = selItems.length;
+  if (!onFiles || isRemoteOffline || count === 0) {
+    bar.classList.add('hidden');
+    return;
+  }
+  let fileBytes = 0;
+  let folderCount = 0;
+  for (const it of selItems) {
+    if (it.isDirectory) folderCount++;
+    else fileBytes += (it.size || 0);
+  }
+  const sizeNote = fileBytes > 0 ? (' · ' + fmtBytes(fileBytes)) : '';
+  const folderNote = folderCount > 0 ? (' (' + folderCount + (folderCount === 1 ? ' folder' : ' folders') + ')') : '';
+  el('batchCountLabel').textContent = count + ' selected' + folderNote + sizeNote;
+  bar.classList.remove('hidden');
+}
+
+function handleSelectionClick(idx, shiftKey, forceChecked) {
+  const list = state.renderedList || [];
+  if (idx < 0 || idx >= list.length) return;
+  const item = list[idx];
+  const wantSelect = (typeof forceChecked === 'boolean') ? forceChecked : !state.selectedPaths.has(item.path);
+  if (shiftKey && state.lastSelectedIdx >= 0 && state.lastSelectedIdx < list.length) {
+    const lo = Math.min(state.lastSelectedIdx, idx);
+    const hi = Math.max(state.lastSelectedIdx, idx);
+    for (let k = lo; k <= hi; k++) {
+      if (wantSelect) state.selectedPaths.add(list[k].path);
+      else state.selectedPaths.delete(list[k].path);
+    }
+  } else {
+    if (wantSelect) state.selectedPaths.add(item.path);
+    else state.selectedPaths.delete(item.path);
+  }
+  state.lastSelectedIdx = idx;
+  applySelectionToDom();
+  syncBatchToolbar();
+}
+
+function selectAllRendered() {
+  const list = state.renderedList || [];
+  for (const item of list) state.selectedPaths.add(item.path);
+  state.lastSelectedIdx = list.length ? 0 : -1;
+  applySelectionToDom();
+  syncBatchToolbar();
+}
+
+function invertRenderedSelection() {
+  const list = state.renderedList || [];
+  for (const item of list) {
+    if (state.selectedPaths.has(item.path)) state.selectedPaths.delete(item.path);
+    else state.selectedPaths.add(item.path);
+  }
+  state.lastSelectedIdx = -1;
+  applySelectionToDom();
+  syncBatchToolbar();
+}
+
 function buildFileItemHtml(item, idx, isGrid) {
+  const isSelected = state.selectedPaths.has(item.path);
   const thumbVer = '&v=' + encodeURIComponent((item.size || 0) + '_' + (item.lastModified || 0));
   const thumb = item.mediaKind === 'IMAGE'
     ? '<img class="thumb" loading="lazy" decoding="async" src="' + apiUrl('/thumb?path=' + encodeURIComponent(item.path) + thumbVer) + '" alt="">'
@@ -2714,20 +3333,39 @@ function buildFileItemHtml(item, idx, isGrid) {
     : apiUrl('/download?path=' + encodeURIComponent(item.path));
   const dlName = item.isDirectory ? (item.name + '.zip') : item.name;
   const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
+  const checkBtn = '<button type="button" class="sel-check" role="checkbox" aria-checked="' + (isSelected ? 'true' : 'false') + '" data-sel-idx="' + idx + '" title="Select (Shift+click for range)">' + SVG_CHECK + '</button>';
+  const selCls = isSelected ? ' selected' : '';
+  const vidProg = (!item.isDirectory && item.mediaKind === 'VIDEO' && !state.privateMode)
+    ? getSavedProgressEntry(state.activeDeviceId, item)
+    : null;
+  const progPct = (vidProg && vidProg.positionSec >= 5)
+    ? (vidProg.durationSec > 0 ? Math.min(98, Math.max(4, Math.round((vidProg.positionSec / vidProg.durationSec) * 100))) : 16)
+    : 0;
+  const progBarHtml = progPct > 0
+    ? '<div class="card-prog" title="Saved position ' + fmtTime(vidProg.positionSec) + '"><div class="card-prog-fill" style="width:' + progPct + '%;"></div></div>'
+    : '';
+  const metaText = item.isDirectory
+    ? 'Folder'
+    : (fmtBytes(item.size) + (progPct > 0 ? (' · Resume ' + fmtTime(vidProg.positionSec)) : ''));
 
   if (isGrid) {
-    return '<div class="card" data-idx="' + idx + '">' +
+    return '<div class="card' + selCls + '" data-idx="' + idx + '">' +
       '<div class="card-head">' +
         '<div class="' + iconCls + '">' + thumb + '</div>' +
-        dlBtn +
+        '<div class="card-actions">' + checkBtn + dlBtn + '</div>' +
       '</div>' +
       '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
-      '<div class="item-meta">' + (item.isDirectory ? 'Folder' : fmtBytes(item.size)) + '</div>' +
+      '<div class="item-meta">' + metaText + '</div>' +
+      progBarHtml +
       '</div>';
   }
-  return '<div class="list-row" data-idx="' + idx + '">' +
+  return '<div class="list-row' + selCls + '" data-idx="' + idx + '">' +
+    checkBtn +
     '<div class="' + iconCls + '">' + thumb + '</div>' +
-    '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
+    '<div style="min-width:0;">' +
+      '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
+      progBarHtml +
+    '</div>' +
     '<div class="list-size">' + (item.isDirectory ? '—' : fmtBytes(item.size)) + '</div>' +
     dlBtn +
     '</div>';
@@ -2748,6 +3386,14 @@ function ensureFileContainerDelegation() {
   if (!box || box._servyDelegated) return;
   box._servyDelegated = true;
   box.addEventListener('click', e => {
+    const chk = e.target.closest('.sel-check');
+    if (chk) {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = Number(chk.dataset.selIdx);
+      handleSelectionClick(idx, e.shiftKey);
+      return;
+    }
     const dl = e.target.closest('.dl-btn');
     if (dl) {
       e.stopPropagation();
@@ -2760,7 +3406,14 @@ function ensureFileContainerDelegation() {
     }
     const card = e.target.closest('[data-idx]');
     if (card) {
-      const item = state.renderedList[Number(card.dataset.idx)];
+      const idx = Number(card.dataset.idx);
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleSelectionClick(idx, e.shiftKey);
+        return;
+      }
+      const item = state.renderedList[idx];
       if (item) openItem(item);
     }
   });
@@ -2777,6 +3430,7 @@ function appendRenderedEntries(extraEntries) {
   if (!filteredExtra.length) {
     updateItemCountLabel();
     updatePaginationBar();
+    syncBatchToolbar();
     return;
   }
   const startIdx = state.renderedList.length;
@@ -2805,6 +3459,7 @@ function appendRenderedEntries(extraEntries) {
   updateItemCountLabel();
   updateZipBtnVisibility();
   updatePaginationBar();
+  syncBatchToolbar();
 }
 
 function renderFiles() {
@@ -2815,6 +3470,8 @@ function renderFiles() {
   updateItemCountLabel();
   updateZipBtnVisibility();
   updatePaginationBar();
+  syncBatchToolbar();
+  renderContinueWatching();
 
   const box = el('fileContainer');
   if (!list.length) {
@@ -2860,6 +3517,22 @@ function triggerNativeDownload(url, fileName) {
   a.remove();
 }
 
+function submitPostZipDownload(paths, chosenZipName, devId) {
+  const cleanName = (chosenZipName || 'Servy_Selected.zip').trim();
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = apiUrl('/zip', devId || state.activeDeviceId || 'phone');
+  form.style.display = 'none';
+  const inp = document.createElement('input');
+  inp.type = 'hidden';
+  inp.name = 'payload';
+  inp.value = JSON.stringify({ paths: paths, name: cleanName });
+  form.appendChild(inp);
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+}
+
 function switchMainTab(tab) {
   state.activeTab = tab === 'transfers' ? 'transfers' : 'files';
   const onTx = state.activeTab === 'transfers';
@@ -2868,6 +3541,7 @@ function switchMainTab(tab) {
   el('filesView').classList.toggle('hidden', onTx);
   el('transfersView').classList.toggle('hidden', !onTx);
   syncHeaderActionButtons();
+  syncBatchToolbar();
   if (onTx) {
     renderTransfersPage(true);
     maybeShowDirectRouteHint();
@@ -3484,6 +4158,10 @@ function buildDirectDownloadUrl(item, chosenName, fallbackUrl) {
 }
 
 function startDirectBrowserDownload(item, chosenName, fallbackUrl) {
+  if (item && Array.isArray(item.customZipPaths) && item.customZipPaths.length) {
+    submitPostZipDownload(item.customZipPaths, chosenName || item.name, state.activeDeviceId || 'phone');
+    return;
+  }
   const directUrl = buildDirectDownloadUrl(item, chosenName, fallbackUrl);
   triggerNativeDownload(directUrl, chosenName || item.name);
 }
@@ -3569,7 +4247,7 @@ function requestDownloadConfirm(item, fallbackUrl, event) {
     pickedFileHandle: null,
   };
   el('dlConfirmName').textContent = item.name;
-  el('dlConfirmMeta').textContent = (item.isDirectory ? 'Folder ZIP Archive' : fmtBytes(item.size)) + (state.isEncrypted ? ' · HTTPS' : ' · Direct HTTP');
+  el('dlConfirmMeta').textContent = (item.isDirectory ? (item.size > 0 ? ('ZIP Archive · ' + fmtBytes(item.size)) : 'Folder ZIP Archive') : fmtBytes(item.size)) + (state.isEncrypted ? ' · HTTPS' : ' · Direct HTTP');
   el('dlSaveNameInput').value = defaultName;
   updateDlConfirmUi();
   el('dlConfirmModal').classList.remove('hidden');
@@ -3580,9 +4258,12 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
     startDirectBrowserDownload(item, chosenName, fallbackUrl);
     return;
   }
-  const zipUrl = fallbackUrl || (item.isDirectory
-    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
-    : apiUrl('/download?path=' + encodeURIComponent(item.path)));
+  const hasCustomPaths = item && Array.isArray(item.customZipPaths) && item.customZipPaths.length > 0;
+  const zipUrl = hasCustomPaths
+    ? apiUrl('/zip')
+    : (fallbackUrl || (item.isDirectory
+      ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+      : apiUrl('/download?path=' + encodeURIComponent(item.path))));
   const destLabel = 'Disk: ' + chosenName;
   const ctrl = new AbortController();
   let writable = null;
@@ -3610,7 +4291,16 @@ async function runTurboZipDownload(item, chosenName, fileHandle, fallbackUrl) {
   const MAX_IN_FLIGHT_WRITES = 1;
   const WRITE_SLICE_BYTES = 4 * 1024 * 1024;
   try {
-    const resp = await fetch(zipUrl, { cache: 'no-store', signal: ctrl.signal });
+    const fetchOpts = hasCustomPaths
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths: item.customZipPaths, name: chosenName || item.name }),
+          cache: 'no-store',
+          signal: ctrl.signal,
+        }
+      : { cache: 'no-store', signal: ctrl.signal };
+    const resp = await fetch(zipUrl, fetchOpts);
     if (resp.status === 401) {
       init();
       throw new Error('Authentication required');
@@ -4222,6 +4912,15 @@ function fileExt(name) {
   return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
+function findNextVideoIndex(fromIdx) {
+  const list = state.previewList || [];
+  for (let i = Math.max(0, fromIdx + 1); i < list.length; i++) {
+    const it = list[i];
+    if (it && !it.isDirectory && it.mediaKind === 'VIDEO') return i;
+  }
+  return -1;
+}
+
 function openItem(item) {
   if (item.isDirectory) { loadDir(item.path); return; }
   const visible = filteredEntries();
@@ -4234,8 +4933,53 @@ function openItem(item) {
   showPreviewAt(state.previewIdx);
 }
 
+function openVideoFromContinueWatching(entry) {
+  if (!entry || !entry.path) return;
+  const devId = entry.deviceId || state.activeDeviceId || 'phone';
+  const synth = {
+    name: entry.fileName || entry.path.split('/').pop() || 'Video',
+    path: entry.path,
+    size: Number(entry.size || 0),
+    isDirectory: false,
+    mediaKind: 'VIDEO',
+    mimeType: 'video/*',
+  };
+  const visibleVideos = filteredEntries().filter(e => !e.isDirectory && e.mediaKind === 'VIDEO');
+  const existingIdx = visibleVideos.findIndex(e => e.path === entry.path);
+  if (existingIdx >= 0) {
+    state.previewList = visibleVideos;
+    state.previewIdx = existingIdx;
+    showPreviewAt(existingIdx);
+    return;
+  }
+  state.previewList = [synth];
+  state.previewIdx = 0;
+  showPreviewAt(0);
+  const slashIdx = entry.path.lastIndexOf('/');
+  const parentDir = slashIdx > 0 ? entry.path.slice(0, slashIdx) : '/';
+  const playingPath = entry.path;
+  fetch(apiUrl('/files?path=' + encodeURIComponent(parentDir) + '&kind=VIDEO&limit=500', devId))
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      if (!data || !Array.isArray(data.entries)) return;
+      if (vlc.itemPath !== playingPath) return;
+      const siblings = data.entries.filter(e => !e.isDirectory && e.mediaKind === 'VIDEO');
+      const foundIdx = siblings.findIndex(e => e.path === playingPath);
+      if (foundIdx >= 0) {
+        state.previewList = siblings;
+        state.previewIdx = foundIdx;
+        if (el('modalPrev')) el('modalPrev').disabled = foundIdx === 0;
+        if (el('modalNext')) el('modalNext').disabled = foundIdx === siblings.length - 1;
+      }
+    })
+    .catch(() => {});
+}
+
 const vlc = {
   itemPath: '',
+  itemSize: 0,
+  itemName: '',
+  itemDeviceId: 'phone',
   gen: 0,
   backend: 'direct', // 'direct' | 'mse' | 'hls' | 'pcm-legacy'
   playbackMode: 'DirectPlay',
@@ -4268,6 +5012,7 @@ const vlc = {
   lastSeekRestartAt: 0,
   idleTimer: null,
   osdTimer: null,
+  restartTimer: null,
   openMenu: null,
   ctx: null,
   gainNodes: new WeakMap(),
@@ -4279,6 +5024,13 @@ const vlc = {
   currentPlan: null,
   seekFn: null,
   onResize: null,
+  pendingResumeSec: 0,
+  lastProgressSentAt: 0,
+  lastSavedPos: -1,
+  nextUpDismissed: false,
+  nextUpCancelled: false,
+  activeNextIdx: -1,
+  flushProgressFn: null,
 };
 
 const mse = {
@@ -4490,6 +5242,9 @@ function stopCompanionAudio() {
 }
 
 function resetVideoPlayer() {
+  if (vlc.itemPath && typeof vlc.flushProgressFn === 'function') {
+    try { vlc.flushProgressFn(true, false, true); } catch (_) {}
+  }
   vlc.gen++;
   if (vlc.planAbort) {
     try { vlc.planAbort.abort(); } catch (_) {}
@@ -4505,6 +5260,8 @@ function resetVideoPlayer() {
   }
   clearTimeout(vlc.audioDelayTimer);
   vlc.audioDelayTimer = null;
+  clearTimeout(vlc.restartTimer);
+  vlc.restartTimer = null;
   vlc.trackSwitching = false;
   if (vlc.onResize) {
     window.removeEventListener('resize', vlc.onResize);
@@ -4515,6 +5272,9 @@ function resetVideoPlayer() {
   clearTimeout(vlc.idleTimer);
   clearTimeout(vlc.osdTimer);
   vlc.itemPath = '';
+  vlc.itemSize = 0;
+  vlc.itemName = '';
+  vlc.itemDeviceId = 'phone';
   vlc.backend = 'direct';
   vlc.playbackMode = 'DirectPlay';
   vlc.mode = 'native';
@@ -4545,6 +5305,13 @@ function resetVideoPlayer() {
   vlc.openMenu = null;
   vlc.currentPlan = null;
   vlc.seekFn = null;
+  vlc.pendingResumeSec = 0;
+  vlc.lastProgressSentAt = 0;
+  vlc.lastSavedPos = -1;
+  vlc.nextUpDismissed = false;
+  vlc.nextUpCancelled = false;
+  vlc.activeNextIdx = -1;
+  vlc.flushProgressFn = null;
   pcm.videoEl = null;
 }
 
@@ -5085,7 +5852,22 @@ function buildVlcPlayerHtml(item) {
         '<span id="vlcAudioBadge" class="vlc-badge hidden"></span>' +
       '</div>' +
       '<div class="vlc-top-actions">' +
+        '<button id="vlcRestartBtn" class="vlc-restart-pill hidden" type="button" title="Start from beginning">From 0:00</button>' +
         '<button id="vlcCloseBtn" class="vlc-ibtn" title="Close">Close</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="vlcNextUp" class="vlc-next-up hidden" role="dialog" aria-label="Next Episode">' +
+      '<div class="vlc-next-head">' +
+        '<span id="vlcNextUpCountdown" class="vlc-next-kicker">Up Next in 30s</span>' +
+        '<button id="vlcNextDismissBtn" class="vlc-next-close" type="button" title="Dismiss" aria-label="Dismiss next episode">&times;</button>' +
+      '</div>' +
+      '<div id="vlcNextUpTitle" class="vlc-next-title"></div>' +
+      '<div class="vlc-next-actions">' +
+        '<button id="vlcNextNowBtn" class="vlc-next-play" type="button">' +
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>' +
+          'Play Now' +
+        '</button>' +
+        '<button id="vlcNextSkipBtn" class="vlc-next-skip" type="button">Cancel</button>' +
       '</div>' +
     '</div>' +
     '<div class="vlc-bottom">' +
@@ -5262,6 +6044,137 @@ function mountVlcPlayer(item, url) {
     if (isFinite(v.duration) && v.duration > 0) return v.duration;
     if (vlc.currentPlan && vlc.currentPlan.durationMs > 0) return vlc.currentPlan.durationMs / 1000.0;
     return 0;
+  }
+
+  const playbackDevId = state.activeDeviceId || 'phone';
+  vlc.itemSize = Number(item.size || 0);
+  vlc.itemName = item.name || '';
+  vlc.itemDeviceId = playbackDevId;
+  const savedProg = !state.privateMode ? getSavedProgressEntry(playbackDevId, item) : null;
+  const initialResumeSec = (savedProg && savedProg.positionSec >= 5 && !isProgressCompleted(savedProg.positionSec, savedProg.durationSec))
+    ? savedProg.positionSec
+    : 0;
+  vlc.pendingResumeSec = initialResumeSec;
+  vlc.lastProgressSentAt = 0;
+  vlc.lastSavedPos = initialResumeSec > 0 ? initialResumeSec : -1;
+  vlc.nextUpDismissed = false;
+  vlc.nextUpCancelled = false;
+  vlc.activeNextIdx = findNextVideoIndex(state.previewIdx);
+
+  function persistCurrentPlaybackProgress(force, clearIfCompleted, keepAlive) {
+    if (state.privateMode || !vlc.itemPath || vlc.gen !== myVlcGen) return;
+    const dur = effectiveDuration();
+    const cur = vlc.videoBaseSec + (v.currentTime || 0);
+    if (!isFinite(cur) || cur < 0) return;
+    if (!clearIfCompleted && vlc.pendingResumeSec >= 5 && cur < 5) {
+      return;
+    }
+    if (cur >= 5) vlc.pendingResumeSec = 0;
+    const now = Date.now();
+    if (!force && (now - vlc.lastProgressSentAt) < 5000 && Math.abs(cur - vlc.lastSavedPos) < 1.5) {
+      return;
+    }
+    vlc.lastProgressSentAt = now;
+    vlc.lastSavedPos = cur;
+    const shouldClear = !!clearIfCompleted || cur < 5 || isProgressCompleted(cur, dur);
+    if (shouldClear) {
+      deleteLocalProgressRecord(playbackDevId, item.path, item.size || 0);
+    } else {
+      setLocalProgressRecord({
+        deviceId: playbackDevId,
+        path: item.path,
+        size: Number(item.size || 0),
+        fileName: item.name || '',
+        positionSec: cur,
+        durationSec: dur,
+        updatedAtMs: now,
+      });
+    }
+    renderContinueWatching();
+    const payload = JSON.stringify({
+      deviceId: playbackDevId,
+      path: item.path,
+      size: Number(item.size || 0),
+      fileName: item.name || '',
+      positionSec: Math.round(cur * 10) / 10,
+      durationSec: Math.round(dur * 10) / 10,
+      action: shouldClear ? 'clear' : 'save',
+    });
+    fetch('/api/playback-progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: !!keepAlive,
+    }).catch(() => {});
+  }
+  vlc.flushProgressFn = persistCurrentPlaybackProgress;
+
+  function syncNextUpOverlay(cur, dur) {
+    const box = el('vlcNextUp');
+    if (!box) return;
+    const nextIdx = findNextVideoIndex(state.previewIdx);
+    vlc.activeNextIdx = nextIdx;
+    const remaining = dur > 0 ? Math.max(0, dur - cur) : -1;
+    const shouldShow = nextIdx >= 0 &&
+      vlc.autoNext &&
+      !vlc.loop &&
+      !vlc.nextUpDismissed &&
+      !vlc.nextUpCancelled &&
+      dur > 35 &&
+      cur >= 5 &&
+      remaining > 0.2 &&
+      remaining <= 30.0;
+    if (!shouldShow) {
+      box.classList.add('hidden');
+      return;
+    }
+    const nextEp = state.previewList[nextIdx];
+    const titleEl = el('vlcNextUpTitle');
+    const cdEl = el('vlcNextUpCountdown');
+    if (titleEl) titleEl.textContent = nextEp ? nextEp.name : 'Next Video';
+    if (cdEl) cdEl.textContent = 'Up Next in ' + Math.max(1, Math.ceil(remaining)) + 's';
+    box.classList.remove('hidden');
+  }
+
+  if (el('vlcNextDismissBtn')) {
+    el('vlcNextDismissBtn').onclick = () => {
+      vlc.nextUpDismissed = true;
+      el('vlcNextUp')?.classList.add('hidden');
+    };
+  }
+  if (el('vlcNextSkipBtn')) {
+    el('vlcNextSkipBtn').onclick = () => {
+      vlc.nextUpDismissed = true;
+      vlc.nextUpCancelled = true;
+      el('vlcNextUp')?.classList.add('hidden');
+      showOsd('Auto-next skipped for this video');
+    };
+  }
+  if (el('vlcNextNowBtn')) {
+    el('vlcNextNowBtn').onclick = () => {
+      const targetIdx = findNextVideoIndex(state.previewIdx);
+      if (targetIdx < 0) return;
+      persistCurrentPlaybackProgress(true, true, false);
+      vlc.flushProgressFn = null;
+      showPreviewAt(targetIdx);
+    };
+  }
+  if (el('vlcRestartBtn')) {
+    if (initialResumeSec >= 5) {
+      el('vlcRestartBtn').classList.remove('hidden');
+      vlc.restartTimer = setTimeout(() => {
+        el('vlcRestartBtn')?.classList.add('hidden');
+      }, 12000);
+    }
+    el('vlcRestartBtn').onclick = () => {
+      vlc.pendingResumeSec = 0;
+      clearTimeout(vlc.restartTimer);
+      el('vlcRestartBtn')?.classList.add('hidden');
+      deleteLocalProgressRecord(playbackDevId, item.path, item.size || 0);
+      if (typeof vlc.seekFn === 'function') vlc.seekFn(0);
+      else { try { v.currentTime = 0; } catch (_) {} }
+      showOsd('Restarted from 0:00');
+    };
   }
 
   function wakeHud() {
@@ -6303,6 +7216,7 @@ function mountVlcPlayer(item, url) {
       if (targetV !== v || pcm.holdingVideo) return;
       el('vlcPlayBtn').innerHTML = SVG_PLAY;
       player.classList.remove('idle');
+      persistCurrentPlaybackProgress(true, false, false);
       if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
         if (supportsWebAudioPcm()) {
           if (pcm.ctx && pcm.ctx.state === 'running') pcm.ctx.suspend().catch(() => {});
@@ -6358,6 +7272,9 @@ function mountVlcPlayer(item, url) {
     });
     targetV.addEventListener('seeked', () => {
       if (targetV !== v) return;
+      if ((vlc.videoBaseSec + (v.currentTime || 0)) >= 5) vlc.pendingResumeSec = 0;
+      persistCurrentPlaybackProgress(true, false, false);
+      syncNextUpOverlay(vlc.videoBaseSec + (v.currentTime || 0), effectiveDuration());
       if (vlc.backend === 'mse') {
         pumpMse(mse.gen);
       } else if (vlc.backend === 'pcm-legacy' && vlc.mode !== 'native') {
@@ -6367,10 +7284,13 @@ function mountVlcPlayer(item, url) {
     });
     targetV.addEventListener('ended', () => {
       if (targetV !== v) return;
+      persistCurrentPlaybackProgress(true, true, false);
+      vlc.flushProgressFn = null;
       stopMseEngine();
       stopCompanionAudio();
-      if (vlc.autoNext && !vlc.loop && state.previewIdx + 1 < state.previewList.length) {
-        showPreviewAt(state.previewIdx + 1);
+      const nextVidIdx = findNextVideoIndex(state.previewIdx);
+      if (vlc.autoNext && !vlc.loop && !vlc.nextUpCancelled && nextVidIdx >= 0) {
+        showPreviewAt(nextVidIdx);
       }
     });
     targetV.addEventListener('progress', () => {
@@ -6389,6 +7309,8 @@ function mountVlcPlayer(item, url) {
       }
       updateBufferedBar();
       renderActiveSubtitleCue();
+      persistCurrentPlaybackProgress(false, false, false);
+      syncNextUpOverlay(cur, dur);
 
       if (vlc.backend === 'mse') {
         pumpMse(mse.gen);
@@ -6982,7 +7904,10 @@ function mountVlcPlayer(item, url) {
       });
   }
 
-  requestPlanAndStart(0, false, false);
+  if (initialResumeSec >= 5) {
+    showOsd('Resumed at ' + fmtTime(initialResumeSec));
+  }
+  requestPlanAndStart(initialResumeSec, false, false);
 }
 
 el('modalClose').onclick = () => {
@@ -6992,6 +7917,10 @@ el('modalClose').onclick = () => {
   resetVideoPlayer();
   el('modalStage').innerHTML = '';
   el('mediaModal').classList.add('hidden');
+  renderContinueWatching();
+  if (state.activeTab === 'files' && state.renderedList && state.renderedList.length) {
+    renderFiles();
+  }
 };
 el('modalPrev').onclick = () => showPreviewAt(state.previewIdx - 1);
 el('modalNext').onclick = () => showPreviewAt(state.previewIdx + 1);
@@ -7037,7 +7966,27 @@ document.addEventListener('keydown', e => {
       return;
     }
   }
-  if (el('mediaModal').classList.contains('hidden')) return;
+  if (el('mediaModal').classList.contains('hidden')) {
+    const modalsClosed = el('dlConfirmModal').classList.contains('hidden') &&
+      el('webSettingsModal').classList.contains('hidden') &&
+      el('promptModal').classList.contains('hidden') &&
+      el('noticeModal').classList.contains('hidden');
+    const inInput = !!(e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'));
+    if (modalsClosed && !inInput && state.activeTab === 'files') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if ((state.renderedList || []).length > 0) {
+          e.preventDefault();
+          selectAllRendered();
+        }
+        return;
+      }
+      if (e.key === 'Escape' && state.selectedPaths.size > 0) {
+        clearSelection(true);
+        return;
+      }
+    }
+    return;
+  }
   const v = el('vlcVideo');
   if (e.key === 'Escape') { el('modalClose').click(); return; }
   if (!v) {
@@ -7120,6 +8069,7 @@ function openNotice(title, message, okLabel) {
     el('noticeTitle').textContent = title || 'Notice';
     el('noticeBody').textContent = message || '';
     el('noticeOk').textContent = okLabel || 'OK';
+    el('noticeCancel').classList.add('hidden');
     el('noticeModal').classList.remove('hidden');
     el('noticeOk').focus();
     let settled = false;
@@ -7145,15 +8095,230 @@ function openNotice(title, message, okLabel) {
   });
 }
 
+function openConfirm(title, message, okLabel) {
+  return new Promise(resolve => {
+    el('noticeTitle').textContent = title || 'Confirm';
+    el('noticeBody').textContent = message || '';
+    el('noticeOk').textContent = okLabel || 'Continue';
+    el('noticeCancel').classList.remove('hidden');
+    el('noticeModal').classList.remove('hidden');
+    el('noticeOk').focus();
+    let settled = false;
+    const done = accepted => {
+      if (settled) return;
+      settled = true;
+      el('noticeCancel').classList.add('hidden');
+      el('noticeModal').classList.add('hidden');
+      window.removeEventListener('keydown', onKey);
+      resolve(!!accepted);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        done(false);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        done(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    el('noticeOk').onclick = () => done(true);
+    el('noticeCancel').onclick = () => done(false);
+    el('noticeClose').onclick = () => done(false);
+    el('noticeModal').onclick = e => {
+      if (e.target === el('noticeModal')) done(false);
+    };
+  });
+}
+
+async function fetchFolderTreeEntries(folderPath, devId, relPrefix, outList, seenDirs) {
+  if (outList.length >= 2000) return;
+  const dirKey = folderPath;
+  if (seenDirs.has(dirKey)) return;
+  seenDirs.add(dirKey);
+  let offset = 0;
+  let hasMore = true;
+  while (hasMore && outList.length < 2000) {
+    const res = await fetch(apiUrl('/files?path=' + encodeURIComponent(folderPath) + '&offset=' + offset + '&limit=500', devId));
+    if (!res.ok) break;
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.entries)) break;
+    for (const child of data.entries) {
+      if (outList.length >= 2000) break;
+      if (child.isDirectory) {
+        const subRel = relPrefix ? (relPrefix + '/' + child.name) : child.name;
+        await fetchFolderTreeEntries(child.path, devId, subRel, outList, seenDirs);
+      } else {
+        outList.push({ entry: child, relDir: relPrefix || '' });
+      }
+    }
+    offset += data.entries.length;
+    hasMore = Boolean(data.hasMore && data.entries.length > 0);
+  }
+}
+
+async function expandSelectedFilesForBatch(selectedItems, devId) {
+  const expanded = [];
+  const seenDirs = new Set();
+  for (const item of selectedItems) {
+    if (expanded.length >= 2000) break;
+    if (item.isDirectory) {
+      await fetchFolderTreeEntries(item.path, devId, item.name, expanded, seenDirs);
+    } else {
+      expanded.push({ entry: item, relDir: '' });
+    }
+  }
+  const usedFlatNames = new Set();
+  for (const job of expanded) {
+    const rawName = String(job.entry.name || 'file');
+    let candidate = rawName;
+    if (usedFlatNames.has(candidate.toLowerCase())) {
+      const dot = rawName.lastIndexOf('.');
+      const stem = dot > 0 ? rawName.slice(0, dot) : rawName;
+      const ext = dot > 0 ? rawName.slice(dot) : '';
+      let n = 2;
+      while (usedFlatNames.has((stem + ' (' + n + ')' + ext).toLowerCase())) n++;
+      candidate = stem + ' (' + n + ')' + ext;
+    }
+    usedFlatNames.add(candidate.toLowerCase());
+    job.flatName = candidate;
+  }
+  return expanded;
+}
+
+if (el('quickSelectAllBtn')) {
+  el('quickSelectAllBtn').onclick = () => {
+    const list = state.renderedList || [];
+    const allSel = list.length > 0 && list.every(it => state.selectedPaths.has(it.path));
+    if (allSel) clearSelection(true);
+    else selectAllRendered();
+  };
+}
+if (el('batchSelectAllBtn')) el('batchSelectAllBtn').onclick = selectAllRendered;
+if (el('batchInvertBtn')) el('batchInvertBtn').onclick = invertRenderedSelection;
+if (el('batchClearBtn')) el('batchClearBtn').onclick = () => clearSelection(true);
+
+if (el('batchZipBtn')) {
+  el('batchZipBtn').onclick = e => {
+    const sel = getSelectedItems();
+    if (!sel.length) return;
+    const paths = sel.map(it => it.path);
+    const totalBytes = sel.reduce((acc, it) => acc + (it.isDirectory ? 0 : (it.size || 0)), 0);
+    const zipLabel = sel.length === 1 ? sel[0].name : ('Selected_' + sel.length + '_Items');
+    const batchItem = {
+      name: zipLabel,
+      path: state.path || '/',
+      isDirectory: true,
+      customZipPaths: paths,
+      size: totalBytes,
+      mimeType: 'application/zip',
+    };
+    const chosenZipName = zipLabel.toLowerCase().endsWith('.zip') ? zipLabel : (zipLabel + '.zip');
+    if (!hasDiskPickerSupport()) {
+      submitPostZipDownload(paths, chosenZipName, state.activeDeviceId || 'phone');
+      return;
+    }
+    requestDownloadConfirm(batchItem, apiUrl('/zip'), e);
+  };
+}
+
+if (el('batchFilesBtn')) {
+  el('batchFilesBtn').onclick = async () => {
+    const sel = getSelectedItems();
+    if (!sel.length) return;
+    const devId = state.activeDeviceId || 'phone';
+    el('batchFilesBtn').disabled = true;
+    const prevLabel = el('batchFilesBtn').textContent;
+    el('batchFilesBtn').textContent = 'Preparing...';
+    let fileJobs = [];
+    try {
+      fileJobs = await expandSelectedFilesForBatch(sel, devId);
+    } finally {
+      el('batchFilesBtn').disabled = false;
+      el('batchFilesBtn').textContent = prevLabel;
+    }
+    if (!fileJobs.length) {
+      await openNotice('No Files Found', 'The selected folders did not contain any downloadable files.');
+      return;
+    }
+    if (typeof window.showDirectoryPicker === 'function') {
+      let rootDir = null;
+      try {
+        rootDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        rootDir = null;
+      }
+      if (rootDir) {
+        switchMainTab('transfers');
+        let idx = 0;
+        const dirCache = new Map();
+        const resolveTargetDir = async relDir => {
+          if (!relDir) return rootDir;
+          if (dirCache.has(relDir)) return dirCache.get(relDir);
+          let cur = rootDir;
+          for (const seg of relDir.split('/').filter(Boolean)) {
+            cur = await cur.getDirectoryHandle(seg, { create: true });
+          }
+          dirCache.set(relDir, cur);
+          return cur;
+        };
+        const workerCount = Math.min(2, fileJobs.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (idx < fileJobs.length) {
+            const job = fileJobs[idx++];
+            try {
+              const targetDirHandle = await resolveTargetDir(job.relDir);
+              const fh = await targetDirHandle.getFileHandle(job.entry.name, { create: true });
+              const dlUrl = apiUrl('/download?path=' + encodeURIComponent(job.entry.path), devId);
+              if (job.entry.size > 0) {
+                await runTurboFileDownload(job.entry, job.entry.name, fh, dlUrl);
+              } else {
+                await runTurboZipDownload(job.entry, job.entry.name, fh, dlUrl);
+              }
+            } catch (_) {}
+          }
+        }));
+        return;
+      }
+    }
+    if (fileJobs.length > 10) {
+      const ok = await openConfirm(
+        'Download ' + fileJobs.length + ' Files?',
+        'Your browser will start ' + fileJobs.length + ' individual file downloads. Allow multiple downloads if prompted by your browser.',
+        'Download All'
+      );
+      if (!ok) return;
+    }
+    for (let i = 0; i < fileJobs.length; i++) {
+      const job = fileJobs[i];
+      const dlUrl = apiUrl('/download?path=' + encodeURIComponent(job.entry.path) + '&name=' + encodeURIComponent(job.flatName), devId);
+      triggerNativeDownload(dlUrl, job.flatName);
+      if (i + 1 < fileJobs.length) {
+        await new Promise(r => setTimeout(r, 350));
+      }
+    }
+  };
+}
+
 el('newFolderBtn').onclick = async () => {
+  const targetDevId = state.activeDeviceId || 'phone';
+  const targetPath = state.path || '/';
   const name = await openPrompt('New folder name', '');
   if (!name) return;
-  await fetch('/api/mkdir', {
+  const res = await fetch(apiUrl('/mkdir', targetDevId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ parent: state.path, name })
+    body: JSON.stringify({ parent: targetPath, name })
   });
-  loadDir(state.path);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    await openNotice('Unable to Create Folder', err.error || ('HTTP ' + res.status));
+    return;
+  }
+  if ((state.activeDeviceId || 'phone') === targetDevId && (state.path || '/') === targetPath) {
+    loadDir(targetPath, false, true);
+  }
 };
 
 el('refreshBtn').onclick = () => loadDir(state.path, false, true);
@@ -7172,6 +8337,11 @@ el('filterPills').onclick = e => {
   if (!btn) return;
   state.filter = btn.dataset.kind;
   el('filterPills').querySelectorAll('.pill').forEach(p => p.classList.toggle('active', p === btn));
+  if (state.filter === 'VIDEO') {
+    refreshPlaybackProgress(state.activeDeviceId || 'phone');
+  } else {
+    renderContinueWatching();
+  }
   const allLoadedForAll = !state.hasMore && state.loadedServerFilter === 'ALL' && !state.loadedServerQuery;
   if (allLoadedForAll) {
     renderFiles();
@@ -7222,27 +8392,31 @@ window.addEventListener('drop', async e => {
   dragDepth = 0;
   el('dropOverlay').classList.add('hidden');
   if (!state.canWrite) return;
+  const targetDevId = state.activeDeviceId || 'phone';
+  const targetBasePath = state.path || '/';
 
   const queue = [];
   const items = e.dataTransfer?.items;
   if (items && items.length && items[0].webkitGetAsEntry) {
     const entries = Array.from(items).map(i => i.webkitGetAsEntry()).filter(Boolean);
     for (const entry of entries) {
-      await walkEntry(entry, '', queue);
+      await walkEntry(entry, '', queue, targetDevId, targetBasePath);
     }
   } else if (e.dataTransfer?.files?.length) {
     for (const f of e.dataTransfer.files) queue.push({ file: f, relDir: '' });
   }
-  if (queue.length) uploadEntries(queue);
+  if (queue.length) uploadEntries(queue, targetDevId, targetBasePath);
 });
 
-async function walkEntry(entry, prefix, out) {
+async function walkEntry(entry, prefix, out, targetDevId, basePath) {
+  const devId = targetDevId || state.activeDeviceId || 'phone';
+  const rootBase = basePath || state.path || '/';
   if (entry.isFile) {
     const file = await new Promise(res => entry.file(res));
     out.push({ file, relDir: prefix });
   } else if (entry.isDirectory) {
-    const targetParent = joinPath(state.path, prefix);
-    await fetch('/api/mkdir', {
+    const targetParent = joinPath(rootBase, prefix);
+    await fetch(apiUrl('/mkdir', devId), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ parent: targetParent, name: entry.name })
@@ -7252,7 +8426,7 @@ async function walkEntry(entry, prefix, out) {
     let batch = await readBatch();
     while (batch.length) {
       const nextPrefix = prefix ? prefix + '/' + entry.name : entry.name;
-      for (const child of batch) await walkEntry(child, nextPrefix, out);
+      for (const child of batch) await walkEntry(child, nextPrefix, out, devId, rootBase);
       batch = await readBatch();
     }
   }
@@ -7284,7 +8458,16 @@ function createUploadPanelRow(listEl, fileName) {
   };
 }
 
-function runSingleXhrUpload(job, targetDir, ui) {
+function getDeviceDestPrefix(devId) {
+  const id = devId || 'phone';
+  if (id === 'phone') return 'Phone';
+  const dev = getDeviceById(id);
+  return (dev && dev.name) ? dev.name : 'Device';
+}
+
+function runSingleXhrUpload(job, targetDir, ui, targetDevId) {
+  const devId = targetDevId || state.activeDeviceId || 'phone';
+  const destPrefix = getDeviceDestPrefix(devId);
   const upStart = performance.now();
   let prevLoaded = 0;
   return new Promise(resolve => {
@@ -7303,7 +8486,7 @@ function runSingleXhrUpload(job, targetDir, ui) {
       mimeType: job.file.type || 'application/octet-stream',
       direction: 'upload',
       modeLabel: 'Upload',
-      destLabel: 'Phone: ' + (targetDir || '/'),
+      destLabel: destPrefix + ': ' + (targetDir || '/'),
       totalBytes: job.file.size || 0,
       ctrl: { abort: () => cancelAction() },
     });
@@ -7320,7 +8503,7 @@ function runSingleXhrUpload(job, targetDir, ui) {
       finishOnce();
     };
     ui.cancelBtn.onclick = cancelAction;
-    xhr.open('POST', '/api/upload?path=' + encodeURIComponent(targetDir) + '&name=' + encodeURIComponent(job.file.name));
+    xhr.open('POST', apiUrl('/upload?path=' + encodeURIComponent(targetDir) + '&name=' + encodeURIComponent(job.file.name), devId));
     xhr.upload.onprogress = ev => {
       if (ev.lengthComputable && !tx._canceled) {
         const delta = Math.max(0, ev.loaded - prevLoaded);
@@ -7345,9 +8528,16 @@ function runSingleXhrUpload(job, targetDir, ui) {
       const elapsed = Math.max(0.05, (performance.now() - upStart) / 1000);
       const mbps = (job.file.size / (1024 * 1024)) / elapsed;
       const ok = xhr.status < 300;
+      let errMsg = 'HTTP ' + xhr.status;
+      if (!ok) {
+        try {
+          const b = JSON.parse(xhr.responseText || '{}');
+          if (b && b.error) errMsg = b.error;
+        } catch (_) {}
+      }
       ui.pctEl.textContent = ok ? ('Done · ' + mbps.toFixed(1) + ' MB/s') : 'Error';
       ui.barEl.style.width = '100%';
-      finishTransferJob(tx, ok ? 'done' : 'error', ok ? 'Completed' : ('HTTP ' + xhr.status), ok ? job.file.size : prevLoaded);
+      finishTransferJob(tx, ok ? 'done' : 'error', ok ? 'Completed' : errMsg, ok ? job.file.size : prevLoaded);
       finishOnce();
     };
     xhr.onerror = () => {
@@ -7361,7 +8551,8 @@ function runSingleXhrUpload(job, targetDir, ui) {
   });
 }
 
-function sendChunkXhrWithStallRetry(uploadId, idx, offset, blob, tx, activeXhrs, onChunkBytes) {
+function sendChunkXhrWithStallRetry(uploadId, idx, offset, blob, tx, activeXhrs, onChunkBytes, targetDevId) {
+  const devId = targetDevId || state.activeDeviceId || 'phone';
   return new Promise((resolve, reject) => {
     if (tx._canceled) {
       reject(new Error('Canceled'));
@@ -7376,13 +8567,14 @@ function sendChunkXhrWithStallRetry(uploadId, idx, offset, blob, tx, activeXhrs,
       stallTimer = setTimeout(() => {
         stalled = true;
         try { xhr.abort(); } catch (_) {}
-      }, 10000);
+      }, 15000);
     };
     const cleanup = () => {
       if (stallTimer) clearTimeout(stallTimer);
       activeXhrs.delete(xhr);
     };
-    xhr.open('POST', '/api/upload/chunk?uploadId=' + encodeURIComponent(uploadId) + '&index=' + idx + '&offset=' + offset);
+    const chunkEp = (!devId || devId === 'phone') ? '/api/upload/chunk' : apiUrl('/upload/chunk', devId);
+    xhr.open('POST', chunkEp + '?uploadId=' + encodeURIComponent(uploadId) + '&index=' + idx + '&offset=' + offset);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     armStallTimer();
     xhr.upload.onprogress = ev => {
@@ -7424,12 +8616,15 @@ function sendChunkXhrWithStallRetry(uploadId, idx, offset, blob, tx, activeXhrs,
   });
 }
 
-async function runChunkedFileUpload(job, targetDir, ui) {
+async function runChunkedFileUpload(job, targetDir, ui, targetDevId) {
+  const devId = targetDevId || state.activeDeviceId || 'phone';
+  const destPrefix = getDeviceDestPrefix(devId);
   const totalSize = job.file.size || 0;
-  const reqChunkSize = getOptimalUploadChunkSize(totalSize);
+  const reqChunkSize = devId === 'phone' ? getOptimalUploadChunkSize(totalSize) : Math.min(4 * 1024 * 1024, getOptimalUploadChunkSize(totalSize));
   let initData = null;
   try {
-    const initResp = await fetch('/api/upload/init', {
+    const initEp = (!devId || devId === 'phone') ? '/api/upload/init' : apiUrl('/upload/init', devId);
+    const initResp = await fetch(initEp, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -7446,7 +8641,7 @@ async function runChunkedFileUpload(job, targetDir, ui) {
     }
     if (!initResp.ok) {
       if (initResp.status === 404 || initResp.status === 405) {
-        await runSingleXhrUpload(job, targetDir, ui);
+        await runSingleXhrUpload(job, targetDir, ui, devId);
         return;
       }
       const errBody = await initResp.json().catch(() => ({}));
@@ -7463,7 +8658,7 @@ async function runChunkedFileUpload(job, targetDir, ui) {
       mimeType: job.file.type || 'application/octet-stream',
       direction: 'upload',
       modeLabel: 'Chunked Upload',
-      destLabel: 'Phone: ' + (targetDir || '/'),
+      destLabel: destPrefix + ': ' + (targetDir || '/'),
       totalBytes: totalSize,
     });
     finishTransferJob(failTx, 'error', 'Failed (' + (err && err.message ? err.message : 'Init failed') + ')', 0);
@@ -7475,13 +8670,14 @@ async function runChunkedFileUpload(job, targetDir, ui) {
   const totalChunks = initData.totalChunks || 0;
   if (!uploadId || totalChunks <= 1) {
     if (uploadId) {
-      fetch('/api/upload/abort', {
+      const abortEp = (!devId || devId === 'phone') ? '/api/upload/abort' : apiUrl('/upload/abort', devId);
+      fetch(abortEp, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uploadId: uploadId }),
       }).catch(() => {});
     }
-    await runSingleXhrUpload(job, targetDir, ui);
+    await runSingleXhrUpload(job, targetDir, ui, devId);
     return;
   }
 
@@ -7512,7 +8708,8 @@ async function runChunkedFileUpload(job, targetDir, ui) {
     ui.cancelBtn.remove();
     ui.pctEl.textContent = 'Canceled';
     finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
-    fetch('/api/upload/abort', {
+    const abortEp = (!devId || devId === 'phone') ? '/api/upload/abort' : apiUrl('/upload/abort', devId);
+    fetch(abortEp, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ uploadId: uploadId }),
@@ -7526,7 +8723,7 @@ async function runChunkedFileUpload(job, targetDir, ui) {
     mimeType: job.file.type || 'application/octet-stream',
     direction: 'upload',
     modeLabel: modeLabel,
-    destLabel: 'Phone: ' + (targetDir || '/'),
+    destLabel: destPrefix + ': ' + (targetDir || '/'),
     totalBytes: totalSize,
     resumedBytes: resumedBytes,
     ctrl: { abort: cancelAction },
@@ -7564,7 +8761,7 @@ async function runChunkedFileUpload(job, targetDir, ui) {
                 recordTransferSample(tx, delta);
                 updateRowProgress();
               }
-            });
+            }, devId);
             lastErr = null;
             break;
           } catch (err) {
@@ -7594,7 +8791,8 @@ async function runChunkedFileUpload(job, targetDir, ui) {
     }, 400);
     let finResp;
     try {
-      finResp = await fetch('/api/upload/finish', {
+      const finishEp = (!devId || devId === 'phone') ? '/api/upload/finish' : apiUrl('/upload/finish', devId);
+      finResp = await fetch(finishEp, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uploadId: uploadId }),
@@ -7621,12 +8819,14 @@ async function runChunkedFileUpload(job, targetDir, ui) {
   }
 }
 
-async function uploadEntries(queue) {
+async function uploadEntries(queue, explicitDevId, explicitBasePath) {
+  const devId = explicitDevId || state.activeDeviceId || 'phone';
+  const basePath = explicitBasePath || state.path || '/';
   el('uploadPanel').classList.remove('hidden');
   const listEl = el('uploadList');
   state.activeUploads++;
   try {
-    const LARGE_UPLOAD_THRESHOLD = 8 * 1024 * 1024;
+    const LARGE_UPLOAD_THRESHOLD = devId === 'phone' ? (8 * 1024 * 1024) : (2 * 1024 * 1024);
     const smallJobs = [];
     const largeJobs = [];
     for (const job of queue) {
@@ -7642,23 +8842,25 @@ async function uploadEntries(queue) {
       const smallWorkers = Array.from({ length: Math.min(3, smallJobs.length) }, async () => {
         while (smallIdx < smallJobs.length) {
           const job = smallJobs[smallIdx++];
-          const targetDir = joinPath(state.path, job.relDir);
+          const targetDir = joinPath(basePath, job.relDir);
           const ui = createUploadPanelRow(listEl, job.file.name);
-          await runSingleXhrUpload(job, targetDir, ui);
+          await runSingleXhrUpload(job, targetDir, ui, devId);
         }
       });
       await Promise.all(smallWorkers);
     }
 
     for (const job of largeJobs) {
-      const targetDir = joinPath(state.path, job.relDir);
+      const targetDir = joinPath(basePath, job.relDir);
       const ui = createUploadPanelRow(listEl, job.file.name);
-      await runChunkedFileUpload(job, targetDir, ui);
+      await runChunkedFileUpload(job, targetDir, ui, devId);
     }
   } finally {
     state.activeUploads = Math.max(0, state.activeUploads - 1);
   }
-  loadDir(state.path);
+  if ((state.activeDeviceId || 'phone') === devId) {
+    loadDir(state.path, false, true);
+  }
 }
 
 setInterval(() => {
@@ -7680,12 +8882,63 @@ const hostState = {
   connecting: false,
   heartbeatTimer: null,
   wakeLock: null,
+  allowIncomingWrites: localStorage.getItem('servy_host_allow_writes') !== 'false',
+  writeStreams: new Map(),
+  writeSeq: 1,
   rootsByDevice: {},
   fsaDirCache: new Map(),
   fsaFileCache: new Map(),
   ownedDeviceIds: new Set(),
   lastError: '',
 };
+
+function getHostWritableRootNames(devId) {
+  if (!hostState.allowIncomingWrites) return [];
+  return getHostRoots(devId)
+    .filter(r => r.kind === 'fsa' && r.writable)
+    .map(r => r.name);
+}
+
+function broadcastHostRoots(devId) {
+  if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
+    try {
+      hostState.ws.send(JSON.stringify({
+        type: 'roots',
+        roots: getHostRoots(devId).map(r => r.name),
+        writableRoots: getHostWritableRootNames(devId),
+      }));
+    } catch (_) {}
+  }
+}
+
+async function toggleHostWrites(devId) {
+  hostState.allowIncomingWrites = !hostState.allowIncomingWrites;
+  localStorage.setItem('servy_host_allow_writes', String(hostState.allowIncomingWrites));
+  if (hostState.allowIncomingWrites) {
+    for (const r of getHostRoots(devId)) {
+      if (r.kind === 'fsa' && r.handle && typeof r.handle.queryPermission === 'function') {
+        try {
+          let rw = await r.handle.queryPermission({ mode: 'readwrite' });
+          if (rw === 'prompt' && typeof r.handle.requestPermission === 'function') {
+            rw = await r.handle.requestPermission({ mode: 'readwrite' });
+          }
+          r.writable = (rw === 'granted');
+        } catch (_) {
+          r.writable = false;
+        }
+      } else {
+        r.writable = false;
+      }
+    }
+  }
+  broadcastHostRoots(devId);
+  renderHostLiveBanner();
+  if (!hostState.connected) {
+    renderOfflineStage(getDeviceById(devId));
+  } else if (state.activeDeviceId === devId) {
+    loadDir(state.path || '/', false, true);
+  }
+}
 
 const EXT_MIME_MAP = {
   mp4:'video/mp4', m4v:'video/mp4', mkv:'video/x-matroska', webm:'video/webm', mov:'video/quicktime', avi:'video/x-msvideo', ts:'video/mp2t',
@@ -7782,12 +9035,7 @@ function addHostRootObject(devId, rootObj) {
   hostState.lastError = '';
   saveHostRootsToIdb(devId);
   if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
-    try {
-      hostState.ws.send(JSON.stringify({
-        type: 'roots',
-        roots: hostState.rootsByDevice[devId].map(r => r.name),
-      }));
-    } catch (_) {}
+    broadcastHostRoots(devId);
     renderHostLiveBanner();
     if (state.activeDeviceId === devId && state.path === '/') {
       loadDir('/', false);
@@ -7805,9 +9053,7 @@ function removeHostRootAt(devId, idx) {
   hostState.fsaFileCache.clear();
   saveHostRootsToIdb(devId);
   if (hostState.ws && hostState.connected && hostState.activeDeviceId === devId) {
-    try {
-      hostState.ws.send(JSON.stringify({ type: 'roots', roots: list.map(r => r.name) }));
-    } catch (_) {}
+    broadcastHostRoots(devId);
     renderHostLiveBanner();
     loadDir('/', false);
   } else if (state.activeDeviceId === devId) {
@@ -7818,9 +9064,20 @@ function removeHostRootAt(devId, idx) {
 async function pickHostFolders(devId) {
   if (typeof window.showDirectoryPicker === 'function') {
     try {
-      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      let dirHandle = null;
+      let isWritable = false;
+      try {
+        dirHandle = await window.showDirectoryPicker({ mode: hostState.allowIncomingWrites ? 'readwrite' : 'read' });
+        if (hostState.allowIncomingWrites && typeof dirHandle.queryPermission === 'function') {
+          isWritable = (await dirHandle.queryPermission({ mode: 'readwrite' })) === 'granted';
+        }
+      } catch (rwErr) {
+        if (rwErr && rwErr.name === 'AbortError') return;
+        dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        isWritable = false;
+      }
       const uniqueName = makeUniqueRootName(devId, dirHandle.name);
-      addHostRootObject(devId, { name: uniqueName, kind: 'fsa', handle: dirHandle });
+      addHostRootObject(devId, { name: uniqueName, kind: 'fsa', handle: dirHandle, writable: isWritable });
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') return;
@@ -8173,9 +9430,178 @@ async function ensureHostPermissions(devId) {
       if (perm !== 'granted') {
         return 'Permission was denied for folder "' + r.name + '"';
       }
+      if (hostState.allowIncomingWrites) {
+        try {
+          let rw = await r.handle.queryPermission({ mode: 'readwrite' });
+          if (rw === 'prompt' && typeof r.handle.requestPermission === 'function') {
+            rw = await r.handle.requestPermission({ mode: 'readwrite' });
+          }
+          r.writable = (rw === 'granted');
+        } catch (_) {
+          r.writable = false;
+        }
+      } else {
+        r.writable = false;
+      }
+    } else {
+      r.writable = false;
     }
   }
   return '';
+}
+
+function sanitizeHostUploadName(raw) {
+  const clean = String(raw || '').replace(/\u0000/g, '').replace(/[\\/]/g, '_').trim();
+  if (!clean || clean === '.' || clean === '..') return '';
+  return clean;
+}
+
+async function hostResolveWritableParent(devId, vp) {
+  const segs = parseHostVirtualPath(vp);
+  if (!segs || segs.length === 0) {
+    throw new Error('Cannot write at root level; choose a shared folder');
+  }
+  if (!hostState.allowIncomingWrites) {
+    throw new Error('Host incoming uploads are paused');
+  }
+  const root = getHostRoots(devId).find(r => r.name === segs[0]);
+  if (!root) throw new Error('Target folder not found');
+  if (root.kind !== 'fsa' || !root.writable) {
+    throw new Error('This folder is read-only');
+  }
+  const cleanParent = '/' + segs.join('/');
+  const parentHandle = await resolveFsaDir(devId, root, segs.slice(1));
+  return { root, cleanParent, parentHandle };
+}
+
+async function hostCreateDirectory(devId, parentVp, rawName) {
+  try {
+    const { cleanParent, parentHandle } = await hostResolveWritableParent(devId, parentVp);
+    const cleanName = sanitizeHostUploadName(rawName);
+    if (!cleanName) return { ok: false, error: 'Invalid folder name' };
+    const dh = await parentHandle.getDirectoryHandle(cleanName, { create: true });
+    const fullPath = cleanParent + '/' + cleanName;
+    hostState.fsaDirCache.set(devId + '|' + fullPath, dh);
+    return {
+      ok: true,
+      entry: {
+        name: cleanName,
+        path: fullPath,
+        isDirectory: true,
+        size: 0,
+        lastModified: Date.now(),
+        mimeType: 'inode/directory',
+        mediaKind: 'OTHER',
+        isMountRoot: false,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) ? err.message : 'Unable to create folder' };
+  }
+}
+
+async function hostInitWrite(devId, msg) {
+  try {
+    const { cleanParent, parentHandle } = await hostResolveWritableParent(devId, msg.path);
+    const cleanName = sanitizeHostUploadName(msg.name);
+    if (!cleanName) return { ok: false, error: 'Invalid file name' };
+    const targetPath = cleanParent + '/' + cleanName;
+    const fh = await parentHandle.getFileHandle(cleanName, { create: true });
+    const writable = await fh.createWritable({ keepExistingData: false });
+    const writeId = 'hw_' + Date.now().toString(36) + '_' + (hostState.writeSeq++);
+    hostState.writeStreams.set(writeId, {
+      devId: devId,
+      parentVp: cleanParent,
+      targetPath: targetPath,
+      fileName: cleanName,
+      fh: fh,
+      writable: writable,
+      size: Number(msg.size) || 0,
+      lastModified: Number(msg.lastModified) || 0,
+      writeChain: Promise.resolve(),
+      writtenBytes: 0,
+    });
+    return { ok: true, writeId: writeId, path: targetPath, chunkSize: 4 * 1024 * 1024 };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) ? err.message : 'Unable to open file for writing' };
+  }
+}
+
+async function hostHandleBinaryRpc(ws, ab) {
+  if (!(ab instanceof ArrayBuffer) || ab.byteLength < 8) return;
+  const dv = new DataView(ab);
+  const reqId = dv.getInt32(0, false);
+  const metaLen = dv.getInt32(4, false);
+  if (metaLen <= 0 || 8 + metaLen > ab.byteLength) {
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: false, error: 'Malformed binary RPC' })); } catch (_) {}
+    return;
+  }
+  let meta = null;
+  try {
+    const metaBytes = new Uint8Array(ab, 8, metaLen);
+    meta = JSON.parse(new TextDecoder().decode(metaBytes));
+  } catch (_) {
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: false, error: 'Invalid RPC metadata' })); } catch (_) {}
+    return;
+  }
+  if (!meta || meta.op !== 'write_chunk') {
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: false, error: 'Unsupported binary operation' })); } catch (_) {}
+    return;
+  }
+  const st = hostState.writeStreams.get(meta.writeId);
+  if (!st) {
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: false, error: 'Write session not found' })); } catch (_) {}
+    return;
+  }
+  const chunkView = new Uint8Array(ab, 8 + metaLen);
+  const offset = Math.max(0, Number(meta.offset) || 0);
+  const jobPromise = st.writeChain.then(async () => {
+    await st.writable.write({ type: 'write', position: offset, data: chunkView });
+    st.writtenBytes += chunkView.byteLength;
+  });
+  st.writeChain = jobPromise.catch(() => {});
+  try {
+    await jobPromise;
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: true })); } catch (_) {}
+  } catch (err) {
+    try { ws.send(JSON.stringify({ reqId: reqId, ok: false, error: (err && err.message) ? err.message : 'Disk write failed' })); } catch (_) {}
+  }
+}
+
+async function hostFinishWrite(devId, msg) {
+  const st = hostState.writeStreams.get(msg.writeId);
+  if (!st) return { ok: false, error: 'Write session not found' };
+  hostState.writeStreams.delete(msg.writeId);
+  try {
+    await st.writeChain;
+    await st.writable.close();
+    hostState.fsaFileCache.delete(devId + '|' + st.targetPath);
+    const f = await st.fh.getFile();
+    const mime = guessHostMime(st.fileName, f.type);
+    const entry = {
+      name: st.fileName,
+      path: st.targetPath,
+      isDirectory: false,
+      size: f.size || st.writtenBytes,
+      lastModified: f.lastModified || Date.now(),
+      mimeType: mime,
+      mediaKind: classifyHostMediaKind(mime, st.fileName),
+      isMountRoot: false,
+    };
+    hostState.fsaFileCache.set(devId + '|' + st.targetPath, { handle: st.fh, file: f, ts: Date.now() });
+    return { ok: true, entry: entry };
+  } catch (err) {
+    try { await st.writable.abort(); } catch (_) {}
+    return { ok: false, error: (err && err.message) ? err.message : 'Failed to finalize file write' };
+  }
+}
+
+async function hostAbortWrite(writeId) {
+  const st = hostState.writeStreams.get(writeId);
+  if (!st) return;
+  hostState.writeStreams.delete(writeId);
+  try { await st.writeChain; } catch (_) {}
+  try { await st.writable.abort(); } catch (_) {}
 }
 
 function isDeviceOwner(devId) {
@@ -8491,6 +9917,10 @@ async function startHostServer(devId) {
         } catch (_) {}
       };
       laneWs.onmessage = ev => {
+        if (ev.data instanceof ArrayBuffer) {
+          hostHandleBinaryRpc(laneWs, ev.data);
+          return;
+        }
         if (typeof ev.data !== 'string') return;
         let msg = null;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
@@ -8530,10 +9960,15 @@ async function startHostServer(devId) {
           type: 'hello',
           hostSecret: hostSecret,
           roots: getHostRoots(devId).map(r => r.name),
+          writableRoots: getHostWritableRootNames(devId),
         }));
       };
 
       ws.onmessage = async ev => {
+        if (ev.data instanceof ArrayBuffer) {
+          hostHandleBinaryRpc(ws, ev.data);
+          return;
+        }
         if (typeof ev.data !== 'string') return;
         let msg = null;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
@@ -8556,6 +9991,17 @@ async function startHostServer(devId) {
         } else if (msg.op === 'stat') {
           const st = await hostStat(devId, msg.path);
           try { ws.send(JSON.stringify({ reqId: msg.reqId, ok: !!st, entry: st })); } catch (_) {}
+        } else if (msg.op === 'mkdir') {
+          const r = await hostCreateDirectory(devId, msg.path, msg.name);
+          try { ws.send(JSON.stringify(Object.assign({ reqId: msg.reqId }, r))); } catch (_) {}
+        } else if (msg.op === 'write_init') {
+          const r = await hostInitWrite(devId, msg);
+          try { ws.send(JSON.stringify(Object.assign({ reqId: msg.reqId }, r))); } catch (_) {}
+        } else if (msg.op === 'write_finish') {
+          const r = await hostFinishWrite(devId, msg);
+          try { ws.send(JSON.stringify(Object.assign({ reqId: msg.reqId }, r))); } catch (_) {}
+        } else if (msg.op === 'write_abort') {
+          await hostAbortWrite(msg.writeId);
         } else if (msg.op === 'p2p-offer') {
           handleHostP2pOffer(ws, devId, msg);
         } else if (msg.op === 'read') {
@@ -8640,6 +10086,10 @@ function cleanupHostSocketState() {
     try { pc.close(); } catch (_) {}
   }
   hostState.p2pPeers.clear();
+  for (const [, st] of hostState.writeStreams) {
+    try { st.writable.abort(); } catch (_) {}
+  }
+  hostState.writeStreams.clear();
   hostState.fsaDirCache.clear();
   hostState.fsaFileCache.clear();
   hostState.ws = null;
@@ -8732,6 +10182,9 @@ async function selectDeviceTab(devId) {
     state.loadedServerQuery = '';
     state.search = '';
     state.filter = 'ALL';
+    state.selectedPaths.clear();
+    state.lastSelectedIdx = -1;
+    syncBatchToolbar();
     if (el('searchInput')) el('searchInput').value = '';
     if (el('filterPills')) {
       el('filterPills').querySelectorAll('.pill').forEach(p => p.classList.toggle('active', p.dataset.kind === 'ALL'));
@@ -8743,6 +10196,7 @@ async function selectDeviceTab(devId) {
   renderDeviceTabsBar();
   const nextPath = state.pathByDevice[targetId] || '/';
   loadDir(nextPath, false);
+  refreshPlaybackProgress(targetId);
 }
 
 function renderDeviceTabsBar() {
@@ -8808,6 +10262,9 @@ function renderOfflineStage(dev) {
   const startLabel = hostState.connecting ? 'Starting...' : 'Start Server';
   const startDisabled = hostState.connecting || anotherLiveElsewhere;
 
+  const writeToggleLabel = hostState.allowIncomingWrites ? 'Uploads: On' : 'Uploads: Read-Only';
+  const writeToggleCls = hostState.allowIncomingWrites ? 'btn btn-soft' : 'btn btn-danger-soft';
+
   stage.innerHTML =
     '<div class="offline-big-title">OFFLINE</div>' +
     '<div class="offline-sub"><strong>' + escHtml(devName) + '</strong> is not sharing right now. Select folders and press <strong>Start Server</strong> on this device.</div>' +
@@ -8820,6 +10277,7 @@ function renderOfflineStage(dev) {
       errHtml +
       '<div class="host-actions-row">' +
         '<button type="button" id="hostAddFolderBtn" class="btn btn-soft">+ Select Folder</button>' +
+        (hasFsa ? '<button type="button" id="hostWriteToggleBtn" class="' + writeToggleCls + '">' + writeToggleLabel + '</button>' : '') +
         '<button type="button" id="hostStartBtn" class="btn btn-primary"' + (startDisabled ? ' disabled' : '') + '>' + startLabel + '</button>' +
       '</div>' +
       (anotherLiveElsewhere ? '<div class="host-panel-hint" style="color:var(--vlc);">This browser tab is already hosting another device. Stop it first to host here.</div>' : '') +
@@ -8836,6 +10294,7 @@ function renderOfflineStage(dev) {
     b.onclick = () => removeHostRootAt(devId, Number(b.dataset.idx));
   });
   el('hostAddFolderBtn').onclick = () => pickHostFolders(devId);
+  if (el('hostWriteToggleBtn')) el('hostWriteToggleBtn').onclick = () => toggleHostWrites(devId);
   el('hostStartBtn').onclick = () => startHostServer(devId);
   el('hostRenameTabBtn').onclick = () => renameCurrentDevice(dev);
   el('hostRemoveTabBtn').onclick = () => removeCurrentDevice(dev);
@@ -8872,12 +10331,16 @@ function renderHostLiveBanner() {
   }
 
   const roots = getHostRoots(hostedId);
+  const writableCount = getHostWritableRootNames(hostedId).length;
   const chipsHtml = roots.map((r, idx) =>
     '<span class="host-folder-chip">' +
       escHtml(r.name) +
+      (r.kind === 'fsa' && r.writable && hostState.allowIncomingWrites ? ' <span style="font-size:10px;opacity:0.75;">(R/W)</span>' : '') +
       '<button type="button" class="host-live-rm" data-idx="' + idx + '" title="Unshare folder">&times;</button>' +
     '</span>'
   ).join('');
+  const liveWriteLabel = hostState.allowIncomingWrites && writableCount > 0 ? 'Uploads: On' : 'Uploads: Read-Only';
+  const liveWriteCls = hostState.allowIncomingWrites && writableCount > 0 ? 'btn btn-soft' : 'btn btn-danger-soft';
   banner.innerHTML =
     '<div class="host-live-left">' +
       '<span class="dev-tab-dot online"></span>' +
@@ -8886,6 +10349,7 @@ function renderHostLiveBanner() {
     '</div>' +
     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
       '<button type="button" id="hostLiveAddBtn" class="btn btn-soft" style="height:32px;font-size:12px;">+ Add Folder</button>' +
+      (typeof window.showDirectoryPicker === 'function' ? '<button type="button" id="hostLiveWriteToggleBtn" class="' + liveWriteCls + '" style="height:32px;font-size:12px;">' + liveWriteLabel + '</button>' : '') +
       '<button type="button" id="hostStopBtn" class="btn btn-danger-soft" style="height:32px;font-size:12px;">Stop Server</button>' +
     '</div>';
   banner.classList.remove('hidden');
@@ -8893,6 +10357,7 @@ function renderHostLiveBanner() {
     b.onclick = () => removeHostRootAt(hostedId, Number(b.dataset.idx));
   });
   el('hostLiveAddBtn').onclick = () => pickHostFolders(hostedId);
+  if (el('hostLiveWriteToggleBtn')) el('hostLiveWriteToggleBtn').onclick = () => toggleHostWrites(hostedId);
   el('hostStopBtn').onclick = () => {
     stopHostServer();
     refreshDevices(false);
@@ -8979,6 +10444,9 @@ function stopDevicePollLoop() {
 }
 
 window.addEventListener('beforeunload', () => {
+  if (vlc.itemPath && typeof vlc.flushProgressFn === 'function') {
+    try { vlc.flushProgressFn(true, false, true); } catch (_) {}
+  }
   stopHostServer();
   stopDevicePollLoop();
 });

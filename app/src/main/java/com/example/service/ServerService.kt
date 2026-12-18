@@ -11,12 +11,15 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppPreferences
@@ -49,6 +52,10 @@ class ServerService : Service() {
         const val ACTION_ROTATE_QR = "com.example.action.ROTATE_QR"
         const val ACTION_REVOKE_SESSIONS = "com.example.action.REVOKE_SESSIONS"
         const val ACTION_CLEAR_HISTORY = "com.example.action.CLEAR_HISTORY"
+        const val ACTION_SEND_TO_DEVICE = "com.example.action.SEND_TO_DEVICE"
+        const val EXTRA_DEVICE_ID = "extra_device_id"
+        const val EXTRA_TARGET_PATH = "extra_target_path"
+        const val EXTRA_URIS = "extra_uris"
         private const val CHANNEL_ID = "steeldrop_server"
         private const val NOTIFICATION_ID = 1042
         private const val PREFS_SERVICE_STATE = "servy_service_state"
@@ -133,6 +140,25 @@ class ServerService : Service() {
                 if (httpServer == null) {
                     stopSelf()
                     return START_NOT_STICKY
+                }
+                return START_STICKY
+            }
+            ACTION_SEND_TO_DEVICE -> {
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
+                val targetPath = intent.getStringExtra(EXTRA_TARGET_PATH).orEmpty()
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, EXTRA_URIS, Uri::class.java).orEmpty()
+                if (httpServer == null) {
+                    ServerStateHolder.postUserMessage("Start the server before sending files to a device")
+                    if (!isDesiredRunning()) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    return START_STICKY
+                }
+                if (deviceId.isNotBlank() && targetPath.isNotBlank() && uris.isNotEmpty()) {
+                    serviceScope.launch {
+                        sendUrisToRemoteDevice(deviceId, targetPath, uris)
+                    }
                 }
                 return START_STICKY
             }
@@ -370,6 +396,7 @@ class ServerService : Service() {
                     addressesProvider = { NetworkUtils.getLocalAddresses(applicationContext) },
                     deviceRegistry = registry,
                     cacheDir = applicationContext.cacheDir,
+                    progressPersistFile = File(applicationContext.filesDir, "servy_playback_progress.json"),
                 )
 
                 server.start()
@@ -613,5 +640,149 @@ class ServerService : Service() {
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.notif_stop_action), stopIntent)
             .build()
+    }
+
+    private fun sendUrisToRemoteDevice(
+        deviceId: String,
+        targetPath: String,
+        uris: List<Uri>,
+    ) {
+        val registry = deviceRegistry
+        val session = registry?.getActiveSession(deviceId)
+        if (session == null) {
+            ServerStateHolder.postUserMessage("Device went offline before transfer started")
+            return
+        }
+        val cleanTarget = VirtualStorage.normalizeVirtualPath(targetPath)
+        if (!session.canWritePath(cleanTarget)) {
+            ServerStateHolder.postUserMessage("Target folder on device is read-only")
+            return
+        }
+        val deviceName = registry.getSnapshot(deviceId)?.name ?: "device"
+        var sentCount = 0
+        var lastError: String? = null
+
+        for (uri in uris) {
+            val (rawName, totalSize) = queryUriNameAndSize(uri)
+            val cleanName = VirtualStorage.sanitizeName(rawName)
+            val initResult = session.initWrite(cleanTarget, cleanName, totalSize, System.currentTimeMillis())
+            val init = initResult.getOrNull()
+            if (init == null) {
+                lastError = initResult.exceptionOrNull()?.message ?: "Unable to start upload"
+                continue
+            }
+
+            var written = 0L
+            var failedReason: String? = null
+            val chunkCap = init.chunkSize.coerceIn(64 * 1024, 2 * 1024 * 1024)
+            val buf = ByteArray(chunkCap)
+
+            try {
+                val input = contentResolver.openInputStream(uri)
+                if (input == null) {
+                    failedReason = "Unable to open selected file"
+                } else {
+                    input.use { stream ->
+                        while (true) {
+                            var filled = 0
+                            while (filled < buf.size) {
+                                val n = stream.read(buf, filled, buf.size - filled)
+                                if (n <= 0) break
+                                filled += n
+                            }
+                            if (filled <= 0) break
+                            val payload = if (filled == buf.size) buf else buf.copyOf(filled)
+                            val chunkRes = session.writeChunk(init.writeId, written, payload)
+                            if (chunkRes.isFailure) {
+                                failedReason = chunkRes.exceptionOrNull()?.message ?: "Chunk write failed"
+                                break
+                            }
+                            written += filled
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                failedReason = t.message ?: "Read failed"
+            }
+
+            if (failedReason != null) {
+                session.abortWrite(init.writeId)
+                lastError = failedReason
+                continue
+            }
+
+            val finishRes = session.finishWrite(init.writeId)
+            val finishedMeta = finishRes.getOrNull()
+            if (finishedMeta == null) {
+                session.abortWrite(init.writeId)
+                lastError = finishRes.exceptionOrNull()?.message ?: "Failed to save file on device"
+                continue
+            }
+
+            sentCount++
+            val recordedSize = if (finishedMeta.size > 0L) finishedMeta.size else written
+            registry.recordTransferEvent(
+                sourceDeviceId = deviceId,
+                action = "Upload",
+                fileName = finishedMeta.name.ifBlank { cleanName },
+                bytes = recordedSize,
+                clientIp = "This Phone",
+                clientLabel = "Android App",
+            )
+            ServerStateHolder.addActivity(
+                com.example.server.TransferActivity(
+                    id = System.nanoTime(),
+                    timestamp = System.currentTimeMillis(),
+                    action = "Upload",
+                    fileName = finishedMeta.name.ifBlank { cleanName },
+                    bytes = recordedSize,
+                    clientIp = "This Phone",
+                    sourceDeviceName = deviceName,
+                    clientLabel = "Android App",
+                )
+            )
+            ServerStateHolder.addBytes(recordedSize)
+        }
+
+        if (sentCount > 0) {
+            val noun = if (sentCount == 1) "file" else "files"
+            ServerStateHolder.postUserMessage("Sent $sentCount $noun to $deviceName")
+        } else {
+            ServerStateHolder.postUserMessage(lastError ?: "Failed to send files to $deviceName")
+        }
+    }
+
+    private fun queryUriNameAndSize(uri: Uri): Pair<String, Long> {
+        var name = ""
+        var size = 0L
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        name = cursor.getString(nameIdx).orEmpty()
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        if (size <= 0L) {
+            runCatching {
+                contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    if (pfd.statSize > 0L) size = pfd.statSize
+                }
+            }
+        }
+        val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
+        return (name.ifBlank { fallbackName }) to size.coerceAtLeast(0L)
     }
 }

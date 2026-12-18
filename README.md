@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.2.7-1F6FEB?style=flat-square" alt="Version v1.2.7" />
+    <img src="https://img.shields.io/badge/Version-v1.2.9-1F6FEB?style=flat-square" alt="Version v1.2.9" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -28,9 +28,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.2.7`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.2.9`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.2.7.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.2.9.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.
@@ -71,19 +71,20 @@ Choose either method on the other device's browser:
 - **Browse & Filter:** Switch between **All**, **Video**, **Audio**, **Images**, and **Docs**, use **Filter...** to search, or switch between list and grid views.
 - **Download Files or Folders:**
   - Click any file download button to save directly to disk—browsers with File System Access (Chrome/Edge) prompt for your folder/path up front and stream 4 parallel chunks straight to disk in real time with smooth speed & ETA, while browsers like Brave (default) or Firefox stream immediately via the browser's download manager at byte 0 with zero RAM buffering.
+  - Click **Select All** (or use checkboxes / Shift-click ranges) in Grid or List view to batch-download specific items via **Download Selected (ZIP)** or **Download Individual Files**.
   - Click **Download Zip** on any folder to stream the entire directory as a ZIP archive.
   - Open the **Transfers** tab in the browser to monitor active multi-stream disk transfers, cancel queued transfers, check history, or run **Test LAN Speed**.
 - **Upload to Your Phone:**
   - By default, **Read-Only Mode** is on to prevent accidental remote edits. To allow uploads, go to **Settings** on your phone, turn off **Read-Only Mode**, and tap **Apply Settings**.
   - Then drag & drop files/folders onto the browser dashboard, or click **Upload** / **Folder**.
 - **Built-in Media Player:**
-  - Tap any video or audio file to stream directly in the browser with instant timeline scrubbing.
+  - Tap any video or audio file to stream directly in the browser with instant timeline scrubbing, automatic **Continue Watching** resume timestamps across devices, and a last-30-second **Next Episode** quick-advance card with auto-next queueing.
   - Use player controls to switch **Audio Tracks** (hardware or FFmpeg server-decoded), boost **Volume**, fine-tune **Audio Delay**, toggle **Subtitles** & **Subtitle Size**, or jump between **Chapters**.
 
-### Step 6 — Share Multiple Devices via the Central Hub (`+ Add Device`)
+### Step 6 — Share & Upload Across Devices via the Central Hub (`+ Add Device`)
 1. Open Servy's web dashboard on an extra laptop or phone that also holds files you want to share.
-2. Click **`+ Add Device`** in the device tabs bar on the web dashboard and select a folder on that device.
-3. That remote device connects cleanly to your phone's central hub—any browser connected to Servy can now switch to that device's tab, browse its files, download them, or stream its videos seamlessly.
+2. Click **`+ Add Device`** in the device tabs bar on the web dashboard, optionally toggle **Allow uploads to my shared folders**, and select a folder on that device.
+3. That remote device connects cleanly to your phone's central hub—any connected browser or the Servy Android app (**Activity → Send Files**) can browse its files, download or stream them, create subfolders, and upload files directly back to writable device folders.
 
 ### Step 7 — Monitor Everything in the `Activity` Tab
 1. Open the **Activity** tab on your phone to view the compact single-row hub summary (**HOSTS**, **SHARED**, **VIEWERS**, and **SESSIONS**) and capped top-5 previews for **Devices**, **Viewers**, **Recent Transfers**, and **History**.

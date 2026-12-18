@@ -151,6 +151,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             loadOfflineHubTelemetry()
         }
+        viewModelScope.launch {
+            ServerStateHolder.userMessages.collect { msg ->
+                _snackbarEvents.tryEmit(msg)
+            }
+        }
         refreshStatus(userTriggered = false)
     }
 
@@ -499,6 +504,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 loadOfflineHubTelemetry(clearHistory = true)
             }
+        }
+    }
+
+    fun sendFilesToDevice(deviceId: String, targetPath: String, uris: List<Uri>) {
+        if (deviceId.isBlank() || targetPath.isBlank() || uris.isEmpty()) return
+        if (ServerStateHolder.state.value.status != ServerStatus.RUNNING) {
+            _snackbarEvents.tryEmit("Start the server before sending files")
+            return
+        }
+        val intent = Intent(appContext, ServerService::class.java).apply {
+            action = ServerService.ACTION_SEND_TO_DEVICE
+            putExtra(ServerService.EXTRA_DEVICE_ID, deviceId)
+            putExtra(ServerService.EXTRA_TARGET_PATH, targetPath)
+            putParcelableArrayListExtra(ServerService.EXTRA_URIS, ArrayList(uris))
+        }
+        val started = runCatching { appContext.startService(intent) }.isSuccess
+        if (started) {
+            val noun = if (uris.size == 1) "file" else "files"
+            _snackbarEvents.tryEmit("Sending ${uris.size} $noun...")
+        } else {
+            _snackbarEvents.tryEmit("Unable to start transfer service")
         }
     }
 

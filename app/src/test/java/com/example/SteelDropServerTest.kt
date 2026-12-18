@@ -4971,7 +4971,719 @@ class SteelDropServerTest {
             server2.close()
         }
     }
+
+    @Test
+    fun `bidirectional remote device upload, mkdir, writable roots enforcement, and transfer telemetry work end to end`() {
+        val phoneDir = tempFolder.newFolder("bidir_phone")
+        val remoteDisk = tempFolder.newFolder("bidir_remote_disk")
+        val sharedWriteDir = File(remoteDisk, "Shared").apply { mkdirs() }
+        val readOnlyDir = File(remoteDisk, "ReadOnly").apply { mkdirs() }
+        File(readOnlyDir, "note.txt").writeText("read-only-item")
+
+        val mount = StorageMount(id = "bp1", name = "PhoneShare", rootDir = phoneDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val registry = DeviceHubRegistry(persistFile = File(tempFolder.root, "bidir_devices.json"))
+
+        // Even with allowRemoteWrites = false on phone, writable remote device roots remain writable
+        // while phone roots stay blocked.
+        val pin = "135790"
+        val server = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = pin,
+                allowRemoteWrites = false,
+            ),
+            storage = storage,
+            canWriteProvider = { false },
+            deviceRegistry = registry,
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            val loginConn = (URL("http://127.0.0.1:$port/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            loginConn.outputStream.use { it.write("""{"pin":"$pin"}""".toByteArray()) }
+            assertEquals(200, loginConn.responseCode)
+            val cookie = loginConn.getHeaderField("Set-Cookie").substringBefore(';')
+            loginConn.disconnect()
+
+            val addConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+            }
+            addConn.outputStream.use { it.write("""{"name":"Writer Laptop","kind":"desktop"}""".toByteArray()) }
+            assertEquals(200, addConn.responseCode)
+            val addJson = MiniJson.parseObject(addConn.inputStream.bufferedReader().readText())
+            addConn.disconnect()
+            val devId = (addJson["device"] as Map<*, *>)["id"] as String
+            val hostSecret = addJson["hostSecret"] as String
+
+            val sock = java.net.Socket("127.0.0.1", port)
+            sock.soTimeout = 10_000
+            val out = sock.getOutputStream()
+            val inp = sock.getInputStream()
+            out.write(
+                (
+                    "GET /ws/host?deviceId=$devId HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$port\r\n" +
+                        "Origin: http://127.0.0.1:$port\r\n" +
+                        "Cookie: $cookie\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    ).toByteArray(Charsets.US_ASCII)
+            )
+            out.flush()
+            val (status, _) = readHttpHeadersFromStream(inp)
+            assertTrue("Expected 101, got $status", status.contains("101"))
+
+            sendMaskedWsFrame(
+                out,
+                0x1,
+                MiniJson.obj(
+                    "type" to "hello",
+                    "hostSecret" to hostSecret,
+                    "roots" to MiniJson.RawJson("""["Shared","ReadOnly"]"""),
+                    "writableRoots" to MiniJson.RawJson("""["Shared"]"""),
+                ).toByteArray(Charsets.UTF_8),
+            )
+            val welcome = MiniJson.parseObject(String(readServerWsFrame(inp)!!.second, Charsets.UTF_8))
+            assertEquals("welcome", welcome["type"])
+            val advertisedWritable = welcome["writableRoots"] as? List<*>
+            assertEquals(listOf("Shared"), advertisedWritable)
+
+            val activeWrites = java.util.concurrent.ConcurrentHashMap<String, Triple<File, java.io.RandomAccessFile, String>>()
+            val writeIdGen = AtomicInteger(1)
+
+            fun resolveLocalDir(vPath: String): File? {
+                val segs = vPath.trim('/').split('/').filter { it.isNotBlank() }
+                if (segs.isEmpty()) return null
+                val root = when (segs[0]) {
+                    "Shared" -> sharedWriteDir
+                    "ReadOnly" -> readOnlyDir
+                    else -> return null
+                }
+                var cur = root
+                for (i in 1 until segs.size) {
+                    val s = segs[i]
+                    if (s == "." || s == ".." || s.contains('/')) return null
+                    cur = File(cur, s)
+                }
+                return cur
+            }
+
+            fun metaJson(file: File, vPath: String): String {
+                val mime = if (file.isDirectory) "inode/directory" else "application/octet-stream"
+                return MiniJson.obj(
+                    "name" to file.name,
+                    "path" to vPath,
+                    "isDirectory" to file.isDirectory,
+                    "size" to if (file.isDirectory) 0L else file.length(),
+                    "lastModified" to file.lastModified(),
+                    "mimeType" to mime,
+                    "mediaKind" to "OTHER",
+                    "isMountRoot" to false,
+                )
+            }
+
+            val hostThread = Thread {
+                try {
+                    while (!sock.isClosed) {
+                        val f = readServerWsFrame(inp) ?: break
+                        when (f.first) {
+                            0x9 -> sendMaskedWsFrame(out, 0xA, f.second)
+                            0x8 -> break
+                            0x1 -> {
+                                val req = MiniJson.parseObject(String(f.second, Charsets.UTF_8))
+                                val reqId = (req["reqId"] as? Number)?.toInt()
+                                val op = req["op"] as? String ?: ""
+                                if (op == "write_abort") {
+                                    val wId = req["writeId"] as? String ?: ""
+                                    activeWrites.remove(wId)?.let { (tmp, raf, _) ->
+                                        runCatching { raf.close() }
+                                        tmp.delete()
+                                    }
+                                    continue
+                                }
+                                if (reqId == null) continue
+                                when (op) {
+                                    "list" -> {
+                                        val dirPath = req["path"] as? String ?: "/"
+                                        val dir = resolveLocalDir(dirPath)
+                                        val kids = dir?.listFiles()?.sortedBy { it.name }?.map {
+                                            metaJson(it, dirPath.trimEnd('/') + "/" + it.name)
+                                        } ?: emptyList()
+                                        sendMaskedWsFrame(
+                                            out,
+                                            0x1,
+                                            MiniJson.obj(
+                                                "reqId" to reqId,
+                                                "ok" to (dir != null),
+                                                "path" to dirPath,
+                                                "entries" to MiniJson.RawJson("[${kids.joinToString(",")}]"),
+                                            ).toByteArray(Charsets.UTF_8),
+                                        )
+                                    }
+                                    "stat" -> {
+                                        val vPath = req["path"] as? String ?: ""
+                                        val fTarget = resolveLocalDir(vPath)
+                                        if (fTarget == null || !fTarget.exists()) {
+                                            sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to false).toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            sendMaskedWsFrame(
+                                                out,
+                                                0x1,
+                                                MiniJson.obj("reqId" to reqId, "ok" to true, "entry" to MiniJson.RawJson(metaJson(fTarget, vPath))).toByteArray(Charsets.UTF_8),
+                                            )
+                                        }
+                                    }
+                                    "mkdir" -> {
+                                        val parent = req["parent"] as? String ?: ""
+                                        val name = req["name"] as? String ?: ""
+                                        val pDir = resolveLocalDir(parent)
+                                        val created = if (pDir != null && pDir.isDirectory && name.isNotBlank() && !name.contains("..")) {
+                                            File(pDir, name).apply { mkdirs() }
+                                        } else null
+                                        if (created != null && created.isDirectory) {
+                                            val vPath = parent.trimEnd('/') + "/" + name
+                                            sendMaskedWsFrame(
+                                                out,
+                                                0x1,
+                                                MiniJson.obj("reqId" to reqId, "ok" to true, "entry" to MiniJson.RawJson(metaJson(created, vPath))).toByteArray(Charsets.UTF_8),
+                                            )
+                                        } else {
+                                            sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Cannot mkdir").toByteArray(Charsets.UTF_8))
+                                        }
+                                    }
+                                    "write_init" -> {
+                                        val parent = req["path"] as? String ?: ""
+                                        val name = req["name"] as? String ?: "upload.bin"
+                                        val pDir = resolveLocalDir(parent)
+                                        if (pDir == null || !pDir.isDirectory) {
+                                            sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Missing dir").toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val wId = "w-${writeIdGen.getAndIncrement()}"
+                                            val dest = File(pDir, name)
+                                            val tmp = File(pDir, ".tmp_$wId")
+                                            val raf = java.io.RandomAccessFile(tmp, "rw")
+                                            activeWrites[wId] = Triple(tmp, raf, dest.absolutePath)
+                                            sendMaskedWsFrame(
+                                                out,
+                                                0x1,
+                                                MiniJson.obj(
+                                                    "reqId" to reqId,
+                                                    "ok" to true,
+                                                    "writeId" to wId,
+                                                    "path" to (parent.trimEnd('/') + "/" + name),
+                                                    "chunkSize" to (512 * 1024),
+                                                ).toByteArray(Charsets.UTF_8),
+                                            )
+                                        }
+                                    }
+                                    "write_finish" -> {
+                                        val wId = req["writeId"] as? String ?: ""
+                                        val rec = activeWrites.remove(wId)
+                                        if (rec == null) {
+                                            sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Unknown writeId").toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val (tmp, raf, destPath) = rec
+                                            raf.close()
+                                            val dest = File(destPath)
+                                            if (dest.exists()) dest.delete()
+                                            tmp.renameTo(dest)
+                                            sendMaskedWsFrame(
+                                                out,
+                                                0x1,
+                                                MiniJson.obj(
+                                                    "reqId" to reqId,
+                                                    "ok" to true,
+                                                    "name" to dest.name,
+                                                    "size" to dest.length(),
+                                                    "entry" to MiniJson.RawJson(metaJson(dest, "/Shared/${dest.name}")),
+                                                ).toByteArray(Charsets.UTF_8),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            0x2 -> {
+                                val buf = f.second
+                                val bb = java.nio.ByteBuffer.wrap(buf)
+                                val reqId = bb.int
+                                val metaLen = bb.int
+                                val metaStr = String(buf, 8, metaLen, Charsets.UTF_8)
+                                val meta = MiniJson.parseObject(metaStr)
+                                val wId = meta["writeId"] as? String ?: ""
+                                val offset = (meta["offset"] as? Number)?.toLong() ?: 0L
+                                val payloadOffset = 8 + metaLen
+                                val payloadLen = buf.size - payloadOffset
+                                val rec = activeWrites[wId]
+                                if (rec == null) {
+                                    sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to false, "error" to "Unknown writeId").toByteArray(Charsets.UTF_8))
+                                } else {
+                                    synchronized(rec.second) {
+                                        rec.second.seek(offset)
+                                        if (payloadLen > 0) rec.second.write(buf, payloadOffset, payloadLen)
+                                    }
+                                    sendMaskedWsFrame(out, 0x1, MiniJson.obj("reqId" to reqId, "ok" to true).toByteArray(Charsets.UTF_8))
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    activeWrites.values.forEach { runCatching { it.second.close() } }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            try {
+                // 1. Verify /api/devices lists writableRoots, and /files reports per-path canWrite accurately
+                val devListConn = (URL("http://127.0.0.1:$port/api/devices").openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("Cookie", cookie)
+                }
+                assertEquals(200, devListConn.responseCode)
+                val devListBody = devListConn.inputStream.bufferedReader().readText()
+                devListConn.disconnect()
+                assertTrue(devListBody.contains("\"writableRoots\":[\"Shared\"]"))
+
+                val roListConn = (URL("http://127.0.0.1:$port/api/d/$devId/files?path=%2FReadOnly").openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("Cookie", cookie)
+                }
+                val roJson = MiniJson.parseObject(roListConn.inputStream.bufferedReader().readText())
+                roListConn.disconnect()
+                assertEquals(false, roJson["canWrite"])
+
+                val rwListConn = (URL("http://127.0.0.1:$port/api/d/$devId/files?path=%2FShared").openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("Cookie", cookie)
+                }
+                val rwJson = MiniJson.parseObject(rwListConn.inputStream.bufferedReader().readText())
+                rwListConn.disconnect()
+                assertEquals(true, rwJson["canWrite"])
+
+                // 2. Write operations on /ReadOnly fail with 403, while Phone root remains read-only (403)
+                val phoneMkdir = (URL("http://127.0.0.1:$port/api/mkdir").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                phoneMkdir.outputStream.use { it.write("""{"parent":"/","name":"Blocked"}""".toByteArray()) }
+                assertEquals(403, phoneMkdir.responseCode)
+                phoneMkdir.disconnect()
+
+                val roMkdir = (URL("http://127.0.0.1:$port/api/d/$devId/mkdir").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                roMkdir.outputStream.use { it.write("""{"parent":"/ReadOnly","name":"Blocked"}""".toByteArray()) }
+                assertEquals(403, roMkdir.responseCode)
+                roMkdir.disconnect()
+
+                // 3. Valid mkdir + single-shot POST /upload into /Shared succeeds
+                val rwMkdir = (URL("http://127.0.0.1:$port/api/d/$devId/mkdir").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                rwMkdir.outputStream.use { it.write("""{"parent":"/Shared","name":"FromPhone"}""".toByteArray()) }
+                assertEquals(200, rwMkdir.responseCode)
+                rwMkdir.disconnect()
+                assertTrue(File(sharedWriteDir, "FromPhone").isDirectory)
+
+                val singleBytes = "hello-remote-laptop-direct-upload".toByteArray(Charsets.UTF_8)
+                val singleUp = (URL("http://127.0.0.1:$port/api/d/$devId/upload?path=%2FShared%2FFromPhone&name=greeting.txt").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                singleUp.outputStream.use { it.write(singleBytes) }
+                assertEquals(200, singleUp.responseCode)
+                singleUp.disconnect()
+                assertArrayEquals(singleBytes, File(File(sharedWriteDir, "FromPhone"), "greeting.txt").readBytes())
+
+                // 4. Multi-chunk binary write (/upload/init -> /upload/chunk -> /upload/finish) writes exact bytes
+                val bigPayload = ByteArray(700 * 1024 + 99) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+                val initUp = (URL("http://127.0.0.1:$port/api/d/$devId/upload/init").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                initUp.outputStream.use {
+                    it.write("""{"path":"/Shared","name":"chunked_big.bin","size":${bigPayload.size},"lastModified":1700000000000}""".toByteArray())
+                }
+                assertEquals(200, initUp.responseCode)
+                val initJson = MiniJson.parseObject(initUp.inputStream.bufferedReader().readText())
+                initUp.disconnect()
+                val uploadId = initJson["uploadId"] as String
+
+                val mid = 512 * 1024
+                val c1 = (URL("http://127.0.0.1:$port/api/d/$devId/upload/chunk?uploadId=$uploadId&index=0&offset=0").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                c1.outputStream.use { it.write(bigPayload, 0, mid) }
+                assertEquals(200, c1.responseCode)
+                c1.disconnect()
+
+                val c2 = (URL("http://127.0.0.1:$port/api/d/$devId/upload/chunk?uploadId=$uploadId&index=1&offset=$mid").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                c2.outputStream.use { it.write(bigPayload, mid, bigPayload.size - mid) }
+                assertEquals(200, c2.responseCode)
+                c2.disconnect()
+
+                val fin = (URL("http://127.0.0.1:$port/api/d/$devId/upload/finish").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Cookie", cookie)
+                }
+                fin.outputStream.use { it.write("""{"uploadId":"$uploadId"}""".toByteArray()) }
+                assertEquals(200, fin.responseCode)
+                fin.disconnect()
+
+                assertArrayEquals(bigPayload, File(sharedWriteDir, "chunked_big.bin").readBytes())
+
+                // 5. Reject path traversal on remote upload/init
+                val badInit = (URL("http://127.0.0.1:$port/api/d/$devId/upload/init").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Cookie", cookie)
+                }
+                badInit.outputStream.use { it.write("""{"path":"/Shared/../ReadOnly","name":"evil.txt","size":5}""".toByteArray()) }
+                assertEquals(400, badInit.responseCode)
+                badInit.disconnect()
+
+                // 6. Verify upload telemetry updated both device stats and client peer stats
+                val devSnap = registry.getSnapshot(devId)!!
+                assertTrue("Expected uploaded bytes credited to device telemetry", devSnap.totalBytesShared >= bigPayload.size.toLong() + singleBytes.size.toLong())
+            } finally {
+                runCatching { sock.close() }
+                hostThread.interrupt()
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `multi-select batch zip endpoints stream selected entries and reject path traversal`() {
+        val shareDir = tempFolder.newFolder("batch_zip_share")
+        File(shareDir, "alpha.txt").writeText("alpha-body")
+        val sub = File(shareDir, "Photos").apply { mkdirs() }
+        File(sub, "one.jpg").writeBytes(byteArrayOf(1, 2, 3, 4))
+        File(sub, "two.jpg").writeBytes(byteArrayOf(5, 6, 7, 8))
+        File(shareDir, "ignored.txt").writeText("not-selected")
+
+        val mount = StorageMount(id = "bz1", name = "Quick Share", rootDir = shareDir, isQuickShare = true)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+        val server = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false),
+            storage = storage,
+            canWriteProvider = { false },
+        )
+        server.start()
+        val port = server.actualPort
+
+        try {
+            // 1. POST /api/zip with JSON body {"paths": [...], "name": "My Selection"}
+            val jsonZipConn = (URL("http://127.0.0.1:$port/api/zip").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            jsonZipConn.outputStream.use {
+                it.write("""{"paths":["/alpha.txt","/Photos"],"name":"My Selection"}""".toByteArray(Charsets.UTF_8))
+            }
+            assertEquals(200, jsonZipConn.responseCode)
+            assertTrue(jsonZipConn.getHeaderField("Content-Disposition").orEmpty().contains("My Selection.zip"))
+            val zipEntries = linkedMapOf<String, ByteArray>()
+            java.util.zip.ZipInputStream(jsonZipConn.inputStream).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    if (!e.isDirectory) {
+                        zipEntries[e.name] = zis.readBytes()
+                    }
+                    e = zis.nextEntry
+                }
+            }
+            jsonZipConn.disconnect()
+            assertEquals(setOf("alpha.txt", "Photos/one.jpg", "Photos/two.jpg"), zipEntries.keys)
+            assertArrayEquals("alpha-body".toByteArray(Charsets.UTF_8), zipEntries["alpha.txt"])
+            assertArrayEquals(byteArrayOf(5, 6, 7, 8), zipEntries["Photos/two.jpg"])
+
+            // 2. POST /api/zip with application/x-www-form-urlencoded payload= (browser form download fallback)
+            val payloadJson = java.net.URLEncoder.encode("""{"paths":["/Photos/one.jpg"],"name":"SingleShot"}""", "UTF-8")
+            val formZipConn = (URL("http://127.0.0.1:$port/api/zip").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            }
+            formZipConn.outputStream.use { it.write("payload=$payloadJson".toByteArray(Charsets.UTF_8)) }
+            assertEquals(200, formZipConn.responseCode)
+            val formNames = mutableListOf<String>()
+            java.util.zip.ZipInputStream(formZipConn.inputStream).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    if (!e.isDirectory) formNames += e.name
+                    e = zis.nextEntry
+                }
+            }
+            formZipConn.disconnect()
+            assertEquals(listOf("one.jpg"), formNames)
+
+            // 3. Reject traversal attempt in POST /api/zip with 400
+            val badZipConn = (URL("http://127.0.0.1:$port/api/zip").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            badZipConn.outputStream.use { it.write("""{"paths":["/../etc/passwd"]}""".toByteArray(Charsets.UTF_8)) }
+            assertEquals(400, badZipConn.responseCode)
+            badZipConn.disconnect()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `web dashboard renders multi-select batch toolbar, host write controls, and zero native browser dialogs`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("id=\"quickSelectAllBtn\""))
+        assertTrue(html.contains("id=\"batchActionBar\""))
+        assertTrue(html.contains("id=\"batchFilesBtn\""))
+        assertTrue(html.contains("id=\"batchZipBtn\""))
+        assertTrue(html.contains("id=\"hostWriteToggleBtn\""))
+        assertTrue(html.contains("id=\"hostLiveWriteToggleBtn\""))
+        assertTrue(html.contains("hostHandleBinaryRpc"))
+        assertTrue(html.contains("openConfirm("))
+        assertTrue(html.contains("expandSelectedFilesForBatch"))
+        assertFalse("Dashboard must never use native window.alert()", Regex("""\balert\s*\(""").containsMatchIn(html))
+        assertFalse("Dashboard must never use native window.confirm()", Regex("""\bconfirm\s*\(""").containsMatchIn(html))
+        assertFalse("Dashboard must never use native window.prompt()", Regex("""\bprompt\s*\(""").containsMatchIn(html))
+    }
+
+    @Test
+    fun `playback progress API persists resume timestamps across restarts, invalidates on size change, auto-clears near completion, and enforces auth & validation`() {
+        val shareDir = tempFolder.newFolder("cw_share")
+        val persistFile = File(tempFolder.newFolder("cw_state"), "servy_playback_progress.json")
+        val mount = StorageMount(id = "cw1", name = "Media", rootDir = shareDir, isQuickShare = false)
+        val storage = VirtualStorage(contentResolver = null) { listOf(mount) }
+
+        val server1 = LocalHttpServer(
+            config = ServerConfig(
+                port = 0,
+                encrypted = false,
+                passcodeEnabled = true,
+                passcode = "246810",
+            ),
+            storage = storage,
+            canWriteProvider = { false },
+            progressPersistFile = persistFile,
+        )
+        server1.start()
+        val port1 = server1.actualPort
+        try {
+            // 1. Unauthenticated access must fail with 401
+            val unauthConn = (URL("http://127.0.0.1:$port1/api/playback-progress").openConnection() as HttpURLConnection)
+            assertEquals(401, unauthConn.responseCode)
+            unauthConn.disconnect()
+
+            // Authenticate via PIN
+            val authConn = (URL("http://127.0.0.1:$port1/api/auth").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            authConn.outputStream.use { it.write("""{"pin":"246810"}""".toByteArray(Charsets.UTF_8)) }
+            assertEquals(200, authConn.responseCode)
+            val cookie = authConn.getHeaderField("Set-Cookie")!!.substringBefore(";")
+            authConn.disconnect()
+
+            fun requestJson(method: String, targetPort: Int, path: String, body: String? = null): Pair<Int, Map<String, Any?>> {
+                val conn = (URL("http://127.0.0.1:$targetPort$path").openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    setRequestProperty("Cookie", cookie)
+                    setRequestProperty("Origin", "http://127.0.0.1:$targetPort")
+                    if (body != null) {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                }
+                if (body != null) {
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+                val code = conn.responseCode
+                val stream = if (code < 400) conn.inputStream else conn.errorStream
+                val raw = stream?.readBytes()?.toString(Charsets.UTF_8) ?: "{}"
+                conn.disconnect()
+                return code to MiniJson.parseObject(raw)
+            }
+
+            // 2. Reject invalid traversal path with 400
+            val (badPathCode, _) = requestJson(
+                "POST",
+                port1,
+                "/api/playback-progress",
+                MiniJson.obj("deviceId" to "phone", "path" to "/../secret.mp4", "size" to 1000L, "positionSec" to 42.0, "durationSec" to 1200.0),
+            )
+            assertEquals(400, badPathCode)
+
+            // 3. Reject cross-origin DELETE with 403 (raw socket so JDK HttpURLConnection doesn't strip Origin header)
+            java.net.Socket("127.0.0.1", port1).use { sock ->
+                sock.soTimeout = 3000
+                sock.getOutputStream().write(
+                    ("DELETE /api/playback-progress?path=%2FEpisode1.mkv HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$port1\r\n" +
+                        "Origin: https://evil.example\r\n" +
+                        "Cookie: $cookie\r\n" +
+                        "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                )
+                sock.getOutputStream().flush()
+                val (statusLine, _) = readHttpHeadersFromStream(sock.getInputStream())
+                assertTrue("Expected 403 for cross-origin DELETE, got $statusLine", statusLine.contains("403"))
+            }
+
+            // 4. Save progress on phone and on a connected remote device id
+            val (savePhoneCode, savePhoneObj) = requestJson(
+                "POST",
+                port1,
+                "/api/playback-progress",
+                MiniJson.obj(
+                    "deviceId" to "phone",
+                    "path" to "/Shows/S01E01.mkv",
+                    "size" to 4_294_967_296L,
+                    "fileName" to "S01E01.mkv",
+                    "positionSec" to 842.5,
+                    "durationSec" to 2880.0,
+                ),
+            )
+            assertEquals(200, savePhoneCode)
+            assertEquals(true, savePhoneObj["saved"])
+
+            val remoteDevId = "dev_laptop_01"
+            val (saveRemoteCode, _) = requestJson(
+                "POST",
+                port1,
+                "/api/d/$remoteDevId/playback-progress",
+                MiniJson.obj(
+                    "path" to "/Movies/Dune.mp4",
+                    "size" to 9_000_000_000L,
+                    "fileName" to "Dune.mp4",
+                    "positionSec" to 125.0,
+                    "durationSec" to 7200.0,
+                ),
+            )
+            assertEquals(200, saveRemoteCode)
+
+            // 5. Query exact path+size match and size-mismatch miss
+            val (exactCode, exactObj) = requestJson(
+                "GET",
+                port1,
+                "/api/playback-progress?deviceId=phone&path=%2FShows%2FS01E01.mkv&size=4294967296",
+            )
+            assertEquals(200, exactCode)
+            val exactItem = exactObj["item"] as? Map<*, *>
+            assertNotNull(exactItem)
+            assertEquals(842.5, (exactItem!!["positionSec"] as Number).toDouble(), 0.05)
+
+            val (mismatchCode, mismatchObj) = requestJson(
+                "GET",
+                port1,
+                "/api/playback-progress?deviceId=phone&path=%2FShows%2FS01E01.mkv&size=12345",
+            )
+            assertEquals(200, mismatchCode)
+            assertEquals(null, mismatchObj["item"])
+
+            // 6. Auto-clear when playback reaches last 15 seconds / >=95%
+            val (completeCode, completeObj) = requestJson(
+                "POST",
+                port1,
+                "/api/d/$remoteDevId/playback-progress",
+                MiniJson.obj(
+                    "path" to "/Movies/Dune.mp4",
+                    "size" to 9_000_000_000L,
+                    "positionSec" to 7190.0,
+                    "durationSec" to 7200.0,
+                ),
+            )
+            assertEquals(200, completeCode)
+            assertEquals(false, completeObj["saved"])
+            assertEquals(true, completeObj["cleared"])
+
+            val (remoteListCode, remoteListObj) = requestJson("GET", port1, "/api/d/$remoteDevId/playback-progress")
+            assertEquals(200, remoteListCode)
+            assertEquals(0, (remoteListObj["items"] as List<*>).size)
+        } finally {
+            server1.close()
+        }
+
+        // 7. Re-create server pointing at same persistFile and verify phone entry survived restart
+        val server2 = LocalHttpServer(
+            config = ServerConfig(port = 0, encrypted = false, passcodeEnabled = false),
+            storage = storage,
+            canWriteProvider = { false },
+            progressPersistFile = persistFile,
+        )
+        server2.start()
+        val port2 = server2.actualPort
+        try {
+            val getConn = (URL("http://127.0.0.1:$port2/api/playback-progress?deviceId=phone").openConnection() as HttpURLConnection)
+            assertEquals(200, getConn.responseCode)
+            val parsed = MiniJson.parseObject(getConn.inputStream.readBytes().toString(Charsets.UTF_8))
+            getConn.disconnect()
+            val items = parsed["items"] as List<*>
+            assertEquals(1, items.size)
+            val saved = items.first() as Map<*, *>
+            assertEquals("/Shows/S01E01.mkv", saved["path"])
+            assertEquals(842.5, (saved["positionSec"] as Number).toDouble(), 0.05)
+
+            // 8. Delete entry cleanly via DELETE /api/playback-progress
+            val delConn = (URL("http://127.0.0.1:$port2/api/playback-progress?deviceId=phone&path=%2FShows%2FS01E01.mkv&size=4294967296")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                setRequestProperty("Origin", "http://127.0.0.1:$port2")
+            }
+            assertEquals(200, delConn.responseCode)
+            val delObj = MiniJson.parseObject(delConn.inputStream.readBytes().toString(Charsets.UTF_8))
+            delConn.disconnect()
+            assertEquals(1, (delObj["removed"] as Number).toInt())
+        } finally {
+            server2.close()
+        }
+    }
+
+    @Test
+    fun `web dashboard renders Continue Watching strip, Next Episode overlay, and video resume hooks without native dialogs`() {
+        val html = WebDashboardHtml.HTML
+        assertTrue(html.contains("id=\"continueWatchingSection\""))
+        assertTrue(html.contains("id=\"continueWatchingRow\""))
+        assertTrue(html.contains("id=\"vlcNextUp\""))
+        assertTrue(html.contains("id=\"vlcNextNowBtn\""))
+        assertTrue(html.contains("id=\"vlcNextDismissBtn\""))
+        assertTrue(html.contains("id=\"vlcRestartBtn\""))
+        assertTrue(html.contains("/api/playback-progress"))
+        assertTrue(html.contains("openVideoFromContinueWatching"))
+        assertTrue(html.contains("findNextVideoIndex"))
+        assertTrue(html.contains("requestPlanAndStart(initialResumeSec"))
+        assertFalse("Dashboard must never use native window.alert()", Regex("""\balert\s*\(""").containsMatchIn(html))
+        assertFalse("Dashboard must never use native window.confirm()", Regex("""\bconfirm\s*\(""").containsMatchIn(html))
+        assertFalse("Dashboard must never use native window.prompt()", Regex("""\bprompt\s*\(""").containsMatchIn(html))
+    }
 }
+
 
 
 

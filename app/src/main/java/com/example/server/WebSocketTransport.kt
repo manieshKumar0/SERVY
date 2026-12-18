@@ -81,6 +81,10 @@ internal class WebSocketHostSession(
             writeWsFrame(laneOutput, laneWriteLock, closed, OPCODE_TEXT, text.toByteArray(Charsets.UTF_8))
         }
 
+        fun sendBinaryChunkRpc(reqId: Int, metaUtf8: ByteArray, payload: ByteArray) {
+            writeBinaryRpcFrame(laneOutput, laneWriteLock, closed, reqId, metaUtf8, payload)
+        }
+
         private fun sendControlFrame(opcode: Int, payload: ByteArray) {
             val capped = if (payload.size > 125) payload.copyOf(125) else payload
             writeWsFrame(laneOutput, laneWriteLock, closed, opcode, capped)
@@ -204,6 +208,8 @@ internal class WebSocketHostSession(
     private val closed = AtomicBoolean(false)
     @Volatile
     private var attached = false
+    @Volatile
+    private var advertisedWritableRoots: List<String> = emptyList()
     val sessionNonce: String = randomNonceHex()
 
     companion object {
@@ -402,6 +408,53 @@ internal class WebSocketHostSession(
                 output.flush()
             }
         }
+
+        private fun writeBinaryRpcFrame(
+            output: OutputStream,
+            writeLock: Any,
+            closed: AtomicBoolean,
+            reqId: Int,
+            metaUtf8: ByteArray,
+            payload: ByteArray,
+        ) {
+            val totalLen = 8L + metaUtf8.size.toLong() + payload.size.toLong()
+            if (totalLen > MAX_FRAME_BYTES) {
+                throw IOException("Binary RPC frame too large: $totalLen")
+            }
+            val hdr = byteArrayOf(
+                ((reqId ushr 24) and 0xFF).toByte(),
+                ((reqId ushr 16) and 0xFF).toByte(),
+                ((reqId ushr 8) and 0xFF).toByte(),
+                (reqId and 0xFF).toByte(),
+                ((metaUtf8.size ushr 24) and 0xFF).toByte(),
+                ((metaUtf8.size ushr 16) and 0xFF).toByte(),
+                ((metaUtf8.size ushr 8) and 0xFF).toByte(),
+                (metaUtf8.size and 0xFF).toByte(),
+            )
+            synchronized(writeLock) {
+                if (closed.get()) throw IOException("WebSocket closed")
+                output.write(0x80 or OPCODE_BINARY)
+                when {
+                    totalLen <= 125L -> output.write(totalLen.toInt())
+                    totalLen <= 65535L -> {
+                        val len16 = totalLen.toInt()
+                        output.write(126)
+                        output.write((len16 ushr 8) and 0xFF)
+                        output.write(len16 and 0xFF)
+                    }
+                    else -> {
+                        output.write(127)
+                        for (shift in 56 downTo 0 step 8) {
+                            output.write(((totalLen ushr shift) and 0xFFL).toInt())
+                        }
+                    }
+                }
+                output.write(hdr)
+                if (metaUtf8.isNotEmpty()) output.write(metaUtf8)
+                if (payload.isNotEmpty()) output.write(payload)
+                output.flush()
+            }
+        }
     }
 
     internal fun activeDataLaneCount(): Int = dataLanes.count { !it.closed.get() }
@@ -534,9 +587,11 @@ internal class WebSocketHostSession(
             }
             val secret = obj["hostSecret"] as? String ?: ""
             val roots = parseStringList(obj["roots"])
-            when (val res = registry.attachHostSession(deviceId, secret, roots, this, hostIp, userAgentHint)) {
+            val writableRoots = parseStringList(obj["writableRoots"]).filter { roots.contains(it) }
+            when (val res = registry.attachHostSession(deviceId, secret, roots, this, hostIp, userAgentHint, writableRoots)) {
                 is DeviceHubRegistry.AttachResult.Ok -> {
                     attached = true
+                    advertisedWritableRoots = writableRoots
                     runCatching { setSocketTimeoutMs(30_000) }
                     sendText(
                         MiniJson.obj(
@@ -545,6 +600,7 @@ internal class WebSocketHostSession(
                             "sessionNonce" to sessionNonce,
                             "recommendedLanes" to RECOMMENDED_LANES,
                             "roots" to MiniJson.RawJson(MiniJson.arr(roots.map { "\"${MiniJson.escape(it)}\"" })),
+                            "writableRoots" to MiniJson.RawJson(MiniJson.arr(writableRoots.map { "\"${MiniJson.escape(it)}\"" })),
                         )
                     )
                 }
@@ -560,7 +616,10 @@ internal class WebSocketHostSession(
         val type = obj["type"] as? String
         if (type == "roots") {
             statCache.clear()
-            registry.updateHostRoots(deviceId, this, parseStringList(obj["roots"]))
+            val nextRoots = parseStringList(obj["roots"])
+            val nextWritable = parseStringList(obj["writableRoots"]).filter { nextRoots.contains(it) }
+            advertisedWritableRoots = nextWritable
+            registry.updateHostRoots(deviceId, this, nextRoots, nextWritable)
             return
         }
         if (type == "heartbeat" || type == "pong") {
@@ -646,6 +705,133 @@ internal class WebSocketHostSession(
         } ?: return null
         if (reply.obj["ok"] != true) return null
         return (reply.obj["sdp"] as? String)?.takeIf { it.isNotBlank() }
+    }
+
+    override fun writableRoots(): List<String> = advertisedWritableRoots
+
+    override fun createDirectory(parentVirtualPath: String, name: String): Result<RemoteFileMeta> {
+        if (!canWritePath(parentVirtualPath)) {
+            return Result.failure(IOException("Target folder on device is read-only"))
+        }
+        val resp = sendRpc(
+            MiniJson.obj("op" to "mkdir", "parent" to parentVirtualPath, "name" to name)
+        ) ?: return Result.failure(IOException("Device offline or timed out"))
+        val json = (resp as? RpcReply.JsonReply)?.obj
+            ?: return Result.failure(IOException("Invalid response from device"))
+        if (json["ok"] != true) {
+            return Result.failure(IOException(json["error"] as? String ?: "Unable to create folder"))
+        }
+        statCache.clear()
+        val entry = (json["entry"] as? Map<*, *>)?.let(::parseMeta)
+            ?: RemoteFileMeta(
+                name = name,
+                path = parentVirtualPath.trimEnd('/') + "/" + name,
+                isDirectory = true,
+                size = 0L,
+                lastModified = System.currentTimeMillis(),
+                mimeType = "inode/directory",
+                mediaKind = "OTHER",
+                isMountRoot = false,
+            )
+        return Result.success(entry)
+    }
+
+    override fun initWrite(
+        parentVirtualPath: String,
+        fileName: String,
+        totalSize: Long,
+        lastModified: Long,
+    ): Result<RemoteWriteInit> {
+        if (!canWritePath(parentVirtualPath)) {
+            return Result.failure(IOException("Target folder on device is read-only"))
+        }
+        val resp = sendRpc(
+            MiniJson.obj(
+                "op" to "write_init",
+                "path" to parentVirtualPath,
+                "name" to fileName,
+                "size" to totalSize,
+                "lastModified" to lastModified,
+            )
+        ) ?: return Result.failure(IOException("Device offline or timed out"))
+        val json = (resp as? RpcReply.JsonReply)?.obj
+            ?: return Result.failure(IOException("Invalid response from device"))
+        if (json["ok"] != true) {
+            return Result.failure(IOException(json["error"] as? String ?: "Remote upload rejected"))
+        }
+        val writeId = (json["writeId"] as? String)?.trim().orEmpty()
+        if (writeId.isEmpty()) {
+            return Result.failure(IOException("Missing write session id from device"))
+        }
+        val targetPath = (json["path"] as? String).orEmpty()
+        val chunkSize = (json["chunkSize"] as? Number)?.toInt()?.coerceIn(256 * 1024, 8 * 1024 * 1024)
+            ?: (4 * 1024 * 1024)
+        return Result.success(RemoteWriteInit(writeId = writeId, targetPath = targetPath, chunkSize = chunkSize))
+    }
+
+    override fun writeChunk(writeId: String, offset: Long, bytes: ByteArray): Result<Unit> {
+        if (closed.get() || !attached) return Result.failure(IOException("Device offline"))
+        if (writeId.isBlank() || offset < 0L) return Result.failure(IOException("Invalid write chunk"))
+        val metaUtf8 = MiniJson.obj(
+            "op" to "write_chunk",
+            "writeId" to writeId,
+            "offset" to offset,
+        ).toByteArray(Charsets.UTF_8)
+        val started = sendBinaryChunkRpcAsync(metaUtf8, bytes)
+            ?: return Result.failure(IOException("Unable to send chunk to device"))
+        val (id, fut) = started
+        val resp = try {
+            fut.get(60_000L, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            pending.remove(id)
+            return Result.failure(IOException(t.message ?: "Write chunk timed out"))
+        }
+        val json = (resp as? RpcReply.JsonReply)?.obj
+            ?: return Result.failure(IOException("Invalid write acknowledgement"))
+        if (json["ok"] != true) {
+            return Result.failure(IOException(json["error"] as? String ?: "Write failed on device"))
+        }
+        return Result.success(Unit)
+    }
+
+    override fun finishWrite(writeId: String): Result<RemoteFileMeta> {
+        if (closed.get() || !attached) return Result.failure(IOException("Device offline"))
+        val started = sendRpcAsync(
+            MiniJson.obj("op" to "write_finish", "writeId" to writeId),
+            allowDataLane = false,
+        ) ?: return Result.failure(IOException("Device offline"))
+        val (id, fut) = started
+        val resp = try {
+            fut.get(60_000L, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            pending.remove(id)
+            return Result.failure(IOException(t.message ?: "Finish write timed out"))
+        }
+        val json = (resp as? RpcReply.JsonReply)?.obj
+            ?: return Result.failure(IOException("Invalid finish response"))
+        if (json["ok"] != true) {
+            return Result.failure(IOException(json["error"] as? String ?: "Unable to finalize file on device"))
+        }
+        statCache.clear()
+        val entry = (json["entry"] as? Map<*, *>)?.let(::parseMeta)
+            ?: RemoteFileMeta(
+                name = (json["name"] as? String).orEmpty(),
+                path = (json["path"] as? String).orEmpty(),
+                isDirectory = false,
+                size = (json["size"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                lastModified = System.currentTimeMillis(),
+                mimeType = "application/octet-stream",
+                mediaKind = "OTHER",
+                isMountRoot = false,
+            )
+        return Result.success(entry)
+    }
+
+    override fun abortWrite(writeId: String) {
+        if (closed.get() || !attached || writeId.isBlank()) return
+        runCatching {
+            sendText(MiniJson.obj("op" to "write_abort", "writeId" to writeId))
+        }
     }
 
     override fun readRange(virtualPath: String, start: Long, endInclusive: Long): ByteArray? {
@@ -808,6 +994,40 @@ internal class WebSocketHostSession(
         pending[id] = PendingEntry(fut, null)
         return try {
             sendText(withId)
+            id to fut
+        } catch (_: Throwable) {
+            pending.remove(id)
+            null
+        }
+    }
+
+    private fun sendBinaryChunkRpcAsync(
+        metaUtf8: ByteArray,
+        payload: ByteArray,
+    ): Pair<Int, CompletableFuture<RpcReply>>? {
+        if (closed.get() || !attached) return null
+        val id = reqSeq.getAndIncrement()
+        val lane = pickLeastLoadedLane()
+        if (lane != null) {
+            val fut = CompletableFuture<RpcReply>()
+            pending[id] = PendingEntry(fut, lane)
+            lane.inFlightReads.incrementAndGet()
+            fut.whenComplete { _, _ -> lane.inFlightReads.decrementAndGet() }
+            val sentOnLane = try {
+                lane.sendBinaryChunkRpc(id, metaUtf8, payload)
+                true
+            } catch (_: Throwable) {
+                pending.remove(id)
+                runCatching { lane.close() }
+                false
+            }
+            if (sentOnLane) return id to fut
+        }
+
+        val fut = CompletableFuture<RpcReply>()
+        pending[id] = PendingEntry(fut, null)
+        return try {
+            writeBinaryRpcFrame(output, writeLock, closed, id, metaUtf8, payload)
             id to fut
         } catch (_: Throwable) {
             pending.remove(id)

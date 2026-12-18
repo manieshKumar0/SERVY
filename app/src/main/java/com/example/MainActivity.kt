@@ -172,6 +172,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                var pendingSendTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+                val sendToDeviceLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenMultipleDocuments(),
+                ) { uris ->
+                    val target = pendingSendTarget
+                    pendingSendTarget = null
+                    if (target != null && uris.isNotEmpty()) {
+                        viewModel.sendFilesToDevice(target.first, target.second, uris)
+                    }
+                }
+
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                 ) {
@@ -288,6 +299,10 @@ class MainActivity : ComponentActivity() {
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                     onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                     onOpenActivityDetail = { viewModel.openActivityDetail(it) },
+                                    onSendFilesToDevice = { devId, targetPath ->
+                                        pendingSendTarget = devId to targetPath
+                                        sendToDeviceLauncher.launch(arrayOf("*/*"))
+                                    },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
                                     onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                         viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -374,6 +389,10 @@ class MainActivity : ComponentActivity() {
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
                                 onDismissBrowserMessage = { viewModel.clearBrowserMessage() },
                                 onOpenActivityDetail = { viewModel.openActivityDetail(it) },
+                                onSendFilesToDevice = { devId, targetPath ->
+                                    pendingSendTarget = devId to targetPath
+                                    sendToDeviceLauncher.launch(arrayOf("*/*"))
+                                },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
                                 onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
                                     viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
@@ -596,6 +615,7 @@ private fun TabContent(
     onUnshareItem: (EntryItem) -> Unit,
     onDismissBrowserMessage: () -> Unit,
     onOpenActivityDetail: (ActivityDetailSection) -> Unit,
+    onSendFilesToDevice: (String, String) -> Unit,
     onThemeModeChange: (String) -> Unit,
     onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -630,6 +650,7 @@ private fun TabContent(
             selectedDetailSection = uiState.activityDetailSection,
             onOpenDetailSection = onOpenActivityDetail,
             onSelectDetailSection = onOpenActivityDetail,
+            onSendFilesToDevice = onSendFilesToDevice,
             modifier = modifier,
         )
 

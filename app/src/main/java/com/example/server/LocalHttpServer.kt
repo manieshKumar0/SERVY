@@ -87,6 +87,7 @@ class LocalHttpServer(
     private val deviceRegistry: DeviceHubRegistry = DeviceHubRegistry(),
     private val phoneStartedAtMs: Long = System.currentTimeMillis(),
     private val cacheDir: File? = null,
+    private val progressPersistFile: File? = null,
 ) : Closeable {
 
     private var serverChannel: ServerSocketChannel? = null
@@ -115,6 +116,9 @@ class LocalHttpServer(
     private val speedTestSemaphore = Semaphore(8, true)
     internal val remoteMediaBridge by lazy { RemoteMediaBridge(cacheDir) }
     private val localMediaProbeCache = MediaProbeCache(cacheDir, scope = "local")
+    private val playbackProgressStore by lazy {
+        PlaybackProgressStore(progressPersistFile ?: cacheDir?.let { File(it, "servy_playback_progress.json") })
+    }
     private val mediaPrewarmExecutor = Executors.newFixedThreadPool(2) { runnable ->
         Thread(runnable, "servy-media-prewarm").apply {
             priority = (Thread.MIN_PRIORITY + 1).coerceAtMost(Thread.NORM_PRIORITY)
@@ -716,8 +720,8 @@ class LocalHttpServer(
             return false
         }
 
-        // Enforce same-origin checks on all state-changing POST routes
-        if (method == "POST" && !isAllowedPostOrigin(headers, isTls)) {
+        // Enforce same-origin checks on all state-changing POST and DELETE routes
+        if ((method == "POST" || method == "DELETE") && !isAllowedPostOrigin(headers, isTls)) {
             drainBody(input, contentLength)
             writeJson(output, 403, MiniJson.obj("error" to "Cross-origin request blocked"))
             return false
@@ -1065,9 +1069,21 @@ class LocalHttpServer(
 
             method == "GET" && path == "/api/zip" -> {
                 val rawPaths = query["paths"] ?: query["path"] ?: ""
-                val paths = rawPaths.split('|').filter { it.isNotBlank() }
+                val paths = rawPaths.split('|').filter { it.isNotBlank() }.take(500)
                 withPermit(zipSemaphore, 3_000L, output) {
                     serveZip(paths, output, clientIp, clientLabel, overrideFileName = query["name"])
+                }
+            }
+
+            method == "POST" && path == "/api/zip" -> {
+                val (paths, overrideName) = readZipPostParams(
+                    input = input,
+                    contentLength = contentLength,
+                    contentType = headers["content-type"],
+                    fallbackName = query["name"],
+                )
+                withPermit(zipSemaphore, 3_000L, output) {
+                    serveZip(paths, output, clientIp, clientLabel, overrideFileName = overrideName)
                 }
             }
 
@@ -1313,6 +1329,17 @@ class LocalHttpServer(
                 true
             }
 
+            (method == "GET" || method == "POST" || method == "DELETE") && path == "/api/playback-progress" -> {
+                handlePlaybackProgress(
+                    method = method,
+                    fixedDeviceId = null,
+                    query = query,
+                    input = input,
+                    contentLength = contentLength,
+                    output = output,
+                )
+            }
+
             method == "GET" && path == "/api/devices" -> {
                 handleGetDevices(query, output)
             }
@@ -1350,8 +1377,18 @@ class LocalHttpServer(
             }
 
             path.startsWith("/api/d/") -> {
-                if (contentLength > 0L) drainBody(input, contentLength)
-                dispatchRemoteDevice(method, path, query, headers, output, clientIp, clientLabel)
+                dispatchRemoteDevice(
+                    method = method,
+                    path = path,
+                    query = query,
+                    headers = headers,
+                    input = input,
+                    contentLength = contentLength,
+                    output = output,
+                    clientIp = clientIp,
+                    clientLabel = clientLabel,
+                    setSocketTimeoutMs = setSocketTimeoutMs,
+                )
             }
 
             else -> {
@@ -1656,7 +1693,12 @@ class LocalHttpServer(
             writeJson(output, 400, MiniJson.obj("error" to "No paths specified"))
             return true
         }
-        val firstStat = storage.stat(paths.first())
+        val cleanPaths = paths.mapNotNull { normalizeAndValidateRemotePath(it)?.takeIf { p -> p != "/" } }
+        if (cleanPaths.size != paths.size || cleanPaths.size > 500) {
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid ZIP paths"))
+            return true
+        }
+        val firstStat = storage.stat(cleanPaths.first())
         val rawDefault = if (paths.size == 1 && firstStat != null) firstStat.name else "Servy_Files"
         val customBase = overrideFileName?.trim()?.removeSuffix(".zip")?.removeSuffix(".ZIP")?.takeIf { it.isNotBlank() }
         val baseName = customBase ?: rawDefault
@@ -1671,7 +1713,7 @@ class LocalHttpServer(
         sb.append("Connection: close\r\n\r\n")
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
         val countingOut = CountingOutputStream(output)
-        storage.writeZipStream(paths, countingOut)
+        storage.writeZipStream(cleanPaths, countingOut)
         countingOut.flush()
         val zipBytes = countingOut.bytesWritten
         if (zipBytes > 0L) {
@@ -2600,6 +2642,7 @@ class LocalHttpServer(
         "kind" to d.kind,
         "online" to d.online,
         "roots" to MiniJson.RawJson(MiniJson.arr(d.roots.map { "\"${MiniJson.escape(it)}\"" })),
+        "writableRoots" to MiniJson.RawJson(MiniJson.arr(d.writableRoots.map { "\"${MiniJson.escape(it)}\"" })),
         "createdAtMs" to d.createdAtMs,
         "lastSeenAtMs" to d.lastSeenAtMs,
     )
@@ -2729,6 +2772,7 @@ class LocalHttpServer(
         val hostSecret = body["hostSecret"] as? String ?: ""
         when (val res = deviceRegistry.removeDevice(deviceId, hostSecret)) {
             is DeviceHubRegistry.RegisterResult.Ok -> {
+                playbackProgressStore.clearDevice(deviceId)
                 writeJson(output, 200, MiniJson.obj("ok" to true))
             }
             is DeviceHubRegistry.RegisterResult.Err -> {
@@ -2736,6 +2780,158 @@ class LocalHttpServer(
             }
         }
         return true
+    }
+
+    private fun handlePlaybackProgress(
+        method: String,
+        fixedDeviceId: String?,
+        query: Map<String, String>,
+        input: InputStream,
+        contentLength: Long,
+        output: OutputStream,
+    ): Boolean {
+        fun isValidTargetDeviceId(id: String): Boolean =
+            id == DeviceHubRegistry.PHONE_DEVICE_ID || DeviceHubRegistry.isValidDeviceId(id)
+
+        when (method) {
+            "GET" -> {
+                if (contentLength > 0L) {
+                    if (!drainIfBounded(input, contentLength)) return false
+                }
+                val requestedDeviceId = fixedDeviceId ?: query["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (requestedDeviceId != null && !isValidTargetDeviceId(requestedDeviceId)) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid deviceId"))
+                    return true
+                }
+                val rawPath = query["path"]?.trim().orEmpty()
+                if (rawPath.isNotEmpty()) {
+                    val normPath = normalizeAndValidateRemotePath(rawPath)?.takeIf { it != "/" }
+                    if (normPath == null) {
+                        writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                        return true
+                    }
+                    val targetDevice = requestedDeviceId ?: DeviceHubRegistry.PHONE_DEVICE_ID
+                    val reqSize = query["size"]?.toLongOrNull()
+                    if (reqSize != null && reqSize < 0L) {
+                        writeJson(output, 400, MiniJson.obj("error" to "Invalid file size"))
+                        return true
+                    }
+                    val exact = playbackProgressStore.getExact(targetDevice, normPath, reqSize)
+                    val listJson = MiniJson.arr(playbackProgressStore.list(requestedDeviceId).map { it.toJsonObj() })
+                    writeJson(
+                        output,
+                        200,
+                        MiniJson.obj(
+                            "item" to exact?.let { MiniJson.RawJson(it.toJsonObj()) },
+                            "items" to MiniJson.RawJson(listJson),
+                        ),
+                    )
+                    return true
+                }
+                val limit = (query["limit"]?.toIntOrNull() ?: PlaybackProgressStore.DEFAULT_LIST_LIMIT)
+                    .coerceIn(1, PlaybackProgressStore.MAX_ENTRIES)
+                val listJson = MiniJson.arr(playbackProgressStore.list(requestedDeviceId, limit).map { it.toJsonObj() })
+                writeJson(output, 200, MiniJson.obj("items" to MiniJson.RawJson(listJson)))
+                return true
+            }
+
+            "POST" -> {
+                if (contentLength > 16_384L) {
+                    val keep = drainIfBounded(input, contentLength)
+                    writeJson(output, 400, MiniJson.obj("error" to "Request body too large"))
+                    return keep
+                }
+                val body = readJsonObjectBody(input, contentLength, maxBytes = 16_384L)
+                val targetDevice = fixedDeviceId
+                    ?: (body["deviceId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: DeviceHubRegistry.PHONE_DEVICE_ID
+                if (!isValidTargetDeviceId(targetDevice)) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid deviceId"))
+                    return true
+                }
+                val rawPath = body["path"] as? String ?: ""
+                val normPath = normalizeAndValidateRemotePath(rawPath)?.takeIf { it != "/" }
+                if (normPath == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                val size = (body["size"] as? Number)?.toLong() ?: 0L
+                if (size < 0L) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file size"))
+                    return true
+                }
+                val action = (body["action"] as? String)?.trim()?.lowercase(Locale.US).orEmpty()
+                val explicitClear = action == "clear" || action == "delete"
+                val posSec = (body["positionSec"] as? Number)?.toDouble() ?: if (explicitClear) 0.0 else -1.0
+                val durSec = (body["durationSec"] as? Number)?.toDouble() ?: 0.0
+                if (!explicitClear && (!posSec.isFinite() || posSec < 0.0 || !durSec.isFinite() || durSec < 0.0)) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid playback timestamps"))
+                    return true
+                }
+                val fileName = (body["fileName"] as? String).orEmpty()
+                val res = playbackProgressStore.upsert(
+                    deviceId = targetDevice,
+                    normalizedPath = normPath,
+                    size = size,
+                    fileName = fileName,
+                    positionSec = posSec,
+                    durationSec = durSec,
+                    explicitClear = explicitClear,
+                )
+                writeJson(
+                    output,
+                    200,
+                    MiniJson.obj(
+                        "ok" to true,
+                        "saved" to res.saved,
+                        "cleared" to res.cleared,
+                        "item" to res.item?.let { MiniJson.RawJson(it.toJsonObj()) },
+                    ),
+                )
+                return true
+            }
+
+            "DELETE" -> {
+                if (contentLength > 16_384L) {
+                    val keep = drainIfBounded(input, contentLength)
+                    writeJson(output, 400, MiniJson.obj("error" to "Request body too large"))
+                    return keep
+                }
+                val body = if (contentLength > 0L) {
+                    readJsonObjectBody(input, contentLength, maxBytes = 16_384L)
+                } else {
+                    emptyMap()
+                }
+                val targetDevice = fixedDeviceId
+                    ?: query["deviceId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (body["deviceId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: DeviceHubRegistry.PHONE_DEVICE_ID
+                if (!isValidTargetDeviceId(targetDevice)) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid deviceId"))
+                    return true
+                }
+                val rawPath = query["path"] ?: (body["path"] as? String) ?: ""
+                val normPath = normalizeAndValidateRemotePath(rawPath)?.takeIf { it != "/" }
+                if (normPath == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file path"))
+                    return true
+                }
+                val size = query["size"]?.toLongOrNull() ?: (body["size"] as? Number)?.toLong()
+                if (size != null && size < 0L) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file size"))
+                    return true
+                }
+                val removed = playbackProgressStore.delete(targetDevice, normPath, size)
+                writeJson(output, 200, MiniJson.obj("ok" to true, "removed" to removed))
+                return true
+            }
+
+            else -> {
+                val keep = drainIfBounded(input, contentLength)
+                writeJson(output, 405, MiniJson.obj("error" to "Method not allowed"))
+                return keep
+            }
+        }
     }
 
     private fun handleWebSocketHostUpgrade(
@@ -2901,39 +3097,110 @@ class LocalHttpServer(
         return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
     }
 
+    private fun drainIfBounded(input: InputStream, contentLength: Long, maxDrain: Long = 65_536L): Boolean {
+        if (contentLength <= 0L) return true
+        if (contentLength > maxDrain) return false
+        drainBody(input, contentLength)
+        return true
+    }
+
+    private fun readZipPostParams(
+        input: InputStream,
+        contentLength: Long,
+        contentType: String?,
+        fallbackName: String?,
+    ): Pair<List<String>, String?> {
+        val maxBody = 512L * 1024L
+        if (contentLength <= 0L) return emptyList<String>() to fallbackName
+        val toRead = contentLength.coerceAtMost(maxBody)
+        val rawBytes = readFixedBody(input, toRead)
+        if (contentLength > toRead) {
+            drainBody(input, contentLength - toRead)
+            return emptyList<String>() to fallbackName
+        }
+        val rawText = String(rawBytes, Charsets.UTF_8)
+        val ct = contentType?.lowercase(Locale.US).orEmpty()
+        var parsedObj: Map<String, Any?>? = null
+        var overrideName: String? = fallbackName
+        val paths = ArrayList<String>()
+        if (ct.contains("application/x-www-form-urlencoded")) {
+            val form = parseQuery(rawText)
+            overrideName = form["name"]?.takeIf { it.isNotBlank() } ?: overrideName
+            val payloadJson = form["payload"]
+            if (!payloadJson.isNullOrBlank()) {
+                parsedObj = runCatching { MiniJson.parseObject(payloadJson) }.getOrNull()
+            } else {
+                val rawJoined = form["paths"] ?: form["path"] ?: ""
+                rawJoined.split('|').map { it.trim() }.filterTo(paths) { it.isNotEmpty() }
+            }
+        } else {
+            parsedObj = runCatching { MiniJson.parseObject(rawText) }.getOrNull()
+        }
+        if (parsedObj != null) {
+            val nameVal = parsedObj["name"] as? String
+            if (!nameVal.isNullOrBlank()) overrideName = nameVal
+            val rawList = parsedObj["paths"] as? List<*>
+            rawList?.forEach { item ->
+                val p = (item as? String)?.trim()
+                if (!p.isNullOrEmpty() && paths.size < 500) {
+                    paths.add(p)
+                }
+            }
+        }
+        return paths.take(500) to overrideName
+    }
+
     private fun dispatchRemoteDevice(
         method: String,
         path: String,
         query: Map<String, String>,
         headers: Map<String, String>,
+        input: InputStream,
+        contentLength: Long,
         output: OutputStream,
         clientIp: String,
         clientLabel: String = "",
+        setSocketTimeoutMs: (Int) -> Unit = {},
     ): Boolean {
         val rest = path.removePrefix("/api/d/")
         val slashIdx = rest.indexOf('/')
         if (slashIdx <= 0) {
+            val keep = drainIfBounded(input, contentLength)
             writeJson(output, 404, MiniJson.obj("error" to "Not found"))
-            return true
+            return keep
         }
         val deviceId = rest.substring(0, slashIdx)
         val subRoute = rest.substring(slashIdx)
         if (!DeviceHubRegistry.isValidDeviceId(deviceId) || deviceId == DeviceHubRegistry.PHONE_DEVICE_ID) {
+            val keep = drainIfBounded(input, contentLength)
             writeJson(output, 404, MiniJson.obj("error" to "Unknown device"))
-            return true
+            return keep
         }
-        if (method == "POST") {
-            writeJson(output, 403, MiniJson.obj("error" to "Remote devices are read-only"))
-            return true
-        }
-        if (method != "GET" && method != "HEAD") {
+        if (method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE") {
+            val keep = drainIfBounded(input, contentLength)
             writeJson(output, 400, MiniJson.obj("error" to "Unsupported method"))
-            return true
+            return keep
+        }
+        if (subRoute == "/playback-progress") {
+            return handlePlaybackProgress(
+                method = method,
+                fixedDeviceId = deviceId,
+                query = query,
+                input = input,
+                contentLength = contentLength,
+                output = output,
+            )
         }
         val session = deviceRegistry.getActiveSession(deviceId)
         if (session == null) {
+            val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val keep = !isChunked && drainIfBounded(input, contentLength)
             writeJson(output, 503, MiniJson.obj("error" to "Device is offline", "offline" to true))
-            return true
+            return keep
+        }
+
+        if (method != "POST" && contentLength > 0L) {
+            drainBody(input, contentLength)
         }
 
         return when {
@@ -2950,6 +3217,7 @@ class LocalHttpServer(
                 val result = session.listDirectory(dirPath)
                 if (result.isSuccess) {
                     val listRes = result.getOrThrow()
+                    val canWrite = session.canWritePath(dirPath)
                     val filtered = listRes.entries.filter { entry ->
                         val kindOk = kindFilter.isEmpty() ||
                             kindFilter.equals("ALL", ignoreCase = true) ||
@@ -2981,8 +3249,8 @@ class LocalHttpServer(
                         200,
                         MiniJson.obj(
                             "path" to listRes.path,
-                            "canWrite" to false,
-                            "readOnly" to true,
+                            "canWrite" to canWrite,
+                            "readOnly" to !canWrite,
                             "totalCount" to totalCount,
                             "offset" to safeOffset,
                             "limit" to (limit ?: totalCount),
@@ -2996,6 +3264,255 @@ class LocalHttpServer(
                     writeJson(output, 404, MiniJson.obj("error" to (result.exceptionOrNull()?.message ?: "Not found")))
                 }
                 true
+            }
+
+            method == "POST" && subRoute == "/mkdir" -> {
+                val body = readJsonObjectBody(input, contentLength, maxBytes = 8192L)
+                val parentRaw = body["parent"] as? String ?: "/"
+                val rawName = body["name"] as? String ?: ""
+                val parentDir = normalizeAndValidateRemotePath(parentRaw)
+                if (parentDir == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid parent path"))
+                    return true
+                }
+                if (!session.canWritePath(parentDir)) {
+                    writeJson(output, 403, MiniJson.obj("error" to "This remote location is read-only"))
+                    return true
+                }
+                val cleanName = runCatching { VirtualStorage.sanitizeName(rawName) }.getOrNull()
+                if (cleanName == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid folder name"))
+                    return true
+                }
+                val res = session.createDirectory(parentDir, cleanName)
+                if (res.isSuccess) {
+                    val entry = res.getOrThrow()
+                    recordActivity("New Folder", entry.name, 0L, clientIp, deviceId, clientLabel)
+                    writeJson(
+                        output,
+                        200,
+                        MiniJson.obj(
+                            "ok" to true,
+                            "entry" to MiniJson.RawJson(
+                                MiniJson.obj(
+                                    "name" to entry.name,
+                                    "path" to entry.path,
+                                    "isDirectory" to true,
+                                    "size" to 0L,
+                                    "lastModified" to entry.lastModified,
+                                )
+                            ),
+                        ),
+                    )
+                } else if (deviceRegistry.getActiveSession(deviceId) == null) {
+                    writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                } else {
+                    val msg = res.exceptionOrNull()?.message ?: "Failed to create folder"
+                    val code = if (msg.contains("read-only", ignoreCase = true)) 403 else 400
+                    writeJson(output, code, MiniJson.obj("error" to msg))
+                }
+                true
+            }
+
+            method == "POST" && subRoute == "/upload/init" -> {
+                val body = readJsonObjectBody(input, contentLength, maxBytes = 8192L)
+                val targetRaw = body["path"] as? String ?: query["path"] ?: "/"
+                val parentDir = normalizeAndValidateRemotePath(targetRaw)
+                if (parentDir == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid target path"))
+                    return true
+                }
+                if (!session.canWritePath(parentDir)) {
+                    writeJson(output, 403, MiniJson.obj("error" to "This remote location is read-only"))
+                    return true
+                }
+                val rawFileName = body["name"] as? String ?: "upload_${System.currentTimeMillis()}"
+                val cleanName = runCatching { VirtualStorage.sanitizeName(rawFileName) }.getOrNull()
+                if (cleanName == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid file name"))
+                    return true
+                }
+                val totalSize = (body["size"] as? Number)?.toLong() ?: -1L
+                val lastModified = (body["lastModified"] as? Number)?.toLong() ?: 0L
+                if (totalSize < 0L || totalSize > VirtualStorage.MAX_UPLOAD_BYTES) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid upload file size"))
+                    return true
+                }
+                val res = session.initWrite(parentDir, cleanName, totalSize, lastModified)
+                if (res.isSuccess) {
+                    val info = res.getOrThrow()
+                    val chunkSize = info.chunkSize.coerceAtLeast(1)
+                    val totalChunks = if (totalSize == 0L) 1 else ((totalSize + chunkSize - 1L) / chunkSize).toInt()
+                    writeJson(
+                        output,
+                        200,
+                        MiniJson.obj(
+                            "uploadId" to info.writeId,
+                            "chunkSize" to chunkSize,
+                            "totalChunks" to totalChunks,
+                            "uploadedChunks" to MiniJson.RawJson("[]"),
+                            "resumed" to false,
+                            "directDisk" to true,
+                        ),
+                    )
+                } else if (deviceRegistry.getActiveSession(deviceId) == null) {
+                    writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                } else {
+                    val msg = res.exceptionOrNull()?.message ?: "Upload init failed"
+                    val code = if (msg.contains("read-only", ignoreCase = true)) 403 else 400
+                    writeJson(output, code, MiniJson.obj("error" to msg))
+                }
+                true
+            }
+
+            method == "POST" && subRoute == "/upload/chunk" -> {
+                val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+                val uploadId = query["uploadId"]?.trim().orEmpty()
+                val chunkIndex = query["index"]?.toIntOrNull() ?: -1
+                val offset = query["offset"]?.toLongOrNull() ?: -1L
+                val maxChunkBytes = 8L * 1024L * 1024L
+                if (uploadId.isEmpty() || chunkIndex < 0 || offset < 0L || isChunked || contentLength < 0L || contentLength > maxChunkBytes) {
+                    val keep = !isChunked && drainIfBounded(input, contentLength)
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid chunk upload parameters"))
+                    return keep
+                }
+                setSocketTimeoutMs(60_000)
+                try {
+                    val bytes = readFixedBody(input, contentLength)
+                    val res = session.writeChunk(uploadId, offset, bytes)
+                    if (res.isSuccess) {
+                        onBytesTransferred(bytes.size.toLong())
+                        writeJson(
+                            output,
+                            200,
+                            MiniJson.obj(
+                                "ok" to true,
+                                "index" to chunkIndex,
+                                "receivedChunks" to (chunkIndex + 1),
+                            ),
+                        )
+                        true
+                    } else if (deviceRegistry.getActiveSession(deviceId) == null) {
+                        writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                        true
+                    } else {
+                        val err = res.exceptionOrNull()
+                        val code = if (err is NoSuchElementException) 404 else 400
+                        writeJson(output, code, MiniJson.obj("error" to (err?.message ?: "Chunk upload failed")))
+                        true
+                    }
+                } finally {
+                    setSocketTimeoutMs(35_000)
+                }
+            }
+
+            method == "POST" && subRoute == "/upload/finish" -> {
+                val body = readJsonObjectBody(input, contentLength, maxBytes = 8192L)
+                val uploadId = (body["uploadId"] as? String)?.trim().orEmpty()
+                if (uploadId.isEmpty()) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Missing uploadId"))
+                    return true
+                }
+                setSocketTimeoutMs(60_000)
+                try {
+                    val res = session.finishWrite(uploadId)
+                    if (res.isSuccess) {
+                        val entry = res.getOrThrow()
+                        recordActivity("Upload", entry.name, entry.size, clientIp, deviceId, clientLabel)
+                        writeJson(
+                            output,
+                            200,
+                            MiniJson.obj(
+                                "name" to entry.name,
+                                "size" to entry.size,
+                                "path" to entry.path,
+                            ),
+                        )
+                    } else if (deviceRegistry.getActiveSession(deviceId) == null) {
+                        writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+                    } else {
+                        val err = res.exceptionOrNull()
+                        val code = if (err is NoSuchElementException) 404 else 400
+                        writeJson(output, code, MiniJson.obj("error" to (err?.message ?: "Upload finish failed")))
+                    }
+                } finally {
+                    setSocketTimeoutMs(35_000)
+                }
+                true
+            }
+
+            method == "POST" && subRoute == "/upload/abort" -> {
+                val body = readJsonObjectBody(input, contentLength, maxBytes = 8192L)
+                val uploadId = (body["uploadId"] as? String)?.trim().orEmpty()
+                if (uploadId.isNotEmpty()) {
+                    session.abortWrite(uploadId)
+                }
+                writeJson(output, 200, MiniJson.obj("ok" to true))
+                true
+            }
+
+            method == "POST" && subRoute == "/upload" -> {
+                val targetRaw = query["path"] ?: "/"
+                val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+                val parentDir = normalizeAndValidateRemotePath(targetRaw)
+                if (parentDir == null) {
+                    val keep = !isChunked && drainIfBounded(input, contentLength)
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid target path"))
+                    return keep
+                }
+                if (!session.canWritePath(parentDir)) {
+                    val keep = !isChunked && drainIfBounded(input, contentLength)
+                    writeJson(output, 403, MiniJson.obj("error" to "This remote location is read-only"))
+                    return keep
+                }
+                val contentType = headers["content-type"].orEmpty()
+                setSocketTimeoutMs(60_000)
+                try {
+                    if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
+                        handleRemoteMultipartUpload(
+                            deviceId = deviceId,
+                            session = session,
+                            targetDir = parentDir,
+                            contentType = contentType,
+                            contentLength = contentLength,
+                            isChunked = isChunked,
+                            input = input,
+                            output = output,
+                            clientIp = clientIp,
+                            clientLabel = clientLabel,
+                        )
+                    } else {
+                        val rawName = query["name"]
+                            ?: headers["x-file-name"]?.let { decodeUrl(it) }
+                            ?: "upload_${System.currentTimeMillis()}"
+                        val cleanName = runCatching { VirtualStorage.sanitizeName(rawName) }.getOrNull()
+                        if (cleanName == null) {
+                            val keep = !isChunked && drainIfBounded(input, contentLength)
+                            writeJson(output, 400, MiniJson.obj("error" to "Invalid file name"))
+                            return keep
+                        }
+                        if (!isChunked && (contentLength < 0L || contentLength > VirtualStorage.MAX_UPLOAD_BYTES)) {
+                            writeJson(output, 400, MiniJson.obj("error" to "Invalid upload size"))
+                            return false
+                        }
+                        val uploadInput: InputStream = if (isChunked) ChunkedInputStream(input) else BoundedInputStream(input, contentLength)
+                        val expectedLen = if (isChunked) -1L else contentLength
+                        streamUploadToRemoteHost(
+                            deviceId = deviceId,
+                            session = session,
+                            targetDir = parentDir,
+                            cleanFileName = cleanName,
+                            uploadInput = uploadInput,
+                            expectedSize = expectedLen,
+                            clientIp = clientIp,
+                            clientLabel = clientLabel,
+                            output = output,
+                        )
+                        true
+                    }
+                } finally {
+                    setSocketTimeoutMs(35_000)
+                }
             }
 
             (method == "GET" || method == "HEAD") && (subRoute == "/stream" || subRoute == "/download") -> {
@@ -3158,25 +3675,200 @@ class LocalHttpServer(
                 }
             }
 
-            method == "GET" && subRoute == "/zip" -> {
-                val rawPaths = query["paths"] ?: query["path"] ?: ""
-                val split = rawPaths.split('|').filter { it.isNotBlank() }
+            (method == "GET" || method == "HEAD" || method == "POST") && subRoute == "/zip" -> {
+                val (split, overrideName) = if (method == "POST") {
+                    readZipPostParams(input, contentLength, headers["content-type"], query["name"])
+                } else {
+                    val rawPaths = query["paths"] ?: query["path"] ?: ""
+                    rawPaths.split('|').filter { it.isNotBlank() }.take(500) to query["name"]
+                }
                 val validPaths = split.mapNotNull { p ->
                     normalizeAndValidateRemotePath(p)?.takeIf { it != "/" }
                 }
-                if (split.isEmpty() || validPaths.size != split.size) {
+                if (split.isEmpty() || validPaths.size != split.size || validPaths.size > 500) {
                     writeJson(output, 400, MiniJson.obj("error" to "Invalid ZIP paths"))
                     return true
                 }
                 withPermit(zipSemaphore, 3_000L, output) {
-                    serveRemoteZip(deviceId, session, validPaths, output, clientIp, clientLabel, overrideFileName = query["name"])
+                    serveRemoteZip(deviceId, session, validPaths, output, clientIp, clientLabel, overrideFileName = overrideName)
                 }
             }
 
             else -> {
+                val keep = method != "POST" || drainIfBounded(input, contentLength)
                 writeJson(output, 404, MiniJson.obj("error" to "Not found"))
-                true
+                keep
             }
+        }
+    }
+
+    private fun handleRemoteMultipartUpload(
+        deviceId: String,
+        session: RemoteHostSession,
+        targetDir: String,
+        contentType: String,
+        contentLength: Long,
+        isChunked: Boolean,
+        input: InputStream,
+        output: OutputStream,
+        clientIp: String,
+        clientLabel: String,
+    ): Boolean {
+        val boundary = contentType.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("boundary=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.trim('"')
+        if (boundary.isNullOrBlank() || (!isChunked && contentLength <= 0L)) {
+            if (!isChunked) drainBody(input, contentLength)
+            writeJson(output, 400, MiniJson.obj("error" to "Missing multipart boundary"))
+            return !isChunked
+        }
+        if (!isChunked && contentLength > VirtualStorage.MAX_UPLOAD_BYTES) {
+            drainBody(input, contentLength)
+            writeJson(output, 400, MiniJson.obj("error" to "Upload exceeds maximum size limit"))
+            return true
+        }
+        val bounded = if (isChunked) null else BoundedInputStream(input, contentLength)
+        val bodyStream: InputStream = if (isChunked) ChunkedInputStream(input) else bounded!!
+
+        val headerBuf = ByteArray(64 * 1024)
+        var readTotal = 0
+        var headerEnd = -1
+        val separator = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        while (readTotal < headerBuf.size) {
+            val n = bodyStream.read(headerBuf, readTotal, headerBuf.size - readTotal)
+            if (n <= 0) break
+            readTotal += n
+            val scanFrom = (readTotal - n - 3).coerceAtLeast(0)
+            for (idx in scanFrom..(readTotal - separator.size)) {
+                if (headerBuf[idx] == separator[0] &&
+                    headerBuf[idx + 1] == separator[1] &&
+                    headerBuf[idx + 2] == separator[2] &&
+                    headerBuf[idx + 3] == separator[3]
+                ) {
+                    headerEnd = idx
+                    break
+                }
+            }
+            if (headerEnd >= 0) break
+        }
+        if (headerEnd < 0) {
+            bounded?.drainRemaining()
+            writeJson(output, 400, MiniJson.obj("error" to "Malformed multipart part"))
+            return !isChunked
+        }
+        val preambleAndHeaders = String(headerBuf, 0, headerEnd, Charsets.ISO_8859_1)
+        val delimiter = "--$boundary"
+        val partStart = preambleAndHeaders.indexOf(delimiter)
+        if (partStart < 0) {
+            bounded?.drainRemaining()
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid multipart payload"))
+            return !isChunked
+        }
+        val partHeaders = preambleAndHeaders.substring(partStart + delimiter.length)
+        val fileNameMatch = Regex("filename=\"([^\"]+)\"").find(partHeaders)
+        val rawFileName = fileNameMatch?.groupValues?.getOrNull(1) ?: "upload_${System.currentTimeMillis()}"
+        val cleanName = runCatching { VirtualStorage.sanitizeName(rawFileName) }.getOrNull()
+        if (cleanName == null) {
+            bounded?.drainRemaining()
+            writeJson(output, 400, MiniJson.obj("error" to "Invalid file name"))
+            return !isChunked
+        }
+
+        val dataStart = headerEnd + separator.size
+        val initialPrefix = if (readTotal > dataStart) {
+            headerBuf.copyOfRange(dataStart, readTotal)
+        } else {
+            ByteArray(0)
+        }
+        val partInput = MultipartPartInputStream(
+            source = bodyStream,
+            initialPrefix = initialPrefix,
+            boundary = boundary,
+        )
+        streamUploadToRemoteHost(
+            deviceId = deviceId,
+            session = session,
+            targetDir = targetDir,
+            cleanFileName = cleanName,
+            uploadInput = partInput,
+            expectedSize = -1L,
+            clientIp = clientIp,
+            clientLabel = clientLabel,
+            output = output,
+        )
+        bounded?.drainRemaining() ?: run {
+            val trash = ByteArray(4096)
+            while (bodyStream.read(trash) > 0) { /* drain chunked epilogue */ }
+        }
+        return true
+    }
+
+    private fun streamUploadToRemoteHost(
+        deviceId: String,
+        session: RemoteHostSession,
+        targetDir: String,
+        cleanFileName: String,
+        uploadInput: InputStream,
+        expectedSize: Long,
+        clientIp: String,
+        clientLabel: String,
+        output: OutputStream,
+    ) {
+        val initRes = session.initWrite(targetDir, cleanFileName, expectedSize.coerceAtLeast(0L), System.currentTimeMillis())
+        if (initRes.isFailure) {
+            val err = initRes.exceptionOrNull()
+            if (deviceRegistry.getActiveSession(deviceId) == null) {
+                writeJson(output, 503, MiniJson.obj("error" to "Device went offline", "offline" to true))
+            } else {
+                val msg = err?.message ?: "Upload init failed"
+                val code = if (msg.contains("read-only", ignoreCase = true)) 403 else 400
+                writeJson(output, code, MiniJson.obj("error" to msg))
+            }
+            return
+        }
+        val info = initRes.getOrThrow()
+        val sliceCap = info.chunkSize.coerceIn(256 * 1024, 4 * 1024 * 1024)
+        val buf = ByteArray(sliceCap)
+        var offset = 0L
+        var aborted = false
+        try {
+            while (true) {
+                var filled = 0
+                while (filled < buf.size) {
+                    val n = uploadInput.read(buf, filled, buf.size - filled)
+                    if (n <= 0) break
+                    filled += n
+                }
+                if (filled == 0) break
+                val slice = if (filled == buf.size) buf else buf.copyOf(filled)
+                val wr = session.writeChunk(info.writeId, offset, slice)
+                if (wr.isFailure) {
+                    aborted = true
+                    session.abortWrite(info.writeId)
+                    val msg = wr.exceptionOrNull()?.message ?: "Chunk write failed"
+                    val code = if (deviceRegistry.getActiveSession(deviceId) == null) 503 else 400
+                    writeJson(output, code, MiniJson.obj("error" to msg))
+                    return
+                }
+                offset += filled
+                onBytesTransferred(filled.toLong())
+            }
+            val fin = session.finishWrite(info.writeId)
+            if (fin.isSuccess) {
+                val entry = fin.getOrThrow()
+                recordActivity("Upload", entry.name, entry.size, clientIp, deviceId, clientLabel)
+                writeJson(output, 200, MiniJson.obj("name" to entry.name, "size" to entry.size, "path" to entry.path))
+            } else {
+                val msg = fin.exceptionOrNull()?.message ?: "Upload finish failed"
+                val code = if (deviceRegistry.getActiveSession(deviceId) == null) 503 else 400
+                writeJson(output, code, MiniJson.obj("error" to msg))
+            }
+        } catch (t: Throwable) {
+            if (!aborted) runCatching { session.abortWrite(info.writeId) }
+            val code = if (deviceRegistry.getActiveSession(deviceId) == null) 503 else 400
+            writeJson(output, code, MiniJson.obj("error" to (t.message ?: "Upload interrupted")))
         }
     }
 

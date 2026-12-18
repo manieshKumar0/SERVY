@@ -38,4 +38,8 @@
     <string name="bg_tip_unrestricted">Select Servy and choose Don\'t optimize / Unrestricted</string>
     <string name="activity_all_title">All Activity</string>
     <string name="activity_view_all">View all</string>
+    <string name="device_send_files">Send Files</string>
+    <string name="device_pick_folder_title">Choose destination folder</string>
+    <string name="device_pick_folder_subtitle">Select a writable shared folder on %1$s</string>
+    <string name="action_cancel">Cancel</string>
 </resources>
