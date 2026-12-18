@@ -23,6 +23,8 @@ import com.example.data.SafFolderRef
 import com.example.data.SharedEntryRef
 import com.example.network.NetworkUtils
 import com.example.server.DeviceHubRegistry
+import com.example.ui.remote.RemoteClientController
+import com.example.ui.remote.RemoteHubUiState
 import com.example.service.ServerRuntimeState
 import com.example.service.ServerService
 import com.example.service.ServerStateHolder
@@ -104,6 +106,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    val remoteController = RemoteClientController(
+        context = appContext,
+        scope = viewModelScope,
+        onMessage = { msg -> _snackbarEvents.tryEmit(msg) },
+    )
+    val remoteHubState: StateFlow<RemoteHubUiState> = remoteController.state
+
     @Volatile
     private var latestSettings = AppSettings()
 
@@ -157,6 +166,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshStatus(userTriggered = false)
+    }
+
+    override fun onCleared() {
+        remoteController.onCleared()
+        super.onCleared()
     }
 
     fun refreshStatus(userTriggered: Boolean = false) {

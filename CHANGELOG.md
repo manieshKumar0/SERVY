@@ -10,6 +10,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.0] - 2026-12-18
+
+**Build `#28`** — Zero-Config LAN Discovery (`NsdManager`) + Native Android & TV Hub Client Mode with Media3 (`ExoPlayer` + FFmpeg) streaming and app-to-app file transfers.
+
+### Added
+- **Zero-Config LAN Discovery (`ServyNsdAdvertiser`, `ServyNsdDiscovery`, `NsdPeerParser`, `ServerService`):**
+  - Advertises running Servy hubs over mDNS (`_servy._tcp.`) with compact TXT metadata (`name`, `tls`, `pin`, `ro`, `fp`, `id`, `v`), cleanly unregistering on stop/destroy.
+  - Scans the local Wi-Fi network for nearby Servy hubs using `WifiManager.MulticastLock` only while active discovery is open, handling both Android 14+ `ServiceInfoCallback` and legacy sequential `resolveService`, while automatically filtering out the device's own running instance.
+- **Native "Connect to Another Servy" Client Mode & Media3 Cinema Player (`PeerTlsVerifier`, `ServyRemoteClient`, `RemoteClientController`, `RemoteHubScreen`, `RemoteMediaPlayerScreen`):**
+  - Added **Connect to Another Servy** on the Home screen alongside a **Connect Manually (IP, URL, or QR Link)** option supporting single-use QR quick-connect links (`#s=`).
+  - Added Trust-On-First-Use (TOFU) TLS SHA-256 certificate inspection and strict certificate-pinned `OkHttpClient` sessions (keeping `servy_auth` tokens solely in memory).
+  - Enabled browsing remote Servy hubs (plus their connected `+ Add Device` laptops), chunked resumable file uploads, new folder creation, full-speed streaming file downloads via Android Storage Access Framework, and cross-device **Continue Watching** playback sync.
+  - Built a fullscreen **Media3 (`ExoPlayer`)** cinema player with Jellyfin FFmpeg software audio decoding (`E-AC-3`, `AC-3`, `DTS`, `Opus`, `FLAC`), audio & subtitle track selection, playback speed cycling, resume timestamps, and a 30-second **Up Next** auto-advance card.
+
+---
+
 ## [1.2.9] - 2026-12-18
 
 **Build `#27`** — Cross-device "Continue Watching" video resume timestamps, file-card progress bars, and last-30-second "Next Episode" overlay with auto-next queueing.

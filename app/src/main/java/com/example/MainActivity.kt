@@ -97,6 +97,7 @@ import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.SettingsScreen
 import com.example.ui.components.ServyWordmarkLogo
+import com.example.ui.remote.RemoteHubScreen
 import com.example.ui.theme.PlayfairDisplayFamily
 import com.example.ui.theme.SteelDropTheme
 import com.example.ui.theme.SteelLive
@@ -135,6 +136,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val remoteHubState by viewModel.remoteHubState.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (uiState.settings.themeMode) {
                 "dark" -> true
@@ -225,6 +227,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                if (remoteHubState.isOpen) {
+                    val rc = viewModel.remoteController
+                    RemoteHubScreen(
+                        uiState = remoteHubState,
+                        snackbarHostState = snackbarHostState,
+                        onBack = { rc.closeNearbyHub() },
+                        onRefreshDiscovery = { rc.refreshDiscovery() },
+                        onPauseDiscovery = { rc.pauseDiscovery() },
+                        onResumeDiscovery = { rc.resumeDiscoveryIfNeeded() },
+                        onConnectDiscovered = { rc.connectToDiscoveredPeer(it) },
+                        onConnectManual = { rc.connectManually(it) },
+                        onAcceptTls = { rc.acceptTlsPrompt() },
+                        onDismissTls = { rc.dismissTlsPrompt() },
+                        onSubmitPin = { rc.submitPin(it) },
+                        onDismissPin = { rc.dismissPinPrompt() },
+                        onDisconnect = { rc.disconnectSession(keepOpen = true) },
+                        onSelectDevice = { rc.selectRemoteDevice(it) },
+                        onOpenPath = { rc.openRemotePath(it) },
+                        onNavigateUpOrBack = { rc.navigateRemoteUpOrBack() },
+                        onFilterChange = { rc.setFilterKind(it) },
+                        onSearchChange = { rc.setSearchQuery(it) },
+                        onRefreshDirectory = { rc.refreshRemoteDirectory() },
+                        onDownloadToUri = { entry, uri -> rc.downloadRemoteFileToUri(entry, uri) },
+                        onUploadUris = { uris -> rc.uploadLocalFiles(uris) },
+                        onCreateFolder = { name -> rc.createRemoteFolder(name) },
+                        onCancelTransfer = { rc.cancelActiveTransfer() },
+                        onPlayEntry = { entry -> rc.openMediaPlayer(entry) },
+                        onPlayContinueWatching = { item -> rc.openContinueWatchingItem(item) },
+                        onClearContinueWatching = { item -> rc.clearContinueWatchingItem(item) },
+                        onClosePlayer = { rc.releaseActivePlayer() },
+                        onSavePlaybackProgress = { devId, path, size, fileName, posSec, durSec ->
+                            rc.saveRemotePlaybackProgress(devId, path, size, fileName, posSec, durSec)
+                        },
+                    )
+                } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useRail = maxWidth >= 600.dp
 
@@ -294,6 +331,7 @@ class MainActivity : ComponentActivity() {
                                     onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                     onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
+                                    onOpenNearbyServy = { viewModel.remoteController.openNearbyHub() },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
                                     onRefreshFiles = { viewModel.refreshFileBrowser() },
                                     onUnshareItem = { viewModel.unshareItemInBrowser(it) },
@@ -384,6 +422,7 @@ class MainActivity : ComponentActivity() {
                                 onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                 onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
+                                onOpenNearbyServy = { viewModel.remoteController.openNearbyHub() },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
                                 onRefreshFiles = { viewModel.refreshFileBrowser() },
                                 onUnshareItem = { viewModel.unshareItemInBrowser(it) },
@@ -401,6 +440,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -610,6 +650,7 @@ private fun TabContent(
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
+    onOpenNearbyServy: () -> Unit,
     onOpenBrowserPath: (String) -> Unit,
     onRefreshFiles: () -> Unit,
     onUnshareItem: (EntryItem) -> Unit,
@@ -632,6 +673,7 @@ private fun TabContent(
             onRemoveSafFolder = onRemoveSafFolder,
             onToggleQuickShare = onToggleQuickShare,
             onOpenFiles = onOpenFiles,
+            onOpenNearbyServy = onOpenNearbyServy,
             modifier = modifier,
         )
 

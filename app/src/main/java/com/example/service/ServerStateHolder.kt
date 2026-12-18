@@ -26,6 +26,7 @@ data class ServerRuntimeState(
     val lastBoundPort: Int = -1,
     val encrypted: Boolean = true,
     val certFingerprint: String? = null,
+    val localNsdInstanceId: String? = null,
     val sessionToken: String? = null,
     val qrTokenExpiresAtMs: Long = 0L,
     val addresses: List<NetworkAddressInfo> = NetworkUtils.getLocalAddresses(),

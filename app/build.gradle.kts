@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.steeldrop.k7m2xp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.2.9"
+    versionCode = 28
+    versionName = "1.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -123,12 +123,14 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.media3.common)
+  implementation(libs.media3.datasource.okhttp)
   implementation(libs.media3.decoder)
-  // implementation(libs.media3.exoplayer)
+  implementation(libs.media3.exoplayer)
   implementation(libs.media3.ffmpeg.decoder)
+  implementation(libs.media3.ui)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

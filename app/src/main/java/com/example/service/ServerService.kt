@@ -24,6 +24,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.AppPreferences
 import com.example.network.NetworkUtils
+import com.example.network.ServyNsdAdvertiser
 import com.example.security.QrCodeGenerator
 import com.example.security.SelfSignedCertGenerator
 import com.example.server.DeviceHubRegistry
@@ -74,6 +75,7 @@ class ServerService : Service() {
     private var lastWakeLockAcquireAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var deviceRegistry: DeviceHubRegistry? = null
+    private var nsdAdvertiser: ServyNsdAdvertiser? = null
 
     @Volatile
     private var activeMounts: List<StorageMount> = emptyList()
@@ -90,6 +92,7 @@ class ServerService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         registerNetworkWatcher()
+        nsdAdvertiser = ServyNsdAdvertiser(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -404,6 +407,18 @@ class ServerService : Service() {
                 setDesiredRunning(true, port = server.actualPort)
                 acquireLocks()
 
+                val advertisedName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Servy"
+                val advertiser = nsdAdvertiser ?: ServyNsdAdvertiser(applicationContext).also { nsdAdvertiser = it }
+                advertiser.register(
+                    port = server.actualPort,
+                    deviceName = advertisedName,
+                    encrypted = settings.encryptionEnabled,
+                    pinRequired = settings.passcodeEnabled,
+                    readOnly = settings.readOnlyMode,
+                    certFingerprint = tlsIdentity?.sha256Fingerprint,
+                    version = com.example.BuildConfig.VERSION_NAME,
+                )
+
                 ServerStateHolder.update { current ->
                     val currentIp = current.activeAddress?.ip
                     val nextIdx = addresses.indexOfFirst { it.ip == currentIp }.takeIf { it >= 0 } ?: 0
@@ -413,6 +428,7 @@ class ServerService : Service() {
                         lastBoundPort = server.actualPort,
                         encrypted = settings.encryptionEnabled,
                         certFingerprint = tlsIdentity?.sha256Fingerprint,
+                        localNsdInstanceId = advertiser.instanceId,
                         sessionToken = startupSessionToken,
                         qrTokenExpiresAtMs = System.currentTimeMillis() + qrTtlMs,
                         activeSessions = 0,
@@ -486,6 +502,7 @@ class ServerService : Service() {
     private fun stopServerInternal() {
         netMonitorJob?.cancel()
         netMonitorJob = null
+        runCatching { nsdAdvertiser?.unregister() }
         runCatching { deviceRegistry?.closeAllSessions() }
         runCatching {
             deviceRegistry?.recordServerLifecycle(

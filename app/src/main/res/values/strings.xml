@@ -42,4 +42,14 @@
     <string name="device_pick_folder_title">Choose destination folder</string>
     <string name="device_pick_folder_subtitle">Select a writable shared folder on %1$s</string>
     <string name="action_cancel">Cancel</string>
+    <string name="nearby_servy_title">Nearby Servy</string>
+    <string name="nearby_servy_card_title">Connect to Another Servy</string>
+    <string name="nearby_servy_card_subtitle">Scan Wi-Fi for nearby Android or TV hubs, stream with Media3, and transfer files app-to-app</string>
+    <string name="nearby_servy_scan_button">Browse Nearby Hubs</string>
+    <string name="cd_refresh_nearby">Rescan Wi-Fi for nearby Servy hubs</string>
+    <string name="cd_remote_upload">Upload files to remote Servy hub</string>
+    <string name="cd_remote_mkdir">Create folder on remote Servy hub</string>
+    <string name="cd_playback_speed">Cycle playback speed</string>
+    <string name="cd_tracks_dialog">Select audio or subtitle track</string>
+    <string name="cd_aspect_ratio">Toggle video aspect ratio</string>
 </resources>
