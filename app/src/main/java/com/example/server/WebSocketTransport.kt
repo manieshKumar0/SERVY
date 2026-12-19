@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -55,14 +56,34 @@ internal class WebSocketHostSession(
     private val setSocketTimeoutMs: (Int) -> Unit = {},
 ) : RemoteHostSession {
 
+    internal class PooledSlab(
+        val bytes: ByteArray,
+        val length: Int,
+        private val pooled: Boolean,
+    ) : Closeable {
+        private val released = AtomicBoolean(false)
+
+        fun release() {
+            if (pooled && released.compareAndSet(false, true)) {
+                returnSlab1M(bytes)
+            }
+        }
+
+        override fun close() {
+            release()
+        }
+    }
+
     private sealed class RpcReply {
         data class JsonReply(val obj: Map<String, Any?>) : RpcReply()
         data class BytesReply(val statusCode: Int, val bytes: ByteArray) : RpcReply()
+        data class PooledBytesReply(val statusCode: Int, val slab: PooledSlab) : RpcReply()
     }
 
     private data class PendingEntry(
         val fut: CompletableFuture<RpcReply>,
         val lane: DataLane? = null,
+        val pooled: Boolean = false,
     )
 
     private data class CachedStat(val meta: RemoteFileMeta, val expiresAtMs: Long)
@@ -117,10 +138,12 @@ internal class WebSocketHostSession(
                     )
                 )
                 val msgBuf = ByteArrayOutputStream()
+                val hdrBuf = ByteArray(8)
+                val maskBuf = ByteArray(4)
                 var fragmentedOpcode = -1
 
                 while (!closed.get() && !this@WebSocketHostSession.closed.get()) {
-                    val frame = readWsFrame(laneInput) ?: break
+                    val frame = readWsFrame(laneInput, hdrBuf, maskBuf, allowPool = true) ?: break
                     when (frame.opcode) {
                         OPCODE_CLOSE -> {
                             runCatching { sendControlFrame(OPCODE_CLOSE, ByteArray(0)) }
@@ -139,7 +162,13 @@ internal class WebSocketHostSession(
                                 fragmentedOpcode = -1
                                 if (frame.opcode == OPCODE_BINARY) {
                                     if (frame.hasSplitBinaryHeader) {
-                                        completeBinaryRpc(frame.binaryReqId, frame.binaryStatusCode, frame.payload)
+                                        completeBinaryRpc(
+                                            frame.binaryReqId,
+                                            frame.binaryStatusCode,
+                                            frame.payload,
+                                            frame.payloadLength,
+                                            frame.payloadPooled,
+                                        )
                                     } else {
                                         handleBinaryMessage(frame.payload)
                                     }
@@ -221,11 +250,24 @@ internal class WebSocketHostSession(
         private const val OPCODE_PONG = 0xA
         private const val MAX_FRAME_BYTES = 12 * 1024 * 1024
         private const val MAX_DATA_LANES = 6
-        private const val RECOMMENDED_LANES = 3
+        internal const val RECOMMENDED_LANES = 4
+        internal const val POOL_SLAB_SIZE = 1024 * 1024
+        private const val MAX_POOL_SLABS = 20
+        private val slabPool1M = ArrayBlockingQueue<ByteArray>(MAX_POOL_SLABS)
         private const val RPC_TIMEOUT_MS = 25_000L
         private const val P2P_SIGNAL_TIMEOUT_MS = 4_000L
         private const val STAT_CACHE_TTL_MS = 15_000L
         private val nonceRng = SecureRandom()
+
+        private fun borrowSlab1M(): ByteArray = slabPool1M.poll() ?: ByteArray(POOL_SLAB_SIZE)
+
+        private fun returnSlab1M(buf: ByteArray) {
+            if (buf.size == POOL_SLAB_SIZE) {
+                slabPool1M.offer(buf)
+            }
+        }
+
+        internal fun pooledSlabCount(): Int = slabPool1M.size
 
         private fun randomNonceHex(): String {
             val b = ByteArray(12)
@@ -270,51 +312,88 @@ internal class WebSocketHostSession(
             val fin: Boolean,
             val opcode: Int,
             val payload: ByteArray,
+            val payloadLength: Int = payload.size,
+            val payloadPooled: Boolean = false,
             val binaryReqId: Int = 0,
             val binaryStatusCode: Int = 0,
             val hasSplitBinaryHeader: Boolean = false,
         )
 
-        private fun unmask(buf: ByteArray, maskKey: ByteArray) {
-            val len = buf.size
-            if (len == 0) return
-            val m0 = maskKey[0].toInt() and 0xFF
-            val m1 = maskKey[1].toInt() and 0xFF
-            val m2 = maskKey[2].toInt() and 0xFF
-            val m3 = maskKey[3].toInt() and 0xFF
-            var i = 0
-            val fastEnd = len - 3
-            while (i < fastEnd) {
-                buf[i] = ((buf[i].toInt() and 0xFF) xor m0).toByte()
-                buf[i + 1] = ((buf[i + 1].toInt() and 0xFF) xor m1).toByte()
-                buf[i + 2] = ((buf[i + 2].toInt() and 0xFF) xor m2).toByte()
-                buf[i + 3] = ((buf[i + 3].toInt() and 0xFF) xor m3).toByte()
-                i += 4
-            }
-            while (i < len) {
+        private fun unmaskRange(buf: ByteArray, start: Int, end: Int, maskKey: ByteArray) {
+            if (end <= start) return
+            val m0 = maskKey[0].toInt()
+            val m1 = maskKey[1].toInt()
+            val m2 = maskKey[2].toInt()
+            val m3 = maskKey[3].toInt()
+            var i = start
+            while (i < end && (i and 3) != 0) {
                 val m = when (i and 3) {
                     0 -> m0
                     1 -> m1
                     2 -> m2
                     else -> m3
                 }
-                buf[i] = ((buf[i].toInt() and 0xFF) xor m).toByte()
+                buf[i] = (buf[i].toInt() xor m).toByte()
+                i++
+            }
+            val fastEnd = end - 7
+            while (i < fastEnd) {
+                buf[i] = (buf[i].toInt() xor m0).toByte()
+                buf[i + 1] = (buf[i + 1].toInt() xor m1).toByte()
+                buf[i + 2] = (buf[i + 2].toInt() xor m2).toByte()
+                buf[i + 3] = (buf[i + 3].toInt() xor m3).toByte()
+                buf[i + 4] = (buf[i + 4].toInt() xor m0).toByte()
+                buf[i + 5] = (buf[i + 5].toInt() xor m1).toByte()
+                buf[i + 6] = (buf[i + 6].toInt() xor m2).toByte()
+                buf[i + 7] = (buf[i + 7].toInt() xor m3).toByte()
+                i += 8
+            }
+            val fastEnd4 = end - 3
+            while (i < fastEnd4) {
+                buf[i] = (buf[i].toInt() xor m0).toByte()
+                buf[i + 1] = (buf[i + 1].toInt() xor m1).toByte()
+                buf[i + 2] = (buf[i + 2].toInt() xor m2).toByte()
+                buf[i + 3] = (buf[i + 3].toInt() xor m3).toByte()
+                i += 4
+            }
+            while (i < end) {
+                val m = when (i and 3) {
+                    0 -> m0
+                    1 -> m1
+                    2 -> m2
+                    else -> m3
+                }
+                buf[i] = (buf[i].toInt() xor m).toByte()
                 i++
             }
         }
 
-        private fun readExact(input: InputStream, n: Int): ByteArray {
-            val buf = ByteArray(n)
+        private fun readExactInto(input: InputStream, buf: ByteArray, n: Int, maskKey: ByteArray? = null) {
             var off = 0
             while (off < n) {
                 val read = input.read(buf, off, n - off)
                 if (read <= 0) throw EOFException("Unexpected WebSocket EOF")
-                off += read
+                val nextOff = off + read
+                if (maskKey != null) {
+                    // Unmask while the freshly read TLS/socket slice is still hot in L1/L2 cache.
+                    unmaskRange(buf, off, nextOff, maskKey)
+                }
+                off = nextOff
             }
+        }
+
+        private fun readExact(input: InputStream, n: Int, maskKey: ByteArray? = null): ByteArray {
+            val buf = ByteArray(n)
+            readExactInto(input, buf, n, maskKey)
             return buf
         }
 
-        private fun readWsFrame(input: InputStream): WsFrame? {
+        private fun readWsFrame(
+            input: InputStream,
+            hdrBuf: ByteArray = ByteArray(8),
+            maskBuf: ByteArray = ByteArray(4),
+            allowPool: Boolean = false,
+        ): WsFrame? {
             val b1 = input.read()
             if (b1 == -1) return null
             val b2 = input.read()
@@ -341,38 +420,51 @@ internal class WebSocketHostSession(
             if (lenLong < 0L || lenLong > MAX_FRAME_BYTES) {
                 throw IOException("WebSocket frame too large: $lenLong")
             }
-            val maskKey = if (masked) readExact(input, 4) else null
+            val maskKey = if (masked) {
+                readExactInto(input, maskBuf, 4, maskKey = null)
+                maskBuf
+            } else {
+                null
+            }
             val len = lenLong.toInt()
             if (fin && opcode == OPCODE_BINARY && len >= 8) {
-                val hdr = readExact(input, 8)
-                if (maskKey != null) unmask(hdr, maskKey)
-                val reqId = ((hdr[0].toInt() and 0xFF) shl 24) or
-                    ((hdr[1].toInt() and 0xFF) shl 16) or
-                    ((hdr[2].toInt() and 0xFF) shl 8) or
-                    (hdr[3].toInt() and 0xFF)
-                val statusCode = ((hdr[4].toInt() and 0xFF) shl 24) or
-                    ((hdr[5].toInt() and 0xFF) shl 16) or
-                    ((hdr[6].toInt() and 0xFF) shl 8) or
-                    (hdr[7].toInt() and 0xFF)
+                readExactInto(input, hdrBuf, 8, maskKey)
+                val reqId = ((hdrBuf[0].toInt() and 0xFF) shl 24) or
+                    ((hdrBuf[1].toInt() and 0xFF) shl 16) or
+                    ((hdrBuf[2].toInt() and 0xFF) shl 8) or
+                    (hdrBuf[3].toInt() and 0xFF)
+                val statusCode = ((hdrBuf[4].toInt() and 0xFF) shl 24) or
+                    ((hdrBuf[5].toInt() and 0xFF) shl 16) or
+                    ((hdrBuf[6].toInt() and 0xFF) shl 8) or
+                    (hdrBuf[7].toInt() and 0xFF)
                 val bodyLen = len - 8
-                val body = if (bodyLen > 0) readExact(input, bodyLen) else ByteArray(0)
-                if (maskKey != null && bodyLen > 0) {
-                    // Header is 8 bytes (multiple of 4), so maskKey phase at body[0] stays aligned at 0
-                    unmask(body, maskKey)
+                val usePool = allowPool && bodyLen == POOL_SLAB_SIZE
+                val body = when {
+                    bodyLen == 0 -> ByteArray(0)
+                    usePool -> borrowSlab1M()
+                    else -> ByteArray(bodyLen)
+                }
+                if (bodyLen > 0) {
+                    try {
+                        // Header is 8 bytes (multiple of 4), so maskKey phase at body[0] stays aligned at 0.
+                        readExactInto(input, body, bodyLen, maskKey)
+                    } catch (t: Throwable) {
+                        if (usePool) returnSlab1M(body)
+                        throw t
+                    }
                 }
                 return WsFrame(
                     fin = true,
                     opcode = OPCODE_BINARY,
                     payload = body,
+                    payloadLength = bodyLen,
+                    payloadPooled = usePool,
                     binaryReqId = reqId,
                     binaryStatusCode = statusCode,
                     hasSplitBinaryHeader = true,
                 )
             }
-            val payload = if (len > 0) readExact(input, len) else ByteArray(0)
-            if (maskKey != null && len > 0) {
-                unmask(payload, maskKey)
-            }
+            val payload = if (len > 0) readExact(input, len, maskKey) else ByteArray(0)
             return WsFrame(fin, opcode, payload)
         }
 
@@ -513,10 +605,12 @@ internal class WebSocketHostSession(
             // Require auth hello within 6 seconds
             runCatching { setSocketTimeoutMs(6_000) }
             val msgBuf = ByteArrayOutputStream()
+            val hdrBuf = ByteArray(8)
+            val maskBuf = ByteArray(4)
             var fragmentedOpcode = -1
 
             while (!closed.get()) {
-                val frame = readWsFrame(input) ?: break
+                val frame = readWsFrame(input, hdrBuf, maskBuf, allowPool = true) ?: break
                 when (frame.opcode) {
                     OPCODE_CLOSE -> {
                         sendControlFrame(OPCODE_CLOSE, ByteArray(0))
@@ -538,7 +632,13 @@ internal class WebSocketHostSession(
                                 handleTextMessage(String(frame.payload, Charsets.UTF_8))
                             } else if (frame.opcode == OPCODE_BINARY) {
                                 if (frame.hasSplitBinaryHeader) {
-                                    completeBinaryRpc(frame.binaryReqId, frame.binaryStatusCode, frame.payload)
+                                    completeBinaryRpc(
+                                        frame.binaryReqId,
+                                        frame.binaryStatusCode,
+                                        frame.payload,
+                                        frame.payloadLength,
+                                        frame.payloadPooled,
+                                    )
                                 } else {
                                     handleBinaryMessage(frame.payload)
                                 }
@@ -645,11 +745,38 @@ internal class WebSocketHostSession(
         completeBinaryRpc(reqId, statusCode, payload)
     }
 
-    private fun completeBinaryRpc(reqId: Int, statusCode: Int, payload: ByteArray) {
-        if (!attached) return
+    private fun completeBinaryRpc(
+        reqId: Int,
+        statusCode: Int,
+        payload: ByteArray,
+        payloadLength: Int = payload.size,
+        payloadPooled: Boolean = false,
+    ) {
+        if (!attached) {
+            if (payloadPooled) returnSlab1M(payload)
+            return
+        }
         registry.touchHost(deviceId, this)
-        val entry = pending.remove(reqId) ?: return
-        entry.fut.complete(RpcReply.BytesReply(statusCode, payload))
+        val entry = pending.remove(reqId)
+        if (entry == null) {
+            if (payloadPooled) returnSlab1M(payload)
+            return
+        }
+        if (entry.pooled) {
+            val slab = PooledSlab(payload, payloadLength, payloadPooled)
+            if (!entry.fut.complete(RpcReply.PooledBytesReply(statusCode, slab))) {
+                slab.release()
+            }
+        } else {
+            val owned = if (payloadPooled) {
+                val copy = payload.copyOf(payloadLength)
+                returnSlab1M(payload)
+                copy
+            } else {
+                payload
+            }
+            entry.fut.complete(RpcReply.BytesReply(statusCode, owned))
+        }
     }
 
     override fun listDirectory(virtualPath: String): Result<RemoteListResult> {
@@ -851,6 +978,62 @@ internal class WebSocketHostSession(
         urgent: Boolean,
     ): CompletableFuture<ByteArray?> = readRangeAsyncWithId(virtualPath, start, endInclusive, urgent).second
 
+    internal fun readRangePooledAsyncWithId(
+        virtualPath: String,
+        start: Long,
+        endInclusive: Long,
+        urgent: Boolean,
+    ): Pair<Int, CompletableFuture<PooledSlab?>> {
+        if (endInclusive < start || start < 0L) {
+            return -1 to CompletableFuture.completedFuture(PooledSlab(ByteArray(0), 0, pooled = false))
+        }
+        val started = sendRpcAsync(
+            if (urgent) {
+                MiniJson.obj(
+                    "op" to "read",
+                    "path" to virtualPath,
+                    "start" to start,
+                    "end" to endInclusive,
+                    "urgent" to true,
+                )
+            } else {
+                MiniJson.obj(
+                    "op" to "read",
+                    "path" to virtualPath,
+                    "start" to start,
+                    "end" to endInclusive,
+                )
+            },
+            allowDataLane = true,
+            pooled = true,
+        ) ?: return -1 to CompletableFuture.completedFuture(null)
+        val (reqId, fut) = started
+        val out = fut.thenApply<PooledSlab?> { resp ->
+            when (resp) {
+                is RpcReply.PooledBytesReply -> {
+                    if (resp.statusCode == 0 || resp.statusCode == 1) {
+                        resp.slab
+                    } else {
+                        resp.slab.release()
+                        null
+                    }
+                }
+                is RpcReply.BytesReply -> {
+                    if (resp.statusCode == 0 || resp.statusCode == 1) {
+                        PooledSlab(resp.bytes, resp.bytes.size, pooled = false)
+                    } else {
+                        null
+                    }
+                }
+                is RpcReply.JsonReply -> null
+            }
+        }.exceptionally {
+            pending.remove(reqId)
+            null
+        }
+        return reqId to out
+    }
+
     override fun readRangeAsyncWithId(
         virtualPath: String,
         start: Long,
@@ -878,11 +1061,21 @@ internal class WebSocketHostSession(
                 )
             },
             allowDataLane = true,
+            pooled = false,
         ) ?: return -1 to CompletableFuture.completedFuture(null)
         val (reqId, fut) = started
         val out = fut.thenApply<ByteArray?> { resp ->
             when (resp) {
                 is RpcReply.BytesReply -> if (resp.statusCode == 0 || resp.statusCode == 1) resp.bytes else null
+                is RpcReply.PooledBytesReply -> {
+                    val outBytes = if (resp.statusCode == 0 || resp.statusCode == 1) {
+                        resp.slab.bytes.copyOf(resp.slab.length)
+                    } else {
+                        null
+                    }
+                    resp.slab.release()
+                    outBytes
+                }
                 is RpcReply.JsonReply -> null
             }
         }.exceptionally {
@@ -966,6 +1159,7 @@ internal class WebSocketHostSession(
     private fun sendRpcAsync(
         payloadWithoutReqIdJson: String,
         allowDataLane: Boolean = false,
+        pooled: Boolean = false,
     ): Pair<Int, CompletableFuture<RpcReply>>? {
         if (closed.get() || !attached) return null
         val id = reqSeq.getAndIncrement()
@@ -975,14 +1169,21 @@ internal class WebSocketHostSession(
             val lane = pickLeastLoadedLane()
             if (lane != null) {
                 val fut = CompletableFuture<RpcReply>()
-                pending[id] = PendingEntry(fut, lane)
+                pending[id] = PendingEntry(fut, lane, pooled = pooled)
                 lane.inFlightReads.incrementAndGet()
-                fut.whenComplete { _, _ -> lane.inFlightReads.decrementAndGet() }
+                val decremented = AtomicBoolean(false)
+                fun releaseLaneSlot() {
+                    if (decremented.compareAndSet(false, true)) {
+                        lane.inFlightReads.decrementAndGet()
+                    }
+                }
+                fut.whenComplete { _, _ -> releaseLaneSlot() }
                 val sentOnLane = try {
                     lane.sendText(withId)
                     true
                 } catch (_: Throwable) {
                     pending.remove(id)
+                    releaseLaneSlot()
                     runCatching { lane.close() }
                     false
                 }
@@ -991,7 +1192,7 @@ internal class WebSocketHostSession(
         }
 
         val fut = CompletableFuture<RpcReply>()
-        pending[id] = PendingEntry(fut, null)
+        pending[id] = PendingEntry(fut, null, pooled = pooled)
         return try {
             sendText(withId)
             id to fut
@@ -1012,12 +1213,19 @@ internal class WebSocketHostSession(
             val fut = CompletableFuture<RpcReply>()
             pending[id] = PendingEntry(fut, lane)
             lane.inFlightReads.incrementAndGet()
-            fut.whenComplete { _, _ -> lane.inFlightReads.decrementAndGet() }
+            val decremented = AtomicBoolean(false)
+            fun releaseLaneSlot() {
+                if (decremented.compareAndSet(false, true)) {
+                    lane.inFlightReads.decrementAndGet()
+                }
+            }
+            fut.whenComplete { _, _ -> releaseLaneSlot() }
             val sentOnLane = try {
                 lane.sendBinaryChunkRpc(id, metaUtf8, payload)
                 true
             } catch (_: Throwable) {
                 pending.remove(id)
+                releaseLaneSlot()
                 runCatching { lane.close() }
                 false
             }

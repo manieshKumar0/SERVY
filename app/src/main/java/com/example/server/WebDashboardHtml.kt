@@ -10078,6 +10078,41 @@ async function startHostServer(devId) {
       const bgQueue = [];
       let activeReads = 0;
       let bgThrottleTimer = null;
+      let txBuf = new Uint8Array(0);
+      let txView = null;
+      const errPkt = new Uint8Array(8);
+      const errView = new DataView(errPkt.buffer);
+
+      function ensureTxBuf(totalLen) {
+        if (txBuf.byteLength < totalLen) {
+          txBuf = new Uint8Array(totalLen);
+          txView = new DataView(txBuf.buffer);
+        }
+      }
+
+      function sendReadReply(job, ab) {
+        if (canceledReqs.has(job.reqId) || ws.readyState !== 1) return;
+        if (ab === null) {
+          errView.setInt32(0, job.reqId, false);
+          errView.setInt32(4, 2, false);
+          try { ws.send(errPkt); } catch (_) {}
+          return;
+        }
+        const payload = new Uint8Array(ab);
+        const totalLen = 8 + payload.byteLength;
+        ensureTxBuf(totalLen);
+        txView.setInt32(0, job.reqId, false);
+        txView.setInt32(4, payload.byteLength > 0 ? 0 : 1, false);
+        if (payload.byteLength > 0) txBuf.set(payload, 8);
+        const frameView = totalLen === txBuf.byteLength ? txBuf : txBuf.subarray(0, totalLen);
+        try { ws.send(frameView); } catch (_) {}
+      }
+
+      function schedulePump(delayMs) {
+        if (!bgThrottleTimer) {
+          bgThrottleTimer = setTimeout(() => { bgThrottleTimer = null; pumpHostReads(); }, delayMs);
+        }
+      }
 
       function pumpHostReads() {
         if (ws.readyState !== 1) return;
@@ -10085,11 +10120,9 @@ async function startHostServer(devId) {
           clearTimeout(bgThrottleTimer);
           bgThrottleTimer = null;
         }
-        while (activeReads < 8 && urgentQueue.length > 0) {
+        while (activeReads < 6 && urgentQueue.length > 0) {
           if (ws.bufferedAmount > 16 * 1024 * 1024 && activeReads > 0) {
-            if (!bgThrottleTimer) {
-              bgThrottleTimer = setTimeout(() => { bgThrottleTimer = null; pumpHostReads(); }, 12);
-            }
+            schedulePump(4);
             break;
           }
           const job = urgentQueue.shift();
@@ -10098,22 +10131,7 @@ async function startHostServer(devId) {
           (async () => {
             try {
               const ab = await hostReadRange(devId, job.path, job.start, job.end);
-              if (canceledReqs.has(job.reqId) || ws.readyState !== 1) return;
-              if (ab === null) {
-                const errPkt = new Uint8Array(8);
-                const dv = new DataView(errPkt.buffer);
-                dv.setInt32(0, job.reqId, false);
-                dv.setInt32(4, 2, false);
-                try { ws.send(errPkt.buffer); } catch (_) {}
-              } else {
-                const payload = new Uint8Array(ab);
-                const pkt = new Uint8Array(8 + payload.byteLength);
-                const dv = new DataView(pkt.buffer);
-                dv.setInt32(0, job.reqId, false);
-                dv.setInt32(4, payload.byteLength > 0 ? 0 : 1, false);
-                pkt.set(payload, 8);
-                try { ws.send(pkt.buffer); } catch (_) {}
-              }
+              sendReadReply(job, ab);
             } finally {
               activeReads--;
               pumpHostReads();
@@ -10121,11 +10139,9 @@ async function startHostServer(devId) {
           })();
         }
 
-        while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 2) {
-          if (ws.bufferedAmount > 384 * 1024) {
-            if (!bgThrottleTimer) {
-              bgThrottleTimer = setTimeout(() => { bgThrottleTimer = null; pumpHostReads(); }, 18);
-            }
+        while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 4) {
+          if (ws.bufferedAmount > 4 * 1024 * 1024 && activeReads > 0) {
+            schedulePump(4);
             break;
           }
           const job = bgQueue.shift();
@@ -10134,22 +10150,7 @@ async function startHostServer(devId) {
           (async () => {
             try {
               const ab = await hostReadRange(devId, job.path, job.start, job.end);
-              if (canceledReqs.has(job.reqId) || ws.readyState !== 1) return;
-              if (ab === null) {
-                const errPkt = new Uint8Array(8);
-                const dv = new DataView(errPkt.buffer);
-                dv.setInt32(0, job.reqId, false);
-                dv.setInt32(4, 2, false);
-                try { ws.send(errPkt.buffer); } catch (_) {}
-              } else {
-                const payload = new Uint8Array(ab);
-                const pkt = new Uint8Array(8 + payload.byteLength);
-                const dv = new DataView(pkt.buffer);
-                dv.setInt32(0, job.reqId, false);
-                dv.setInt32(4, payload.byteLength > 0 ? 0 : 1, false);
-                pkt.set(payload, 8);
-                try { ws.send(pkt.buffer); } catch (_) {}
-              }
+              sendReadReply(job, ab);
             } finally {
               activeReads--;
               pumpHostReads();
@@ -10201,18 +10202,31 @@ async function startHostServer(devId) {
         pc.ondatachannel = ev => {
           const dc = ev.channel;
           dc.binaryType = 'arraybuffer';
-          dc.bufferedAmountLowThreshold = 512 * 1024;
-          let waitBufferResolve = null;
-          dc.onbufferedamountlow = () => {
-            if (waitBufferResolve) {
-              const fn = waitBufferResolve;
-              waitBufferResolve = null;
+          dc.bufferedAmountLowThreshold = 2 * 1024 * 1024;
+          const MAX_P2P_BUFFERED = 12 * 1024 * 1024;
+          const waitBufferResolvers = [];
+          const flushBufferWaiters = () => {
+            while (waitBufferResolvers.length > 0) {
+              const fn = waitBufferResolvers.shift();
               fn();
             }
           };
+          dc.onbufferedamountlow = flushBufferWaiters;
+          dc.onclose = flushBufferWaiters;
+          dc.onerror = flushBufferWaiters;
           const waitBufferDrain = () => {
-            if (dc.bufferedAmount <= 4 * 1024 * 1024 || dc.readyState !== 'open') return Promise.resolve();
-            return new Promise(r => { waitBufferResolve = r; });
+            if (dc.bufferedAmount <= MAX_P2P_BUFFERED || dc.readyState !== 'open') return Promise.resolve();
+            return new Promise(r => { waitBufferResolvers.push(r); });
+          };
+          let p2pTxBuf = new Uint8Array(0);
+          let p2pTxView = null;
+          const ctrlPkt = new Uint8Array(8);
+          const ctrlView = new DataView(ctrlPkt.buffer);
+          const sendCtrlPkt = (reqId, flags) => {
+            if (dc.readyState !== 'open') return;
+            ctrlView.setInt32(0, reqId, false);
+            ctrlView.setInt32(4, flags, false);
+            dc.send(ctrlPkt);
           };
           dc.onmessage = async mev => {
             if (typeof mev.data !== 'string') return;
@@ -10221,6 +10235,7 @@ async function startHostServer(devId) {
             if (!cmd) return;
             if (cmd.op === 'cancel' && Array.isArray(cmd.ids)) {
               for (const id of cmd.ids) canceledP2pReqs.add(Number(id));
+              flushBufferWaiters();
               return;
             }
             if (cmd.op !== 'read') return;
@@ -10230,40 +10245,33 @@ async function startHostServer(devId) {
               const ab = await hostReadRange(hostDevId, cmd.path, cmd.start, cmd.end);
               if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
               if (ab === null) {
-                const errPkt = new Uint8Array(8);
-                const dv = new DataView(errPkt.buffer);
-                dv.setInt32(0, reqId, false);
-                dv.setInt32(4, 2, false);
-                dc.send(errPkt.buffer);
+                sendCtrlPkt(reqId, 2);
                 return;
               }
               const payload = new Uint8Array(ab);
-              const maxSlice = 65536;
+              const rawMaxMsg = (pc.sctp && Number(pc.sctp.maxMessageSize) > 0) ? Number(pc.sctp.maxMessageSize) : 65536;
+              const maxSlice = Math.min(256 * 1024, Math.max(16384, rawMaxMsg - 16));
+              const neededTx = 8 + maxSlice;
+              if (p2pTxBuf.byteLength < neededTx) {
+                p2pTxBuf = new Uint8Array(neededTx);
+                p2pTxView = new DataView(p2pTxBuf.buffer);
+              }
               for (let off = 0; off < payload.byteLength; off += maxSlice) {
                 if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
-                if (dc.bufferedAmount > 4 * 1024 * 1024) await waitBufferDrain();
+                if (dc.bufferedAmount > MAX_P2P_BUFFERED) await waitBufferDrain();
                 if (canceledP2pReqs.has(reqId) || dc.readyState !== 'open') return;
                 const endOff = Math.min(payload.byteLength, off + maxSlice);
-                const slice = payload.subarray(off, endOff);
-                const pkt = new Uint8Array(8 + slice.byteLength);
-                const dv = new DataView(pkt.buffer);
-                dv.setInt32(0, reqId, false);
-                dv.setInt32(4, 0, false);
-                pkt.set(slice, 8);
-                dc.send(pkt.buffer);
+                const sliceLen = endOff - off;
+                p2pTxView.setInt32(0, reqId, false);
+                p2pTxView.setInt32(4, 0, false);
+                p2pTxBuf.set(payload.subarray(off, endOff), 8);
+                const sendLen = 8 + sliceLen;
+                dc.send(sendLen === p2pTxBuf.byteLength ? p2pTxBuf : p2pTxBuf.subarray(0, sendLen));
               }
-              const donePkt = new Uint8Array(8);
-              const doneDv = new DataView(donePkt.buffer);
-              doneDv.setInt32(0, reqId, false);
-              doneDv.setInt32(4, 1, false);
-              if (dc.readyState === 'open') dc.send(donePkt.buffer);
+              sendCtrlPkt(reqId, 1);
             } catch (_) {
               try {
-                const errPkt = new Uint8Array(8);
-                const dv = new DataView(errPkt.buffer);
-                dv.setInt32(0, reqId, false);
-                dv.setInt32(4, 2, false);
-                if (dc.readyState === 'open') dc.send(errPkt.buffer);
+                sendCtrlPkt(reqId, 2);
               } catch (_) {}
             }
           };

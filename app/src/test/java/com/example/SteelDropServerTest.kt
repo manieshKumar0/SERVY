@@ -3356,7 +3356,7 @@ class SteelDropServerTest {
         val html = WebDashboardHtml.HTML
         assertTrue(html.contains("seekingAnchorLoaded"))
         assertTrue(html.contains("fetchSegmentWithRetry"))
-        assertTrue(html.contains("ws.bufferedAmount > 384 * 1024"))
+        assertTrue(html.contains("ws.bufferedAmount > 4 * 1024 * 1024"))
     }
 
     @Test
@@ -3611,8 +3611,8 @@ class SteelDropServerTest {
         assertTrue(html.contains("id=\"vlcLoading\""))
         assertTrue(html.contains("const retryDelaysMs = [200, 500, 1000, 1600];"))
         assertTrue(html.contains("attempt < 4"))
-        assertTrue(html.contains("while (activeReads < 8 && urgentQueue.length > 0)"))
-        assertTrue(html.contains("while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 2)"))
+        assertTrue(html.contains("while (activeReads < 6 && urgentQueue.length > 0)"))
+        assertTrue(html.contains("while (urgentQueue.length === 0 && bgQueue.length > 0 && activeReads < 4)"))
 
         fun ebmlVintLen(len: Int): ByteArray = when {
             len < 127 -> byteArrayOf((0x80 or len).toByte())
@@ -3915,10 +3915,11 @@ class SteelDropServerTest {
             val downloaded = remoteDlConn.inputStream.readBytes()
             remoteDlConn.disconnect()
             assertTrue("Downloaded 9.5 MB remote file bytes must match exactly", java.util.Arrays.equals(remotePayload, downloaded))
-            assertEquals(3, recordedSlabs.size)
+            // 9.5 MB remote file splits into ten 1 MB urgent pipelined slabs (9 x 1 MB + 0.5 MB tail)
+            assertEquals(10, recordedSlabs.size)
             assertTrue("All remote attachment slabs must use urgent = true", recordedSlabs.all { it.third })
-            assertEquals(4L * 1024L * 1024L, recordedSlabs[0].second - recordedSlabs[0].first + 1L)
-            assertEquals(4L * 1024L * 1024L, recordedSlabs[1].second - recordedSlabs[1].first + 1L)
+            assertEquals(1024L * 1024L, recordedSlabs[0].second - recordedSlabs[0].first + 1L)
+            assertEquals(1024L * 1024L, recordedSlabs[1].second - recordedSlabs[1].first + 1L)
 
             // Test B: Multipart upload (>3.5 MB) preserves exact bytes via Boyer-Moore-Horspool boundary scanner
             val upPayload = ByteArray(3 * 1024 * 1024 + 500_000) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }

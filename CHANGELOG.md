@@ -10,6 +10,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.4] - 2026-12-19
+
+**Build `#32`** — Added Device relay & direct P2P download throughput optimizations for mobile and desktop browsers.
+
+### Changed
+- **Multi-Lane WebSocket Engine (`WebSocketTransport`):**
+  - Increased `RECOMMENDED_LANES` from `3` to `4` parallel WebSocket data lanes so transfers overlap Wi-Fi congestion windows more smoothly.
+  - Added bounded `1 MB` `PooledSlab` reuse (up to 20 slabs) and reusable per-connection frame header/mask buffers to eliminate repeated multi-megabyte GC churn during downloads.
+  - Switched frame unmasking to an incremental, cache-hot, 8-byte unrolled loop that unmasks each socket/TLS slice immediately on read without redundant `and 0xFF` masking.
+  - Guarded `DataLane.inFlightReads` decrements with `AtomicBoolean` so failed lane sends never drift slot accounting.
+- **Hub Relay Pipeline & TLS Buffers (`LocalHttpServer`):**
+  - Doubled native `SSLSocket` pooled stream buffers from `256 KB` to `512 KB` and flushed remote response headers immediately to lower time-to-first-byte.
+  - Switched remote attachment downloads (`serveRemoteFile`) from `4 MB` unpooled slabs (depth 3–4) to `1 MB` pooled slabs pipelined `8–16` deep across all 4 data lanes, slashing head-of-line blocking and overlapping Host→Phone and Phone→Client hops continuously.
+- **Browser Host Dispatcher & Direct WebRTC P2P (`WebDashboardHtml`):**
+  - Replaced per-chunk double `Uint8Array` allocations in `createReadQueueDispatcher` with a reusable packet buffer, lowered buffer-full polling cadence (`12–18 ms → 4 ms`), and raised the `bgQueue` buffer cap (`384 KB → 4 MB`, `2 → 4` concurrent reads).
+  - Fixed a WebRTC `DataChannel` backpressure deadlock where concurrent reads overwrote a single `waitBufferResolve` callback slot by switching to a `waitBufferResolvers` queue drained on `bufferedamountlow`, `close`, `error`, and `cancel`.
+  - Negotiated adaptive SCTP slice sizes from `pc.sctp.maxMessageSize` (up to `256 KB`, previously hardcoded `64 KB`), raised the P2P buffer ceiling (`4 MB → 12 MB`), and reused a single per-channel send buffer.
+
+---
+
 ## [1.3.3] - 2026-12-19
 
 **Build `#31`** — Installable Web App (PWA) for laptops, tablets, and phones plus Saved Trusted Peer Bookmarks for one-tap reconnection in the Android Hub client.
