@@ -29,6 +29,8 @@ data class RemoteTransferProgress(
     val fileName: String,
     val transferredBytes: Long,
     val totalBytes: Long,
+    val isPaused: Boolean = false,
+    val statusNote: String? = null,
 ) {
     val fraction: Float?
         get() = if (totalBytes > 0L) (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null

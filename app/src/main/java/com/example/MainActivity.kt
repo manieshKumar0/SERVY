@@ -252,6 +252,7 @@ class MainActivity : ComponentActivity() {
                         onDownloadToUri = { entry, uri -> rc.downloadRemoteFileToUri(entry, uri) },
                         onUploadUris = { uris -> rc.uploadLocalFiles(uris) },
                         onCreateFolder = { name -> rc.createRemoteFolder(name) },
+                        onTogglePauseTransfer = { rc.togglePauseActiveTransfer() },
                         onCancelTransfer = { rc.cancelActiveTransfer() },
                         onPlayEntry = { entry -> rc.openMediaPlayer(entry) },
                         onPlayContinueWatching = { item -> rc.openContinueWatchingItem(item) },

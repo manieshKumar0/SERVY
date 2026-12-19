@@ -243,33 +243,122 @@ class ServyRemoteClient(
         remotePath: String,
         output: OutputStream,
         isCancelled: () -> Boolean = { false },
+        isPaused: () -> Boolean = { false },
+        onStatusChanged: (String?) -> Unit = {},
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<Long> = runCatching {
         val prefix = routePrefix(deviceId)
         val url = "$baseUrl$prefix/download?path=${urlEncode(remotePath)}"
-        val req = Request.Builder().url(url).get().build()
-        okHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                val errBody = resp.body?.string().orEmpty()
-                error(extractErrorMessage(errBody, "Download failed (HTTP ${resp.code})"))
-            }
-            val body = resp.body ?: error("Empty download response")
-            val totalBytes = body.contentLength().coerceAtLeast(0L)
-            var downloaded = 0L
-            val buf = ByteArray(256 * 1024)
-            body.byteStream().use { input ->
-                while (true) {
+        var downloaded = 0L
+        var totalBytes = 0L
+        var attempt = 0
+        val buf = ByteArray(256 * 1024)
+        var statusCleared = true
+
+        fun awaitResumeOrCancel() {
+            var notifiedPause = false
+            while (isPaused()) {
+                if (isCancelled()) throw CancellationException("Download cancelled")
+                if (!notifiedPause) {
+                    notifiedPause = true
+                    onStatusChanged("Paused")
+                    statusCleared = false
+                }
+                try {
+                    Thread.sleep(150L)
+                } catch (_: InterruptedException) {
                     if (isCancelled()) throw CancellationException("Download cancelled")
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    output.write(buf, 0, n)
-                    downloaded += n
-                    onProgress(downloaded, totalBytes)
                 }
             }
-            output.flush()
-            downloaded
+            if (notifiedPause) {
+                onStatusChanged(null)
+                statusCleared = true
+            }
         }
+
+        while (true) {
+            if (isCancelled()) throw CancellationException("Download cancelled")
+            awaitResumeOrCancel()
+
+            val reqBuilder = Request.Builder().url(url).get()
+            val resuming = downloaded > 0L
+            if (resuming) {
+                reqBuilder.header("Range", "bytes=$downloaded-")
+            }
+
+            var retryNeeded = false
+            var retryError: Throwable? = null
+            try {
+                okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body?.string().orEmpty()
+                        val msg = extractErrorMessage(errBody, "Download failed (HTTP ${resp.code})")
+                        if (!TransferRetryPolicy.isRetryableHttpCode(resp.code) ||
+                            attempt + 1 >= TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                        ) {
+                            throw IllegalStateException(msg)
+                        }
+                        retryError = IllegalStateException(msg)
+                        retryNeeded = true
+                    } else {
+                        if (resuming) {
+                            val startOffset = TransferRetryPolicy.parseContentRangeStart(resp.header("Content-Range"))
+                            if (resp.code != 206 || startOffset != downloaded) {
+                                error("Server ignored byte-range resume (HTTP ${resp.code}); restart download")
+                            }
+                        }
+                        val body = resp.body ?: error("Empty download response")
+                        val contentLen = body.contentLength().coerceAtLeast(0L)
+                        if (totalBytes <= 0L && contentLen > 0L) {
+                            totalBytes = if (resuming) downloaded + contentLen else contentLen
+                        }
+                        if (!statusCleared) {
+                            onStatusChanged(null)
+                            statusCleared = true
+                        }
+                        body.byteStream().use { input ->
+                            while (true) {
+                                if (isCancelled()) throw CancellationException("Download cancelled")
+                                awaitResumeOrCancel()
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                attempt = 0
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                    }
+                }
+                if (!retryNeeded) {
+                    if (totalBytes > 0L && downloaded < totalBytes) {
+                        throw java.io.EOFException("Connection dropped at $downloaded of $totalBytes bytes")
+                    }
+                    break
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                if (isCancelled()) throw CancellationException("Download cancelled")
+                val canRetry = (retryNeeded || TransferRetryPolicy.isRetryableException(err)) &&
+                    attempt + 1 < TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                if (!canRetry) throw err
+                retryError = err
+                retryNeeded = true
+            }
+
+            if (retryNeeded) {
+                val delayMs = TransferRetryPolicy.backoffDelayMs(attempt)
+                attempt++
+                onStatusChanged("Retrying ($attempt/${TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS - 1}) · Wi-Fi blip…")
+                statusCleared = false
+                sleepInterruptibly(delayMs, isCancelled, isPaused)
+            } else if (retryError != null) {
+                throw retryError
+            }
+        }
+        output.flush()
+        downloaded
     }
 
     fun createFolder(deviceId: String, parentPath: String, folderName: String): Result<Unit> = runCatching {
@@ -298,6 +387,8 @@ class ServyRemoteClient(
         totalSize: Long,
         inputStream: InputStream,
         isCancelled: () -> Boolean = { false },
+        isPaused: () -> Boolean = { false },
+        onStatusChanged: (String?) -> Unit = {},
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<String> = runCatching {
         require(totalSize >= 0L) { "Unknown upload file size" }
@@ -328,12 +419,30 @@ class ServyRemoteClient(
         }
         require(uploadId.isNotEmpty()) { "Missing uploadId from server" }
 
+        fun awaitResumeOrCancel() {
+            var notifiedPause = false
+            while (isPaused()) {
+                if (isCancelled()) throw CancellationException("Upload cancelled")
+                if (!notifiedPause) {
+                    notifiedPause = true
+                    onStatusChanged("Paused")
+                }
+                try {
+                    Thread.sleep(150L)
+                } catch (_: InterruptedException) {
+                    if (isCancelled()) throw CancellationException("Upload cancelled")
+                }
+            }
+            if (notifiedPause) onStatusChanged(null)
+        }
+
         try {
             val buf = ByteArray(chunkSize)
             var offset = 0L
             var chunkIndex = 0
             while (true) {
                 if (isCancelled()) throw CancellationException("Upload cancelled")
+                awaitResumeOrCancel()
                 var filled = 0
                 while (filled < buf.size) {
                     val n = inputStream.read(buf, filled, buf.size - filled)
@@ -343,16 +452,50 @@ class ServyRemoteClient(
                 if (filled == 0 && offset > 0L) break
                 val chunkBytes = if (filled == buf.size) buf else buf.copyOf(filled)
                 val chunkUrl = "$baseUrl$prefix/upload/chunk?uploadId=${urlEncode(uploadId)}&index=$chunkIndex&offset=$offset"
-                val chunkReq = Request.Builder()
-                    .url(chunkUrl)
-                    .post(chunkBytes.toRequestBody(OCTET_MEDIA_TYPE))
-                    .build()
-                okHttpClient.newCall(chunkReq).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        error(extractErrorMessage(body, "Chunk $chunkIndex failed (HTTP ${resp.code})"))
+
+                var attempt = 0
+                while (true) {
+                    if (isCancelled()) throw CancellationException("Upload cancelled")
+                    awaitResumeOrCancel()
+                    var retryNeeded = false
+                    try {
+                        val chunkReq = Request.Builder()
+                            .url(chunkUrl)
+                            .post(chunkBytes.toRequestBody(OCTET_MEDIA_TYPE))
+                            .build()
+                        okHttpClient.newCall(chunkReq).execute().use { resp ->
+                            val body = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                val msg = extractErrorMessage(body, "Chunk $chunkIndex failed (HTTP ${resp.code})")
+                                if (!TransferRetryPolicy.isRetryableHttpCode(resp.code) ||
+                                    attempt + 1 >= TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                                ) {
+                                    throw IllegalStateException(msg)
+                                }
+                                retryNeeded = true
+                            }
+                        }
+                        if (!retryNeeded) {
+                            if (attempt > 0) onStatusChanged(null)
+                            break
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Throwable) {
+                        if (isCancelled()) throw CancellationException("Upload cancelled")
+                        val canRetry = (retryNeeded || TransferRetryPolicy.isRetryableException(err)) &&
+                            attempt + 1 < TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                        if (!canRetry) throw err
+                        retryNeeded = true
+                    }
+                    if (retryNeeded) {
+                        val delayMs = TransferRetryPolicy.backoffDelayMs(attempt)
+                        attempt++
+                        onStatusChanged("Retrying ($attempt/${TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS - 1}) · Wi-Fi blip…")
+                        sleepInterruptibly(delayMs, isCancelled, isPaused)
                     }
                 }
+
                 offset += filled
                 chunkIndex++
                 onProgress(offset, totalSize)
@@ -364,15 +507,48 @@ class ServyRemoteClient(
                 .url("$baseUrl$prefix/upload/finish")
                 .post(finishPayload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            okHttpClient.newCall(finishReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error(extractErrorMessage(body, "Upload finish failed (HTTP ${resp.code})"))
+            var finishAttempt = 0
+            while (true) {
+                if (isCancelled()) throw CancellationException("Upload cancelled")
+                var retryFinish = false
+                try {
+                    return@runCatching okHttpClient.newCall(finishReq).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val msg = extractErrorMessage(body, "Upload finish failed (HTTP ${resp.code})")
+                            if (!TransferRetryPolicy.isRetryableHttpCode(resp.code) ||
+                                finishAttempt + 1 >= TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                            ) {
+                                throw IllegalStateException(msg)
+                            }
+                            retryFinish = true
+                            ""
+                        } else {
+                            val obj = MiniJson.parseObject(body)
+                            (obj["name"] as? String)?.ifBlank { fileName } ?: fileName
+                        }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (err: Throwable) {
+                    if (isCancelled()) throw CancellationException("Upload cancelled")
+                    if (!TransferRetryPolicy.isRetryableException(err) ||
+                        finishAttempt + 1 >= TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS
+                    ) {
+                        throw err
+                    }
+                    retryFinish = true
                 }
-                val obj = MiniJson.parseObject(body)
-                (obj["name"] as? String)?.ifBlank { fileName } ?: fileName
+                if (retryFinish) {
+                    val delayMs = TransferRetryPolicy.backoffDelayMs(finishAttempt)
+                    finishAttempt++
+                    onStatusChanged("Finishing ($finishAttempt/${TransferRetryPolicy.DEFAULT_MAX_ATTEMPTS - 1})…")
+                    sleepInterruptibly(delayMs, isCancelled, isPaused)
+                }
             }
-        } catch (t: Throwable) {
+            @Suppress("UNREACHABLE_CODE")
+            fileName
+        } catch (cancel: CancellationException) {
             runCatching {
                 val abortPayload = MiniJson.obj("uploadId" to uploadId)
                 val abortReq = Request.Builder()
@@ -381,7 +557,33 @@ class ServyRemoteClient(
                     .build()
                 okHttpClient.newCall(abortReq).execute().close()
             }
-            throw t
+            throw cancel
+        }
+    }
+
+    private fun sleepInterruptibly(
+        delayMs: Long,
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+    ) {
+        var remaining = delayMs.coerceAtLeast(50L)
+        while (remaining > 0L) {
+            if (isCancelled()) throw CancellationException("Transfer cancelled")
+            if (!isPaused()) {
+                val step = remaining.coerceAtMost(100L)
+                try {
+                    Thread.sleep(step)
+                } catch (_: InterruptedException) {
+                    if (isCancelled()) throw CancellationException("Transfer cancelled")
+                }
+                remaining -= step
+            } else {
+                try {
+                    Thread.sleep(150L)
+                } catch (_: InterruptedException) {
+                    if (isCancelled()) throw CancellationException("Transfer cancelled")
+                }
+            }
         }
     }
 

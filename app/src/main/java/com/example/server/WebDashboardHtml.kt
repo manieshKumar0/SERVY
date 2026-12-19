@@ -4027,26 +4027,82 @@ function renderTransfersThrottled() {
 const SVG_ARROW_DL = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 const SVG_ARROW_UP = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
 
+function wakeTxWaiters(tx) {
+  if (!tx) return;
+  if (typeof tx._retryWake === 'function') {
+    const fn = tx._retryWake;
+    tx._retryWake = null;
+    fn();
+  }
+  if (Array.isArray(tx._pauseWaiters) && tx._pauseWaiters.length > 0) {
+    const waiters = tx._pauseWaiters.splice(0, tx._pauseWaiters.length);
+    for (let i = 0; i < waiters.length; i++) waiters[i]();
+  }
+}
+
+function waitWhilePaused(tx) {
+  if (!tx || !tx._paused || tx._canceled) return Promise.resolve();
+  return new Promise(resolve => {
+    if (!Array.isArray(tx._pauseWaiters)) tx._pauseWaiters = [];
+    tx._pauseWaiters.push(resolve);
+  });
+}
+
+function waitForOnlineOrDelay(tx, delayMs, label) {
+  if (!tx || tx._canceled) return Promise.resolve();
+  tx._retrying = true;
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  tx.statusText = offline ? 'Waiting for Wi-Fi…' : label;
+  renderTransfersPage(true);
+  return new Promise(resolve => {
+    let settled = false;
+    let timer = null;
+    const onOnline = () => done();
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { window.removeEventListener('online', onOnline); } catch (_) {}
+      if (tx._retryWake === done) tx._retryWake = null;
+      resolve();
+    };
+    tx._retryWake = done;
+    try { window.addEventListener('online', onOnline, { once: true }); } catch (_) {}
+    timer = setTimeout(done, Math.max(100, delayMs));
+  }).finally(() => {
+    tx._retrying = false;
+  });
+}
+
 function computeTxMetrics(tx) {
   const pct = tx.totalBytes > 0
     ? Math.min(100, (tx.loadedBytes / tx.totalBytes) * 100)
     : (tx.status === 'done' ? 100 : 0);
-  const isLive = tx.status === 'active' || tx.status === 'saving';
-  const speedText = isLive
-    ? ((tx.speedBps / (1024 * 1024)).toFixed(1) + ' MB/s')
-    : (tx.avgMbps > 0 ? ('Avg ' + tx.avgMbps.toFixed(1) + ' MB/s') : tx.statusText);
+  const isPaused = tx.status === 'paused';
+  const isLive = tx.status === 'active' || tx.status === 'saving' || isPaused;
+  const speedText = isPaused
+    ? 'Paused'
+    : (tx._retrying
+      ? 'Retrying…'
+      : (isLive
+        ? ((tx.speedBps / (1024 * 1024)).toFixed(1) + ' MB/s')
+        : (tx.avgMbps > 0 ? ('Avg ' + tx.avgMbps.toFixed(1) + ' MB/s') : tx.statusText)));
   const sizeText = tx.totalBytes > 0
     ? (fmtBytes(tx.loadedBytes) + ' / ' + fmtBytes(tx.totalBytes))
     : fmtBytes(tx.loadedBytes);
-  const etaText = tx.status === 'saving'
-    ? (tx.statusText || 'Completing disk write...')
-    : (isLive
-      ? (isFinite(tx.etaSec) && tx.etaSec >= 1 ? (fmtTime(tx.etaSec) + ' left') : (tx.loadedBytes > 0 ? '< 1s left' : 'Starting...'))
-      : tx.statusText);
+  const etaText = isPaused
+    ? (tx.statusText || 'Paused · ready to resume')
+    : (tx._retrying && tx.statusText
+      ? tx.statusText
+      : (tx.status === 'saving'
+        ? (tx.statusText || 'Completing disk write...')
+        : (isLive
+          ? (isFinite(tx.etaSec) && tx.etaSec >= 1 ? (fmtTime(tx.etaSec) + ' left') : (tx.loadedBytes > 0 ? '< 1s left' : 'Starting...'))
+          : tx.statusText)));
   const pctLabel = tx.status === 'done'
     ? '100%'
     : (tx.totalBytes > 0 ? (Math.min(99.9, pct).toFixed(1) + '%') : 'Streaming');
-  return { pct, isLive, speedText, sizeText, etaText, pctLabel };
+  return { pct, isLive, isPaused, speedText, sizeText, etaText, pctLabel };
 }
 
 function updateTxCardInPlace(cardEl, tx) {
@@ -4159,6 +4215,29 @@ document.querySelectorAll('.tx-preset-btn').forEach(btn => {
 
 if (el('activeTransfersList')) {
   el('activeTransfersList').addEventListener('click', e => {
+    const pauseBtn = e.target.closest('.tx-pause-btn');
+    if (pauseBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = pauseBtn.closest('[data-tx-id]')?.dataset.txId;
+      const tx = state.transfers.find(t => t.id === id);
+      if (tx && !tx._finished && !tx._canceled) {
+        if (tx._paused) {
+          tx._paused = false;
+          tx.status = 'active';
+          tx.statusText = '';
+          wakeTxWaiters(tx);
+        } else {
+          tx._paused = true;
+          tx.status = 'paused';
+          tx.speedBps = 0;
+          tx.statusText = 'Paused · ready to resume';
+          wakeTxWaiters(tx);
+        }
+        renderTransfersPage(true);
+      }
+      return;
+    }
     const cancelBtn = e.target.closest('.tx-cancel-btn');
     if (cancelBtn) {
       e.preventDefault();
@@ -4167,6 +4246,8 @@ if (el('activeTransfersList')) {
       const tx = state.transfers.find(t => t.id === id);
       if (tx && !tx._finished) {
         tx._canceled = true;
+        tx._paused = false;
+        wakeTxWaiters(tx);
         try { if (tx.ctrl) tx.ctrl.abort(); } catch (_) {}
         finishTransferJob(tx, 'canceled', 'Canceled', tx.loadedBytes);
       }
@@ -4216,7 +4297,7 @@ if (el('transferHistoryList')) {
 }
 
 function renderTransfersPage(forceRebuild = false) {
-  const activeJobs = state.transfers.filter(t => t.status === 'active' || t.status === 'saving');
+  const activeJobs = state.transfers.filter(t => t.status === 'active' || t.status === 'saving' || t.status === 'paused');
   const badge = el('transfersBadge');
   if (badge) {
     badge.textContent = String(activeJobs.length);
@@ -4237,7 +4318,7 @@ function renderTransfersPage(forceRebuild = false) {
   if (state.activeTab !== 'transfers') return;
 
   const activeBox = el('activeTransfersList');
-  const queueSig = state.transfers.map(t => t.id + '|' + t.status + '|' + (t.fallbackUrl ? '1' : '0') + '|' + t.modeLabel).join(';;');
+  const queueSig = state.transfers.map(t => t.id + '|' + t.status + '|' + (t._paused ? 'p' : 'r') + '|' + (t._retrying ? 'y' : 'n') + '|' + (t.statusText || '') + '|' + (t.fallbackUrl ? '1' : '0') + '|' + t.modeLabel).join(';;');
 
   if (forceRebuild || queueSig !== state.lastQueueSig) {
     state.lastQueueSig = queueSig;
@@ -4248,6 +4329,8 @@ function renderTransfersPage(forceRebuild = false) {
         const m = computeTxMetrics(tx);
         const fillCls = tx.status === 'done' ? 'tx-progress-fill done' : ((tx.status === 'error' || tx.status === 'canceled') ? 'tx-progress-fill err' : 'tx-progress-fill');
         const tagCls = tx.status === 'done' ? 'tx-tag ok' : ((tx.status === 'error' || tx.status === 'canceled') ? 'tx-tag err' : 'tx-tag turbo');
+        const pauseLabel = tx._paused ? 'Resume' : 'Pause';
+        const showPause = (tx.status === 'active' || tx.status === 'paused');
         return '<div class="tx-card" data-tx-id="' + escHtml(tx.id) + '">' +
           '<div class="tx-card-top">' +
             '<div class="tx-dir-icon ' + (tx.direction === 'upload' ? 'up' : 'dl') + '">' + (tx.direction === 'upload' ? SVG_ARROW_UP : SVG_ARROW_DL) + '</div>' +
@@ -4257,6 +4340,9 @@ function renderTransfersPage(forceRebuild = false) {
             '</div>' +
             '<div class="tx-card-actions">' +
               '<span class="' + tagCls + '">' + escHtml(tx.modeLabel) + '</span>' +
+              (showPause
+                ? '<button class="btn btn-soft tx-pause-btn" type="button" style="height:28px;padding:0 9px;font-size:11.5px;">' + pauseLabel + '</button>'
+                : '') +
               (m.isLive
                 ? '<button class="btn btn-soft tx-cancel-btn" type="button" style="height:28px;padding:0 9px;font-size:11.5px;">Cancel</button>'
                 : '<button class="btn btn-soft tx-dismiss-btn" type="button" style="height:28px;padding:0 9px;font-size:11.5px;">Remove</button>') +
@@ -5033,9 +5119,12 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
   }
 
   try {
-    const retryBackoffMs = [60, 160, 320, 600, 1000];
+    const retryBackoffMs = [250, 750, 1500, 3000, 5000, 8000];
+    const maxAttempts = retryBackoffMs.length + 1;
     const workers = Array.from({ length: streamCount }, async () => {
       while (!tx._canceled && !writeError) {
+        await waitWhilePaused(tx);
+        if (tx._canceled || writeError) break;
         const idx = nextPart++;
         if (idx >= parts.length) break;
         await waitWindowOpen(idx);
@@ -5043,7 +5132,9 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
         const part = parts[idx];
         let bytes = null;
         let lastErr = null;
-        for (let attempt = 0; attempt < 6 && !tx._canceled && !writeError; attempt++) {
+        for (let attempt = 0; attempt < maxAttempts && !tx._canceled && !writeError; attempt++) {
+          await waitWhilePaused(tx);
+          if (tx._canceled || writeError) break;
           try {
             if (p2pPeer && p2pPeer.dc && p2pPeer.dc.readyState === 'open') {
               try {
@@ -5063,13 +5154,18 @@ async function runTurboFileDownload(item, chosenName, fileHandle, fallbackUrl) {
             httpFallbackUsed = true;
             bytes = await fetchRangeChunkBytes(dlUrl, part.start, part.end, ctrl.signal, () => {});
             lastErr = null;
+            if (tx._retrying || tx.statusText) {
+              tx._retrying = false;
+              if (!tx._paused) tx.statusText = '';
+              renderTransfersPage(true);
+            }
             break;
           } catch (err) {
             lastErr = err;
             if (tx._canceled || writeError || (err && err.name === 'AbortError')) throw err;
             if (err && err.message === 'Authentication required') throw err;
-            if (attempt < 5) {
-              await new Promise(r => setTimeout(r, retryBackoffMs[attempt] || 1000));
+            if (attempt < retryBackoffMs.length) {
+              await waitForOnlineOrDelay(tx, retryBackoffMs[attempt] || 8000, 'Retrying (' + (attempt + 1) + '/' + retryBackoffMs.length + ')…');
             }
           }
         }
@@ -8951,6 +9047,8 @@ async function runChunkedFileUpload(job, targetDir, ui, targetDevId) {
     if (!tx || tx._finished || abortedFlag) return;
     abortedFlag = true;
     tx._canceled = true;
+    tx._paused = false;
+    wakeTxWaiters(tx);
     activeXhrs.forEach(x => { try { x.abort(); } catch (_) {} });
     activeXhrs.clear();
     ui.cancelBtn.remove();
@@ -8988,10 +9086,13 @@ async function runChunkedFileUpload(job, targetDir, ui, targetDevId) {
 
   const chunkHighWater = new Map();
   let nextPos = 0;
-  const retryBackoffMs = [120, 300, 600, 1200, 2000];
+  const retryBackoffMs = [250, 750, 1500, 3000, 5000, 8000];
+  const maxAttempts = retryBackoffMs.length + 1;
   try {
     const workers = Array.from({ length: streamCount }, async () => {
       while (!tx._canceled) {
+        await waitWhilePaused(tx);
+        if (tx._canceled) break;
         const qIdx = nextPos++;
         if (qIdx >= missingIndices.length) break;
         const idx = missingIndices[qIdx];
@@ -8999,7 +9100,9 @@ async function runChunkedFileUpload(job, targetDir, ui, targetDevId) {
         const end = Math.min(totalSize, start + chunkSize);
         const blob = job.file.slice(start, end);
         let lastErr = null;
-        for (let attempt = 0; attempt < 6 && !tx._canceled; attempt++) {
+        for (let attempt = 0; attempt < maxAttempts && !tx._canceled; attempt++) {
+          await waitWhilePaused(tx);
+          if (tx._canceled) break;
           try {
             await sendChunkXhrWithStallRetry(uploadId, idx, start, blob, tx, activeXhrs, loadedInChunk => {
               const prevHigh = chunkHighWater.get(idx) || 0;
@@ -9011,13 +9114,18 @@ async function runChunkedFileUpload(job, targetDir, ui, targetDevId) {
               }
             }, devId);
             lastErr = null;
+            if (tx._retrying || tx.statusText) {
+              tx._retrying = false;
+              if (!tx._paused) tx.statusText = '';
+              renderTransfersPage(true);
+            }
             break;
           } catch (err) {
             lastErr = err;
             if (tx._canceled) throw err;
             if (err && (err.httpStatus === 401 || err.httpStatus === 403 || err.httpStatus === 404)) throw err;
-            if (attempt < 5) {
-              await new Promise(r => setTimeout(r, retryBackoffMs[attempt] || 2000));
+            if (attempt < retryBackoffMs.length) {
+              await waitForOnlineOrDelay(tx, retryBackoffMs[attempt] || 8000, 'Retrying (' + (attempt + 1) + '/' + retryBackoffMs.length + ')…');
             }
           }
         }

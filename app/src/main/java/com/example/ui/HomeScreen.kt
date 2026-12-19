@@ -94,6 +94,7 @@ import com.example.network.InterfaceKind
 import com.example.security.QrCodeGenerator
 import com.example.service.ServerStatus
 import com.example.ui.components.QrCodeView
+import com.example.ui.components.servyTvFocus
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalServyDarkTheme
 import com.example.ui.theme.SteelLive
@@ -1041,6 +1042,7 @@ private fun NearbyServyEntryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .servyTvFocus(shape = MaterialTheme.shapes.small)
                     .testTag("open_nearby_servy_button"),
             ) {
                 Icon(

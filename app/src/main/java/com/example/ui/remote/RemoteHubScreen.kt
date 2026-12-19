@@ -103,6 +103,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.servyTvFocus
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -153,6 +154,7 @@ fun RemoteHubScreen(
     onDownloadToUri: (RemoteFileEntry, Uri) -> Unit,
     onUploadUris: (List<Uri>) -> Unit,
     onCreateFolder: (String) -> Unit,
+    onTogglePauseTransfer: () -> Unit = {},
     onCancelTransfer: () -> Unit,
     onPlayEntry: (RemoteFileEntry) -> Unit,
     onPlayContinueWatching: (RemotePlaybackProgress) -> Unit,
@@ -368,6 +370,7 @@ fun RemoteHubScreen(
                     onPlayEntry = onPlayEntry,
                     onPlayContinueWatching = onPlayContinueWatching,
                     onClearContinueWatching = onClearContinueWatching,
+                    onTogglePauseTransfer = onTogglePauseTransfer,
                     onCancelTransfer = onCancelTransfer,
                     modifier = Modifier.widthIn(max = 720.dp),
                 )
@@ -624,6 +627,7 @@ private fun DiscoveredPeerCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
+            .servyTvFocus(shape = MaterialTheme.shapes.large)
             .testTag("discovered_peer_card_${peer.port}"),
     ) {
         Column(
@@ -738,6 +742,7 @@ private fun RemoteBrowserContent(
     onPlayEntry: (RemoteFileEntry) -> Unit,
     onPlayContinueWatching: (RemotePlaybackProgress) -> Unit,
     onClearContinueWatching: (RemotePlaybackProgress) -> Unit,
+    onTogglePauseTransfer: () -> Unit,
     onCancelTransfer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -833,11 +838,23 @@ private fun RemoteBrowserContent(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(
-                                onClick = onCancelTransfer,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Text("Cancel")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = onTogglePauseTransfer,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("remote_transfer_pause_button"),
+                                ) {
+                                    Text(if (transfer.isPaused) "Resume" else "Pause")
+                                }
+                                TextButton(
+                                    onClick = onCancelTransfer,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("remote_transfer_cancel_button"),
+                                ) {
+                                    Text("Cancel")
+                                }
                             }
                         }
                         val frac = transfer.fraction
@@ -846,16 +863,36 @@ private fun RemoteBrowserContent(
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
-                        Text(
-                            text = if (transfer.totalBytes > 0L) {
-                                "${Formatter.formatShortFileSize(context, transfer.transferredBytes)} / ${Formatter.formatShortFileSize(context, transfer.totalBytes)}"
-                            } else {
-                                Formatter.formatShortFileSize(context, transfer.transferredBytes)
-                            },
-                            fontFamily = JetBrainsMonoFamily,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (transfer.totalBytes > 0L) {
+                                    "${Formatter.formatShortFileSize(context, transfer.transferredBytes)} / ${Formatter.formatShortFileSize(context, transfer.totalBytes)}"
+                                } else {
+                                    Formatter.formatShortFileSize(context, transfer.transferredBytes)
+                                },
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            transfer.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (transfer.isPaused) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        ServyAmber
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -913,7 +950,8 @@ private fun RemoteBrowserContent(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .width(220.dp)
-                                    .defaultMinSize(minHeight = 48.dp),
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .servyTvFocus(shape = MaterialTheme.shapes.medium),
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
@@ -1147,6 +1185,7 @@ private fun RemoteEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
+            .servyTvFocus(shape = MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

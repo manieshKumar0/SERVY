@@ -60,6 +60,8 @@ class RemoteClientController(
     private var pendingQrToken: String? = null
 
     private val trustedFingerprints = HashMap<String, String>()
+    @Volatile
+    private var transferPaused = false
     private var transferJob: Job? = null
     private var browseJob: Job? = null
 
@@ -564,17 +566,27 @@ class RemoteClientController(
                         remotePath = entry.path,
                         output = stream,
                         isCancelled = { !coroutineContext[Job]!!.isActive },
+                        isPaused = { transferPaused },
+                        onStatusChanged = { note ->
+                            _state.update { s ->
+                                val cur = s.activeTransfer ?: return@update s
+                                s.copy(activeTransfer = cur.copy(isPaused = transferPaused, statusNote = note))
+                            }
+                        },
                         onProgress = { done, total ->
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs >= 160L || (total > 0L && done >= total)) {
                                 lastUiUpdateMs = now
                                 _state.update { s ->
+                                    val prevNote = s.activeTransfer?.statusNote
                                     s.copy(
                                         activeTransfer = RemoteTransferProgress(
                                             label = "Downloading",
                                             fileName = entry.name,
                                             transferredBytes = done,
                                             totalBytes = if (total > 0L) total else entry.size,
+                                            isPaused = transferPaused,
+                                            statusNote = prevNote,
                                         )
                                     )
                                 }
@@ -583,6 +595,7 @@ class RemoteClientController(
                     ).getOrThrow()
                 }
             }
+            transferPaused = false
             _state.update { it.copy(activeTransfer = null) }
             result.onSuccess {
                 onMessage("Saved ${entry.name}")
@@ -627,17 +640,27 @@ class RemoteClientController(
                             totalSize = fileSize,
                             inputStream = stream,
                             isCancelled = { !coroutineContext[Job]!!.isActive },
+                            isPaused = { transferPaused },
+                            onStatusChanged = { note ->
+                                _state.update { s ->
+                                    val cur = s.activeTransfer ?: return@update s
+                                    s.copy(activeTransfer = cur.copy(isPaused = transferPaused, statusNote = note))
+                                }
+                            },
                             onProgress = { done, total ->
                                 val now = System.currentTimeMillis()
                                 if (now - lastUiUpdateMs >= 160L || (total > 0L && done >= total)) {
                                     lastUiUpdateMs = now
                                     _state.update { s ->
+                                        val prevNote = s.activeTransfer?.statusNote
                                         s.copy(
                                             activeTransfer = RemoteTransferProgress(
                                                 label = "Uploading",
                                                 fileName = fileName,
                                                 transferredBytes = done,
                                                 totalBytes = total,
+                                                isPaused = transferPaused,
+                                                statusNote = prevNote,
                                             )
                                         )
                                     }
@@ -651,12 +674,14 @@ class RemoteClientController(
                 } else {
                     val err = res.exceptionOrNull()
                     if (err is CancellationException) {
+                        transferPaused = false
                         _state.update { it.copy(activeTransfer = null) }
                         return@launch
                     }
                     lastError = err?.message ?: "Upload failed"
                 }
             }
+            transferPaused = false
             _state.update { it.copy(activeTransfer = null) }
             if (uploadedCount > 0) {
                 onMessage(if (uploadedCount == 1) "Uploaded 1 file" else "Uploaded $uploadedCount files")
@@ -683,7 +708,22 @@ class RemoteClientController(
         }
     }
 
+    fun togglePauseActiveTransfer() {
+        val cur = _state.value.activeTransfer ?: return
+        val nextPaused = !transferPaused
+        transferPaused = nextPaused
+        _state.update {
+            it.copy(
+                activeTransfer = cur.copy(
+                    isPaused = nextPaused,
+                    statusNote = if (nextPaused) "Paused" else null,
+                )
+            )
+        }
+    }
+
     fun cancelActiveTransfer() {
+        transferPaused = false
         transferJob?.cancel()
         transferJob = null
         _state.update { it.copy(activeTransfer = null) }

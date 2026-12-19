@@ -64,6 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.components.servyTvFocus
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -122,6 +126,8 @@ fun RemoteMediaPlayerScreen(
     var upNextDismissed by remember(target.streamUrl) { mutableStateOf(false) }
     var showUpNextCard by remember(target.streamUrl) { mutableStateOf(false) }
     var remainingSecForUpNext by remember(target.streamUrl) { mutableIntStateOf(0) }
+    var remoteHudText by remember { mutableStateOf<String?>(null) }
+    var remoteHudToken by remember { mutableIntStateOf(0) }
 
     val nextEpisode = remember(target.file.path, target.queue) {
         val idx = target.queue.indexOfFirst { it.path == target.file.path }
@@ -231,11 +237,65 @@ fun RemoteMediaPlayerScreen(
         }
     }
 
+    LaunchedEffect(remoteHudToken) {
+        if (remoteHudToken > 0) {
+            delay(1_100L)
+            remoteHudText = null
+        }
+    }
+
+    fun showRemoteHud(label: String) {
+        remoteHudText = label
+        remoteHudToken++
+    }
+
     Surface(
         color = Color(0xFF090A0D),
         contentColor = Color.White,
         modifier = modifier
             .fillMaxSize()
+            .onPreviewKeyEvent { keyEvent ->
+                if (showTracksDialog || keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.nativeKeyEvent.keyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    android.view.KeyEvent.KEYCODE_MEDIA_REWIND,
+                    -> {
+                        val nextPos = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(nextPos)
+                        showRemoteHud("−10s")
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                    android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                    -> {
+                        val dur = exoPlayer.duration
+                        val rawNext = exoPlayer.currentPosition + 10_000L
+                        val nextPos = if (dur != C.TIME_UNSET && dur > 0L) rawNext.coerceAtMost(dur) else rawNext
+                        exoPlayer.seekTo(nextPos)
+                        showRemoteHud("+10s")
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    android.view.KeyEvent.KEYCODE_SPACE,
+                    -> {
+                        val willPlay = !exoPlayer.isPlaying
+                        exoPlayer.playWhenReady = willPlay
+                        showRemoteHud(if (willPlay) "Playing" else "Paused")
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        exoPlayer.playWhenReady = true
+                        showRemoteHud("Playing")
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        exoPlayer.playWhenReady = false
+                        showRemoteHud("Paused")
+                        true
+                    }
+                    else -> false
+                }
+            }
             .testTag("remote_media_player_screen"),
     ) {
         Box(
@@ -291,6 +351,7 @@ fun RemoteMediaPlayerScreen(
                         },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
+                            .servyTvFocus(shape = CircleShape)
                             .testTag("player_back_button"),
                     ) {
                         Icon(
@@ -335,6 +396,7 @@ fun RemoteMediaPlayerScreen(
                         border = BorderStroke(1.dp, Color(0x44FFFFFF)),
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .servyTvFocus(shape = CircleShape)
                             .testTag("player_speed_button"),
                     ) {
                         Row(
@@ -361,6 +423,7 @@ fun RemoteMediaPlayerScreen(
                         onClick = { showTracksDialog = true },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
+                            .servyTvFocus(shape = CircleShape)
                             .testTag("player_tracks_button"),
                     ) {
                         Icon(
@@ -380,6 +443,7 @@ fun RemoteMediaPlayerScreen(
                         },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
+                            .servyTvFocus(shape = CircleShape)
                             .testTag("player_aspect_button"),
                     ) {
                         Icon(
@@ -388,6 +452,31 @@ fun RemoteMediaPlayerScreen(
                             tint = Color.White,
                         )
                     }
+                }
+            }
+
+            // TV remote seek / playback feedback HUD pill
+            AnimatedVisibility(
+                visible = remoteHudText != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .testTag("player_tv_hud_badge"),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC161920),
+                    border = BorderStroke(1.dp, ServyAmber.copy(alpha = 0.85f)),
+                ) {
+                    Text(
+                        text = remoteHudText.orEmpty(),
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
                 }
             }
 

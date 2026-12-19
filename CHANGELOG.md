@@ -10,6 +10,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.2] - 2026-12-19
+
+**Build `#30`** — Resumable Download/Upload Auto-Retry (with Pause/Resume) across Web & Android clients, plus Android TV D-Pad & Leanback launcher polish.
+
+### Added
+- **Resumable Download/Upload Auto-Retry & Pause/Resume (`TransferRetryPolicy`, `ServyRemoteClient`, `RemoteClientController`, `RemoteHubScreen`, `WebDashboardHtml`):**
+  - Added shared **`TransferRetryPolicy`** with exponential backoff (`500 ms → 1 s → 2 s → 4 s → 6 s → 10 s`) for transient Wi-Fi blips while failing fast on permanent HTTP errors (`400`, `401`, `403`, `404`, `405`, `416`).
+  - Upgraded Android **`ServyRemoteClient.downloadFile`** to resume seamlessly via HTTP `Range` requests, strictly verifying `206 Partial Content` and matching `Content-Range` start offsets before appending so partial files can never be corrupted.
+  - Upgraded Android **`ServyRemoteClient.uploadFile`** to retry transient chunk and finish failures without aborting server staging state (still calling `/upload/abort` on explicit cancel).
+  - Added **Pause / Resume** buttons and live retry status notes (`"Paused"`, `"Retrying (n/5) · Wi-Fi blip…"`) to both the Android Hub client transfer card and browser **Transfers** queue cards.
+  - Upgraded browser parallel download and chunked upload workers with Wi-Fi-blip-resilient backoff (`250 ms → 750 ms → 1.5 s → 3 s → 5 s → 8 s`), automatic `online`-event wake (`"Waiting for Wi-Fi…"`), and clean non-destructive Pause/Resume suspension.
+- **Android TV D-Pad & Leanback Polish (`AndroidManifest.xml`, `TvFocusSupport`, `RemoteHubScreen`, `RemoteMediaPlayerScreen`, `HomeScreen`):**
+  - Added optional `android.software.leanback` / `android.hardware.touchscreen` feature declarations, `LEANBACK_LAUNCHER` intent category, and a custom 16:9 brushed-steel `SERVY` TV launcher banner (`img_tv_banner_1797668512821.jpg`).
+  - Added reusable **`Modifier.servyTvFocus(...)`** high-contrast amber focus ring and subtle zoom across Home's Nearby Servy entry button, discovered peer cards, Continue Watching cards, remote file rows, and player overlay controls.
+  - Added Android TV remote key handling in **`RemoteMediaPlayerScreen`** (`DPAD_LEFT` / `MEDIA_REWIND` `-10s`, `DPAD_RIGHT` / `MEDIA_FAST_FORWARD` `+10s`, `MEDIA_PLAY_PAUSE` / `SPACE` toggle, `MEDIA_PLAY`, `MEDIA_PAUSE`) with a centered HUD seek/state feedback badge.
+
+---
+
 ## [1.3.1] - 2026-12-19
 
 **Build `#29`** — Optional Trusted Hotspot Wire-Speed (HTTP) shortcut and live Transfer Speed Limiter (Bandwidth Cap) for bulk transfers without starving live media streams.
