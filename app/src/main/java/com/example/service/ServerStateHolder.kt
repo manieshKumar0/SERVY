@@ -36,6 +36,7 @@ data class ServerRuntimeState(
     val registeredDevicesCount: Int = 0,
     val onlineDevicesCount: Int = 0,
     val readOnlyMode: Boolean = true,
+    val bandwidthCapMbps: Int = 0,
     val bytesTransferred: Long = 0L,
     val recentActivities: List<TransferActivity> = emptyList(),
     val hubTelemetry: HubTelemetrySnapshot = HubTelemetrySnapshot(),

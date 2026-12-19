@@ -137,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 port = if (server.status == ServerStatus.RUNNING || settings.rotatePortOnStart) server.port else settings.port,
                 encrypted = if (server.status == ServerStatus.RUNNING) server.encrypted else settings.encryptionEnabled,
                 readOnlyMode = if (server.status == ServerStatus.RUNNING) server.readOnlyMode else settings.readOnlyMode,
+                bandwidthCapMbps = if (server.status == ServerStatus.RUNNING) server.bandwidthCapMbps else settings.bandwidthCapMbps,
             ),
             folders = folders,
             browser = browser,
@@ -445,6 +446,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setEncryptionEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setEncryptionEnabled(enabled)
+            latestSettings = prefs.settingsFlow.first()
+            val cur = ServerStateHolder.state.value
+            if (cur.status != ServerStatus.RUNNING) {
+                ServerStateHolder.update { it.copy(encrypted = enabled) }
+            } else {
+                restartIfRunning()
+            }
+            _snackbarEvents.tryEmit(
+                if (enabled) "HTTPS encryption enabled" else "Wire-Speed HTTP enabled (private hotspot only)"
+            )
+        }
+    }
+
+    fun setBandwidthCapMbps(mbps: Int) {
+        val clamped = mbps.coerceIn(0, 500)
+        ServerStateHolder.update { it.copy(bandwidthCapMbps = clamped) }
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setBandwidthCapMbps(clamped)
+            latestSettings = prefs.settingsFlow.first()
+            if (ServerStateHolder.state.value.status == ServerStatus.RUNNING) {
+                val intent = Intent(appContext, ServerService::class.java).apply {
+                    action = ServerService.ACTION_SET_BANDWIDTH_CAP
+                    putExtra(ServerService.EXTRA_BANDWIDTH_CAP_MBPS, clamped)
+                }
+                runCatching { appContext.startService(intent) }
+            }
+        }
+    }
+
     fun updateSettings(
         port: Int,
         rotatePortOnStart: Boolean,
@@ -453,14 +486,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         passcode: String,
         includeQuickShare: Boolean = latestSettings.includeQuickShare,
         readOnlyMode: Boolean = latestSettings.readOnlyMode,
+        bandwidthCapMbps: Int = latestSettings.bandwidthCapMbps,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val clampedCap = bandwidthCapMbps.coerceIn(0, 500)
             prefs.setPort(port)
             prefs.setRotatePortOnStart(rotatePortOnStart)
             prefs.setEncryptionEnabled(encrypted)
             prefs.setPasscodeConfig(passcodeEnabled, passcode)
             prefs.setIncludeQuickShare(includeQuickShare)
             prefs.setReadOnlyMode(readOnlyMode)
+            prefs.setBandwidthCapMbps(clampedCap)
             latestSettings = prefs.settingsFlow.first()
             val cur = ServerStateHolder.state.value
             if (cur.status != ServerStatus.RUNNING) {
@@ -469,7 +505,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     port
                 }
-                ServerStateHolder.update { it.copy(port = nextPort, readOnlyMode = readOnlyMode) }
+                ServerStateHolder.update {
+                    it.copy(port = nextPort, readOnlyMode = readOnlyMode, bandwidthCapMbps = clampedCap)
+                }
+            } else {
+                val intent = Intent(appContext, ServerService::class.java).apply {
+                    action = ServerService.ACTION_SET_BANDWIDTH_CAP
+                    putExtra(ServerService.EXTRA_BANDWIDTH_CAP_MBPS, clampedCap)
+                }
+                runCatching { appContext.startService(intent) }
             }
             restartIfRunning()
         }

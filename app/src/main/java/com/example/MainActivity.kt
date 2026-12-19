@@ -330,6 +330,7 @@ class MainActivity : ComponentActivity() {
                                     onRevokeSessions = { viewModel.revokeSessions() },
                                     onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                     onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
+                                    onSetEncryptionEnabled = { viewModel.setEncryptionEnabled(it) },
                                     onOpenFiles = { viewModel.openFileBrowser(it) },
                                     onOpenNearbyServy = { viewModel.remoteController.openNearbyHub() },
                                     onOpenBrowserPath = { viewModel.openBrowserPath(it) },
@@ -342,8 +343,9 @@ class MainActivity : ComponentActivity() {
                                         sendToDeviceLauncher.launch(arrayOf("*/*"))
                                     },
                                     onThemeModeChange = { viewModel.setThemeMode(it) },
-                                    onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
-                                        viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
+                                    onBandwidthCapChange = { viewModel.setBandwidthCapMbps(it) },
+                                    onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly, capMbps ->
+                                        viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly, capMbps)
                                     },
                                     modifier = Modifier.padding(innerPadding),
                                 )
@@ -421,6 +423,7 @@ class MainActivity : ComponentActivity() {
                                 onRevokeSessions = { viewModel.revokeSessions() },
                                 onRemoveSafFolder = { viewModel.removeSafFolder(it) },
                                 onToggleQuickShare = { viewModel.setIncludeQuickShare(it) },
+                                onSetEncryptionEnabled = { viewModel.setEncryptionEnabled(it) },
                                 onOpenFiles = { viewModel.openFileBrowser(it) },
                                 onOpenNearbyServy = { viewModel.remoteController.openNearbyHub() },
                                 onOpenBrowserPath = { viewModel.openBrowserPath(it) },
@@ -433,8 +436,9 @@ class MainActivity : ComponentActivity() {
                                     sendToDeviceLauncher.launch(arrayOf("*/*"))
                                 },
                                 onThemeModeChange = { viewModel.setThemeMode(it) },
-                                onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly ->
-                                    viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly)
+                                onBandwidthCapChange = { viewModel.setBandwidthCapMbps(it) },
+                                onSaveSettings = { port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly, capMbps ->
+                                    viewModel.updateSettings(port, rotatePort, encrypted, pinEnabled, pin, includeQs, readOnly, capMbps)
                                 },
                                 modifier = Modifier.padding(innerPadding),
                             )
@@ -649,6 +653,7 @@ private fun TabContent(
     onRevokeSessions: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
+    onSetEncryptionEnabled: (Boolean) -> Unit,
     onOpenFiles: (com.example.ui.FolderSummary?) -> Unit,
     onOpenNearbyServy: () -> Unit,
     onOpenBrowserPath: (String) -> Unit,
@@ -658,7 +663,8 @@ private fun TabContent(
     onOpenActivityDetail: (ActivityDetailSection) -> Unit,
     onSendFilesToDevice: (String, String) -> Unit,
     onThemeModeChange: (String) -> Unit,
-    onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean) -> Unit,
+    onBandwidthCapChange: (Int) -> Unit,
+    onSaveSettings: (Int, Boolean, Boolean, Boolean, String, Boolean, Boolean, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (uiState.selectedTab) {
@@ -672,6 +678,7 @@ private fun TabContent(
             onRevokeSessions = onRevokeSessions,
             onRemoveSafFolder = onRemoveSafFolder,
             onToggleQuickShare = onToggleQuickShare,
+            onSetEncryptionEnabled = onSetEncryptionEnabled,
             onOpenFiles = onOpenFiles,
             onOpenNearbyServy = onOpenNearbyServy,
             modifier = modifier,
@@ -703,6 +710,7 @@ private fun TabContent(
             hasNotificationPermission = uiState.server.hasNotificationPermission,
             snackbarHostState = snackbarHostState,
             onThemeModeChange = onThemeModeChange,
+            onBandwidthCapChange = onBandwidthCapChange,
             onSave = onSaveSettings,
             modifier = modifier,
         )

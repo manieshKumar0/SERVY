@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.3.0-1F6FEB?style=flat-square" alt="Version v1.3.0" />
+    <img src="https://img.shields.io/badge/Version-v1.3.1-1F6FEB?style=flat-square" alt="Version v1.3.1" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -20,7 +20,7 @@
 - **Native Android & TV Hub Client Mode** — Browse another Servy device's shared folders and `+ Add Device` laptops directly inside Android, transfer files app-to-app at full LAN speed, and stream movies natively in **Media3 ExoPlayer** with Jellyfin FFmpeg audio decoding and Continue Watching sync.
 - **Multi-Device Hub & Live Telemetry** — Connect additional laptops or phones into the central hub via `+ Add Device` and track online status, bandwidth, connected viewers, and connection history on Android.
 - **Instant-Seek Media Playback** — GOP-aligned fMP4/MSE video & audio streaming with background prefetch, multi-track audio switching, FFmpeg software decoding (E-AC-3, AC-3, DTS, FLAC, Opus), Volume Boost, Audio Delay sync, subtitles, and chapters.
-- **High-Speed LAN Transfers** — 4-stream parallel downloads and 3-stream chunked resumable uploads with a live transfer queue, LAN speed test, cancel controls, and one-click folder ZIP downloads.
+- **High-Speed LAN Transfers & Bandwidth Control** — 4-stream parallel downloads, 3-stream chunked resumable uploads, a **Trusted Hotspot Wire-Speed (HTTP)** zero-copy shortcut on Android, and a live **Transfer Speed Limit** (`20` / `50` / `100 MB/s` / `Unlimited`) that caps bulk transfers without throttling live video streams.
 - **Hardened Local Security** — Self-signed ECDSA HTTPS (TLS) with SHA-256 certificate pinning, salted PBKDF2 Access PIN with brute-force lockout, `HttpOnly` session cookies, Read-Only mode, and optional per-session port & keypair rotation.
 - **Zero-Cloud Privacy** — Works 100% locally over Wi-Fi, 5 GHz Mobile Hotspot, USB Tethering, or Ethernet with zero external servers or telemetry.
 
@@ -29,9 +29,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.3.0`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.3.1`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.3.0.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.3.1.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.
@@ -74,7 +74,7 @@ Choose either method on the other device's browser:
   - Click any file download button to save directly to disk—browsers with File System Access (Chrome/Edge) prompt for your folder/path up front and stream 4 parallel chunks straight to disk in real time with smooth speed & ETA, while browsers like Brave (default) or Firefox stream immediately via the browser's download manager at byte 0 with zero RAM buffering.
   - Click **Select All** (or use checkboxes / Shift-click ranges) in Grid or List view to batch-download specific items via **Download Selected (ZIP)** or **Download Individual Files**.
   - Click **Download Zip** on any folder to stream the entire directory as a ZIP archive.
-  - Open the **Transfers** tab in the browser to monitor active multi-stream disk transfers, cancel queued transfers, check history, or run **Test LAN Speed**.
+  - Open the **Transfers** tab in the browser to monitor active multi-stream disk transfers, set a live **Bulk Transfer Speed Limit** (never throttles video streaming), check the **Trusted Hotspot Wire-Speed (HTTP)** status, cancel queued transfers, or run **Test LAN Speed**.
 - **Upload to Your Phone:**
   - By default, **Read-Only Mode** is on to prevent accidental remote edits. To allow uploads, go to **Settings** on your phone, turn off **Read-Only Mode**, and tap **Apply Settings**.
   - Then drag & drop files/folders onto the browser dashboard, or click **Upload** / **Folder**.
@@ -99,6 +99,7 @@ Choose either method on the other device's browser:
   - **Require Access PIN:** Toggle PIN protection, inspect the **Browser PIN**, tap the eye icon to reveal/hide, or tap **Generate** for a new random 6-digit PIN.
   - **Rotate Address on Start/Stop:** Automatically picks a fresh random port and TLS keypair on every restart, or switch it off to set a **Static Port (1024 – 65535)**.
   - **Built-in Quick Share:** Show or hide the default Quick Share workspace.
+  - **Transfer Speed Limit:** Live slider and presets (`20 MB/s`, `50 MB/s`, `100 MB/s`, `Unlimited`) that cap bulk downloads, ZIPs, and uploads only while keeping live media streams unthrottled.
   - **Keep Running When Locked:** Shows live notification and battery-exemption status with a one-tap shortcut to Servy's App Info battery settings (**Unrestricted**).
 - Tap **Apply Settings** to save changes (automatically restarts a running server if needed), or tap **Revoke All** on the **Home** card to kick all signed-in browser sessions.
 

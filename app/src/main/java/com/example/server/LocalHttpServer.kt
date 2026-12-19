@@ -1,5 +1,6 @@
 package com.example.server
 
+import com.example.network.InterfaceKind
 import com.example.network.NetworkAddressInfo
 import com.example.network.NetworkUtils
 import com.example.security.PasscodeSecurity
@@ -70,6 +71,7 @@ data class ServerConfig(
     val startupSessionToken: String? = null,
     val qrTokenTtlMs: Long = 5L * 60_000L,
     val singleUseQrToken: Boolean = true,
+    val bandwidthCapMbps: Int = 0,
 )
 
 class LocalHttpServer(
@@ -88,7 +90,15 @@ class LocalHttpServer(
     private val phoneStartedAtMs: Long = System.currentTimeMillis(),
     private val cacheDir: File? = null,
     private val progressPersistFile: File? = null,
+    private val onBandwidthCapChanged: (Int) -> Unit = {},
+    private val bandwidthLimiter: BandwidthLimiter = BandwidthLimiter(config.bandwidthCapMbps),
 ) : Closeable {
+
+    fun setBandwidthCapMbps(mbps: Int) {
+        bandwidthLimiter.setLimitMbps(mbps)
+    }
+
+    fun getBandwidthCapMbps(): Int = bandwidthLimiter.getLimitMbps()
 
     private var serverChannel: ServerSocketChannel? = null
     private var scope: CoroutineScope? = null
@@ -751,8 +761,9 @@ class LocalHttpServer(
                 "readOnly" to !config.allowRemoteWrites,
             )
             if (authed) {
+                val ifaces = addressesProvider()
                 val ifacesJson = MiniJson.arr(
-                    addressesProvider().map { addr ->
+                    ifaces.map { addr ->
                         MiniJson.obj(
                             "ip" to addr.ip,
                             "iface" to addr.interfaceName,
@@ -763,6 +774,9 @@ class LocalHttpServer(
                 )
                 fields += "clientIp" to clientIp
                 fields += "interfaces" to MiniJson.RawJson(ifacesJson)
+                fields += "hotspotMode" to ifaces.any { it.kind == InterfaceKind.HOTSPOT }
+                fields += "zeroCopyActive" to !isTls
+                fields += "bandwidthCapMbps" to bandwidthLimiter.getLimitMbps()
             }
             writeJson(output, 200, MiniJson.obj(*fields.toTypedArray()))
             return true
@@ -895,6 +909,57 @@ class LocalHttpServer(
         }
 
         return when {
+            method == "POST" && path == "/api/transfer-settings" -> {
+                if (contentLength < 0L || contentLength > 4096L) {
+                    drainBody(input, contentLength.coerceAtMost(65536L))
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid request body size"))
+                    return contentLength in 0L..65536L
+                }
+                val bodyBytes = readFixedBody(input, contentLength)
+                val parsed = runCatching {
+                    MiniJson.parseObject(String(bodyBytes, Charsets.UTF_8))
+                }.getOrNull()
+                if (parsed == null) {
+                    writeJson(output, 400, MiniJson.obj("error" to "Invalid JSON body"))
+                    return true
+                }
+                val rawCap = parsed["bandwidthCapMbps"]
+                val capMbps = when (rawCap) {
+                    is Int -> rawCap
+                    is Long -> if (rawCap in 0L..BandwidthLimiter.MAX_LIMIT_MBPS.toLong()) rawCap.toInt() else null
+                    is Double -> {
+                        if (rawCap.isFinite() && rawCap % 1.0 == 0.0 &&
+                            rawCap >= 0.0 && rawCap <= BandwidthLimiter.MAX_LIMIT_MBPS.toDouble()
+                        ) {
+                            rawCap.toInt()
+                        } else {
+                            null
+                        }
+                    }
+                    else -> null
+                }
+                if (capMbps == null || capMbps !in 0..BandwidthLimiter.MAX_LIMIT_MBPS) {
+                    writeJson(
+                        output,
+                        400,
+                        MiniJson.obj("error" to "bandwidthCapMbps must be an integer between 0 and ${BandwidthLimiter.MAX_LIMIT_MBPS}"),
+                    )
+                    return true
+                }
+                bandwidthLimiter.setLimitMbps(capMbps)
+                onBandwidthCapChanged(capMbps)
+                writeJson(
+                    output,
+                    200,
+                    MiniJson.obj(
+                        "ok" to true,
+                        "bandwidthCapMbps" to capMbps,
+                        "zeroCopyActive" to !isTls,
+                    ),
+                )
+                true
+            }
+
             (method == "GET" || method == "HEAD") && path == "/api/files" -> {
                 val dirPath = query["path"] ?: "/"
                 val forceRefresh = query["refresh"] == "1"
@@ -1158,12 +1223,13 @@ class LocalHttpServer(
                 }
                 setSocketTimeoutMs(60_000)
                 var unreportedBytes = 0L
+                val throttledChunkInput = ThrottledInputStream(input, bandwidthLimiter)
                 try {
                     val res = storage.writeUploadChunk(
                         uploadId = uploadId,
                         chunkIndex = chunkIndex,
                         expectedOffset = offset,
-                        input = input,
+                        input = throttledChunkInput,
                         contentLength = contentLength,
                         onDeltaBytes = { delta ->
                             unreportedBytes += delta
@@ -1269,7 +1335,10 @@ class LocalHttpServer(
                         val rawName = query["name"]
                             ?: headers["x-file-name"]?.let { decodeUrl(it) }
                             ?: "upload_${System.currentTimeMillis()}"
-                        val uploadInput: InputStream = if (isChunked) ChunkedInputStream(input) else input
+                        val uploadInput: InputStream = ThrottledInputStream(
+                            if (isChunked) ChunkedInputStream(input) else input,
+                            bandwidthLimiter,
+                        )
                         val expectedLen = if (isChunked) -1L else contentLength
                         val res = storage.saveUploadedFile(
                             parentVirtualPath = targetDir,
@@ -1501,9 +1570,16 @@ class LocalHttpServer(
                             var zeroStalls = 0
                             try {
                                 while (remaining > 0L) {
-                                    val slab = minOf(remaining, 8L * 1024L * 1024L)
+                                    val slab = if (asAttachment && bandwidthLimiter.isLimited()) {
+                                        bandwidthLimiter.sliceSize(remaining, 8 * 1024 * 1024).toLong()
+                                    } else {
+                                        minOf(remaining, 8L * 1024L * 1024L)
+                                    }
                                     val sent = fc.transferTo(pos, slab, socketChannel)
                                     if (sent > 0L) {
+                                        if (asAttachment && bandwidthLimiter.isLimited()) {
+                                            bandwidthLimiter.acquire(sent)
+                                        }
                                         pos += sent
                                         remaining -= sent
                                         batchedBytes += sent
@@ -1587,7 +1663,19 @@ class LocalHttpServer(
                                 val chunk = readyQueue.take()
                                 chunk.err?.let { throw it }
                                 if (chunk.len > 0) {
-                                    output.write(chunk.data, 0, chunk.len)
+                                    if (asAttachment && bandwidthLimiter.isLimited()) {
+                                        var off = 0
+                                        var left = chunk.len
+                                        while (left > 0) {
+                                            val part = bandwidthLimiter.sliceSize(left.toLong(), left)
+                                            bandwidthLimiter.acquire(part.toLong())
+                                            output.write(chunk.data, off, part)
+                                            off += part
+                                            left -= part
+                                        }
+                                    } else {
+                                        output.write(chunk.data, 0, chunk.len)
+                                    }
                                     remaining -= chunk.len
                                     batchedBytes += chunk.len
                                     if (batchedBytes >= 4L * 1024L * 1024L) {
@@ -1624,9 +1712,16 @@ class LocalHttpServer(
                         try {
                             h.openInputStream(pos).use { stream ->
                                 while (remaining > 0L) {
-                                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                    val toRead = if (asAttachment && bandwidthLimiter.isLimited()) {
+                                        bandwidthLimiter.sliceSize(remaining, buf.size)
+                                    } else {
+                                        minOf(buf.size.toLong(), remaining).toInt()
+                                    }
                                     val read = stream.read(buf, 0, toRead)
                                     if (read <= 0) break
+                                    if (asAttachment && bandwidthLimiter.isLimited()) {
+                                        bandwidthLimiter.acquire(read.toLong())
+                                    }
                                     output.write(buf, 0, read)
                                     remaining -= read
                                     batchedBytes += read
@@ -1713,8 +1808,9 @@ class LocalHttpServer(
         sb.append("Connection: close\r\n\r\n")
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
         val countingOut = CountingOutputStream(output)
-        storage.writeZipStream(cleanPaths, countingOut)
-        countingOut.flush()
+        val throttledOut = ThrottledOutputStream(countingOut, bandwidthLimiter)
+        storage.writeZipStream(cleanPaths, throttledOut)
+        throttledOut.flush()
         val zipBytes = countingOut.bytesWritten
         if (zipBytes > 0L) {
             recordServedBytes(DeviceHubRegistry.PHONE_DEVICE_ID, zipBytes, clientIp, clientLabel, "Download ZIP", "$safeName.zip")
@@ -4079,7 +4175,19 @@ class LocalHttpServer(
                         }
                         if (bytes.isEmpty()) break
                         val toWrite = minOf(bytes.size.toLong(), remaining).toInt()
-                        output.write(bytes, 0, toWrite)
+                        if (bandwidthLimiter.isLimited()) {
+                            var off = 0
+                            var left = toWrite
+                            while (left > 0) {
+                                val part = bandwidthLimiter.sliceSize(left.toLong(), left)
+                                bandwidthLimiter.acquire(part.toLong())
+                                output.write(bytes, off, part)
+                                off += part
+                                left -= part
+                            }
+                        } else {
+                            output.write(bytes, 0, toWrite)
+                        }
                         pos += toWrite
                         remaining -= toWrite
                         batchedBytes += toWrite
@@ -4850,7 +4958,8 @@ class LocalHttpServer(
         output.write(sb.toString().toByteArray(Charsets.US_ASCII))
 
         val countingOut = CountingOutputStream(output)
-        val zos = java.util.zip.ZipOutputStream(BufferedOutputStream(countingOut, 64 * 1024))
+        val throttledOut = ThrottledOutputStream(countingOut, bandwidthLimiter)
+        val zos = java.util.zip.ZipOutputStream(BufferedOutputStream(throttledOut, 64 * 1024))
         val seenEntries = HashSet<String>()
         var count = 0
         val buf = ByteArray(256 * 1024)
@@ -5139,7 +5248,10 @@ class LocalHttpServer(
         }
 
         val bounded = if (isChunked) null else BoundedInputStream(input, contentLength)
-        val bodyStream: InputStream = if (isChunked) ChunkedInputStream(input) else bounded!!
+        val bodyStream: InputStream = ThrottledInputStream(
+            if (isChunked) ChunkedInputStream(input) else bounded!!,
+            bandwidthLimiter,
+        )
 
         val headerBuf = ByteArray(64 * 1024)
         var readTotal = 0

@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,11 +29,13 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -75,6 +80,7 @@ import com.example.ui.theme.LocalServyDarkTheme
 import com.example.ui.theme.PlayfairDisplayFamily
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -83,6 +89,7 @@ fun SettingsScreen(
     hasNotificationPermission: Boolean = true,
     snackbarHostState: SnackbarHostState,
     onThemeModeChange: (String) -> Unit = {},
+    onBandwidthCapChange: (Int) -> Unit = {},
     onSave: (
         port: Int,
         rotatePortOnStart: Boolean,
@@ -91,6 +98,7 @@ fun SettingsScreen(
         passcode: String,
         includeQuickShare: Boolean,
         readOnlyMode: Boolean,
+        bandwidthCapMbps: Int,
     ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -106,6 +114,7 @@ fun SettingsScreen(
     var showCurrentPin by remember { mutableStateOf(false) }
     var readOnlyMode by remember(settings.readOnlyMode) { mutableStateOf(settings.readOnlyMode) }
     var includeQuickShare by remember(settings.includeQuickShare) { mutableStateOf(settings.includeQuickShare) }
+    var bandwidthCapMbps by remember(settings.bandwidthCapMbps) { mutableStateOf(settings.bandwidthCapMbps.coerceIn(0, 500)) }
 
     val parsedPort = (portText.toIntOrNull() ?: settings.port).coerceIn(1024, 65535)
     val sanitizedPinInput = passcodeInput.filter { it.isDigit() || it.isLetter() }.take(32)
@@ -124,7 +133,8 @@ fun SettingsScreen(
         passcodeEnabled != settings.passcodeEnabled ||
         pinModified ||
         readOnlyMode != settings.readOnlyMode ||
-        includeQuickShare != settings.includeQuickShare
+        includeQuickShare != settings.includeQuickShare ||
+        bandwidthCapMbps != settings.bandwidthCapMbps
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -543,6 +553,108 @@ fun SettingsScreen(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bandwidth_cap_section"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Speed,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Column {
+                                            Text(
+                                                text = stringResource(R.string.bandwidth_cap_title),
+                                                style = MaterialTheme.typography.titleMedium,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.bandwidth_cap_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = if (bandwidthCapMbps > 0) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainer
+                                        },
+                                    ) {
+                                        Text(
+                                            text = if (bandwidthCapMbps <= 0) {
+                                                stringResource(R.string.bandwidth_cap_unlimited)
+                                            } else {
+                                                "$bandwidthCapMbps MB/s"
+                                            },
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (bandwidthCapMbps > 0) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .testTag("bandwidth_cap_value_label"),
+                                        )
+                                    }
+                                }
+
+                                val sliderValue = bandwidthCapMbps.coerceIn(0, 200).toFloat()
+                                Slider(
+                                    value = sliderValue,
+                                    onValueChange = { raw ->
+                                        val snapped = (kotlin.math.round(raw / 5f).toInt() * 5).coerceIn(0, 200)
+                                        bandwidthCapMbps = snapped
+                                    },
+                                    onValueChangeFinished = {
+                                        onBandwidthCapChange(bandwidthCapMbps)
+                                    },
+                                    valueRange = 0f..200f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("bandwidth_cap_slider"),
+                                )
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(20 to "20 MB/s", 50 to "50 MB/s", 100 to "100 MB/s", 0 to "Unlimited").forEach { (preset, label) ->
+                                        FilterChip(
+                                            selected = bandwidthCapMbps == preset,
+                                            onClick = {
+                                                bandwidthCapMbps = preset
+                                                onBandwidthCapChange(preset)
+                                            },
+                                            label = { Text(label) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("bandwidth_preset_${preset}_chip"),
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                             val batteryNeedsAttention = !isIgnoringBatteryOptimizations
                             val notifNeedsAttention = !hasNotificationPermission
                             val bgHint = stringResource(R.string.bg_tip_unrestricted)
@@ -684,6 +796,7 @@ fun SettingsScreen(
                                         pinToSave,
                                         includeQuickShare,
                                         readOnlyMode,
+                                        bandwidthCapMbps,
                                     )
                                     showCurrentPin = false
                                     scope.launch {

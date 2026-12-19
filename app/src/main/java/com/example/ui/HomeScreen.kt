@@ -53,7 +53,9 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -110,6 +112,7 @@ fun HomeScreen(
     onRevokeSessions: () -> Unit = {},
     onRemoveSafFolder: (String) -> Unit,
     onToggleQuickShare: (Boolean) -> Unit,
+    onSetEncryptionEnabled: (Boolean) -> Unit = {},
     onOpenFiles: (FolderSummary?) -> Unit,
     onOpenNearbyServy: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -150,6 +153,7 @@ fun HomeScreen(
                     onSelectAddress = onSelectAddress,
                     onRotateQr = onRotateQr,
                     onRevokeSessions = onRevokeSessions,
+                    onSetEncryptionEnabled = onSetEncryptionEnabled,
                     onCopyUrl = { url ->
                         copyToClipboard(context, url, sensitive = false)
                         copiedRecently = true
@@ -220,6 +224,7 @@ private fun ServerControlCard(
     onSelectAddress: (Int) -> Unit,
     onRotateQr: () -> Unit,
     onRevokeSessions: () -> Unit,
+    onSetEncryptionEnabled: (Boolean) -> Unit,
     onCopyUrl: (String) -> Unit,
     onCopyText: (String, String) -> Unit,
     onOpenBrowser: (String) -> Unit,
@@ -242,6 +247,7 @@ private fun ServerControlCard(
         qrConnectUrl?.let { runCatching { QrCodeGenerator.encode(it) }.getOrNull() }
     }
     var showQrDialog by remember { mutableStateOf(false) }
+    var showHotspotHttpDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(isRunning) {
         if (!isRunning) showQrDialog = false
@@ -575,6 +581,56 @@ private fun ServerControlCard(
                 }
             }
 
+            AnimatedVisibility(visible = activeAddr?.kind == InterfaceKind.HOTSPOT && uiState.server.encrypted) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hotspot_http_notice_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Speed,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.hotspot_http_title),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.hotspot_http_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { showHotspotHttpDialog = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("hotspot_wire_speed_button"),
+                        ) {
+                            Text(stringResource(R.string.hotspot_http_action))
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = isRunning) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!uiState.server.encrypted) {
@@ -586,7 +642,9 @@ private fun ServerControlCard(
                                 .testTag("http_warning_banner"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -597,10 +655,23 @@ private fun ServerControlCard(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = "Unencrypted HTTP is active. Only use on a trusted private Wi-Fi or Hotspot.",
+                                    text = "Wire-Speed HTTP active (unencrypted). Only use on a trusted private Hotspot.",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                TextButton(
+                                    onClick = { onSetEncryptionEnabled(true) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("enable_https_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_enable_https),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -790,6 +861,43 @@ private fun ServerControlCard(
                         )
                     }
                 }
+            }
+
+            if (showHotspotHttpDialog) {
+                AlertDialog(
+                    onDismissRequest = { showHotspotHttpDialog = false },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                        )
+                    },
+                    title = {
+                        Text(stringResource(R.string.hotspot_http_dialog_title))
+                    },
+                    text = {
+                        Text(stringResource(R.string.hotspot_http_dialog_body))
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showHotspotHttpDialog = false
+                                onSetEncryptionEnabled(false)
+                            },
+                            modifier = Modifier.testTag("confirm_hotspot_http_button"),
+                        ) {
+                            Text(stringResource(R.string.hotspot_http_dialog_confirm))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showHotspotHttpDialog = false },
+                            modifier = Modifier.testTag("cancel_hotspot_http_button"),
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    },
+                )
             }
 
             if (showQrDialog && qrMatrix != null && activeAddr != null && !sessionToken.isNullOrBlank() && qrConnectUrl != null) {

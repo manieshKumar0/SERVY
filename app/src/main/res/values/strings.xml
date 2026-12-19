@@ -52,4 +52,14 @@
     <string name="cd_playback_speed">Cycle playback speed</string>
     <string name="cd_tracks_dialog">Select audio or subtitle track</string>
     <string name="cd_aspect_ratio">Toggle video aspect ratio</string>
+    <string name="hotspot_http_title">Trusted Hotspot Wire-Speed</string>
+    <string name="hotspot_http_subtitle">Switch to plain HTTP zero-copy for 20 GB+ transfers on a private hotspot</string>
+    <string name="hotspot_http_action">HTTP</string>
+    <string name="hotspot_http_dialog_title">Switch to Plain HTTP?</string>
+    <string name="hotspot_http_dialog_body">Plain HTTP sends your PIN, session cookies, and file bytes without encryption for maximum zero-copy sendfile speed. Only use this on an isolated, trusted 1-on-1 private hotspot. The server will restart if running.</string>
+    <string name="hotspot_http_dialog_confirm">Use HTTP</string>
+    <string name="action_enable_https">Enable HTTPS</string>
+    <string name="bandwidth_cap_title">Transfer Speed Limit</string>
+    <string name="bandwidth_cap_subtitle">Caps bulk downloads, ZIPs &amp; uploads only — live video streaming is never throttled</string>
+    <string name="bandwidth_cap_unlimited">Unlimited</string>
 </resources>

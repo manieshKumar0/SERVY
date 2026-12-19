@@ -1799,8 +1799,132 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
 .tx-diag-title { font-size: 13.5px; font-weight: 700; color: var(--s800); }
 .tx-diag-body { font-size: 12px; color: var(--s600); margin-top: 3px; line-height: 1.45; }
 
+.tx-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.tx-speed-card {
+  background: var(--white);
+  border: 1px solid var(--s200);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tx-speed-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tx-speed-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--s800);
+}
+.tx-speed-sub {
+  font-size: 12px;
+  color: var(--s500);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+.tx-cap-pill {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--s200);
+  background: var(--s100);
+  color: var(--s700);
+  white-space: nowrap;
+}
+.tx-cap-pill.limited {
+  background: rgba(252, 163, 17, 0.14);
+  border-color: rgba(252, 163, 17, 0.5);
+  color: var(--s800);
+}
+.tx-speed-slider {
+  width: 100%;
+  accent-color: var(--s800);
+  cursor: pointer;
+}
+.tx-speed-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tx-preset-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--s200);
+  background: var(--white);
+  color: var(--s700);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.tx-preset-btn:hover {
+  background: var(--s100);
+  border-color: var(--s300);
+}
+.tx-preset-btn.active {
+  background: var(--s800);
+  border-color: var(--s800);
+  color: var(--white);
+}
+.tx-hotspot-card {
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  border: 1px solid var(--s200);
+  background: var(--white);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+.tx-hotspot-card.hotspot {
+  border-color: rgba(252, 163, 17, 0.55);
+  background: rgba(252, 163, 17, 0.08);
+}
+.tx-hotspot-card.zerocopy {
+  border-color: rgba(47, 133, 90, 0.45);
+  background: rgba(47, 133, 90, 0.08);
+}
+.tx-hotspot-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--s100);
+  color: var(--s600);
+  border: 1px solid var(--s200);
+}
+.tx-hotspot-card.zerocopy .tx-hotspot-badge {
+  background: rgba(47, 133, 90, 0.14);
+  border-color: rgba(47, 133, 90, 0.4);
+  color: var(--live);
+}
+.tx-hotspot-card.hotspot .tx-hotspot-badge {
+  background: rgba(252, 163, 17, 0.18);
+  border-color: rgba(252, 163, 17, 0.5);
+  color: var(--s800);
+}
+
 @media (max-width: 720px) {
   .tx-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tx-controls-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .dl-mode-cards { grid-template-columns: 1fr; }
@@ -2195,6 +2319,31 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
         </div>
       </div>
 
+      <div class="tx-controls-grid">
+        <div id="txBandwidthCard" class="tx-speed-card">
+          <div class="tx-speed-head">
+            <div>
+              <div class="tx-speed-title">Bulk Transfer Speed Limit</div>
+              <div class="tx-speed-sub">Caps downloads, ZIPs &amp; uploads only &mdash; live video streaming is never throttled.</div>
+            </div>
+            <span id="txBandwidthPill" class="tx-cap-pill">Unlimited</span>
+          </div>
+          <input id="txBandwidthSlider" class="tx-speed-slider" type="range" min="0" max="200" step="5" value="0" aria-label="Bulk transfer speed limit in megabytes per second">
+          <div class="tx-speed-presets" role="group" aria-label="Speed limit presets">
+            <button type="button" class="tx-preset-btn" data-cap="20">20 MB/s</button>
+            <button type="button" class="tx-preset-btn" data-cap="50">50 MB/s</button>
+            <button type="button" class="tx-preset-btn" data-cap="100">100 MB/s</button>
+            <button type="button" class="tx-preset-btn active" data-cap="0">Unlimited</button>
+          </div>
+        </div>
+
+        <div id="txHotspotHttpBanner" class="tx-hotspot-card">
+          <span id="txHotspotBadge" class="tx-hotspot-badge">HTTPS Encrypted</span>
+          <div id="txHotspotTitle" class="tx-speed-title">Trusted Hotspot Wire-Speed (HTTP)</div>
+          <div id="txHotspotBody" class="tx-speed-sub">For 20 GB+ transfers on an isolated 1-on-1 private phone hotspot, switch to plain HTTP on the host phone&apos;s Home screen for kernel zero-copy sendfile speed.</div>
+        </div>
+      </div>
+
       <div id="txDiagBanner" class="tx-diag hidden">
         <div class="tx-diag-main">
           <div id="txDiagTitle" class="tx-diag-title">LAN Speed Diagnostic</div>
@@ -2438,6 +2587,9 @@ const state = {
   pendingDl: null,
   interfaces: [],
   clientIp: '',
+  hotspotMode: false,
+  zeroCopyActive: false,
+  bandwidthCapMbps: 0,
   speedTestRunning: false,
   speedTestLiveMbps: 0,
   lastQueueSig: '',
@@ -2870,6 +3022,11 @@ async function init() {
   if (info.theme) state.phoneTheme = info.theme;
   state.isEncrypted = !!info.encrypted;
   state.readOnly = !!info.readOnly;
+  state.hotspotMode = !!info.hotspotMode;
+  state.zeroCopyActive = !!info.zeroCopyActive || !info.encrypted;
+  if (typeof info.bandwidthCapMbps === 'number' && isFinite(info.bandwidthCapMbps)) {
+    state.bandwidthCapMbps = Math.max(0, Math.min(500, Math.round(info.bandwidthCapMbps)));
+  }
   if (Array.isArray(info.interfaces)) state.interfaces = info.interfaces;
   if (info.clientIp) state.clientIp = info.clientIp;
   applyWebTheme(localStorage.getItem('servy_theme') || 'auto', false);
@@ -2877,17 +3034,18 @@ async function init() {
   el('readOnlyBadge').classList.toggle('hidden', !state.readOnly);
   el('lockSessionBtn').classList.toggle('hidden', !(info.authRequired && info.authenticated));
   if (el('txEngineMode')) {
-    el('txEngineMode').textContent = info.encrypted ? 'HTTPS · 4 Streams' : 'HTTP · 4 Streams';
+    el('txEngineMode').textContent = info.encrypted ? 'HTTPS · 4 Streams' : 'HTTP Zero-Copy · 4 Streams';
   }
   if (el('wsTransferBadge') && el('wsTransferHint')) {
     if (info.encrypted) {
       el('wsTransferBadge').textContent = 'HTTPS';
-      el('wsTransferHint').textContent = 'Turn off HTTPS in Servy phone Settings for zero-copy 5 GHz max speed';
+      el('wsTransferHint').textContent = 'Switch to Wire-Speed HTTP on the host phone for zero-copy 5 GHz max speed';
     } else {
       el('wsTransferBadge').textContent = 'Direct HTTP';
       el('wsTransferHint').textContent = 'Zero-copy sendfile mode active for max 5 GHz LAN speed';
     }
   }
+  syncTransferSpeedUi();
   if (info.authRequired && !info.authenticated) {
     el('appShell').classList.add('hidden');
     el('lockScreen').classList.remove('hidden');
@@ -3908,6 +4066,96 @@ function updateTxCardInPlace(cardEl, tx) {
     if (etaEl) etaEl.textContent = m.etaText;
   }
 }
+
+function syncTransferSpeedUi() {
+  const cap = Math.max(0, Math.min(500, Math.round(state.bandwidthCapMbps || 0)));
+  const pill = el('txBandwidthPill');
+  if (pill) {
+    pill.textContent = cap > 0 ? (cap + ' MB/s') : 'Unlimited';
+    pill.classList.toggle('limited', cap > 0);
+  }
+  const slider = el('txBandwidthSlider');
+  if (slider) {
+    slider.value = String(Math.min(200, cap));
+  }
+  document.querySelectorAll('.tx-preset-btn').forEach(btn => {
+    const preset = Number(btn.getAttribute('data-cap'));
+    btn.classList.toggle('active', preset === cap);
+  });
+  const banner = el('txHotspotHttpBanner');
+  const badge = el('txHotspotBadge');
+  const title = el('txHotspotTitle');
+  const body = el('txHotspotBody');
+  if (banner && badge && title && body) {
+    banner.classList.remove('hotspot', 'zerocopy');
+    if (state.zeroCopyActive || !state.isEncrypted) {
+      banner.classList.add('zerocopy');
+      badge.textContent = 'Wire-Speed Zero-Copy Active';
+      title.textContent = 'Plain HTTP Sendfile Mode';
+      body.textContent = 'Files transfer directly from kernel page cache via FileChannel.transferTo. Switch back to HTTPS on the host phone when leaving your trusted hotspot.';
+    } else if (state.hotspotMode) {
+      banner.classList.add('hotspot');
+      badge.textContent = 'Hotspot Detected';
+      title.textContent = 'Trusted Hotspot Wire-Speed (HTTP)';
+      body.textContent = 'On an isolated 1-on-1 phone hotspot, tap HTTP on the host phone\'s Home card for zero-copy sendfile speed on 20 GB+ files. Browsers cannot disable HTTPS remotely.';
+    } else {
+      badge.textContent = 'HTTPS Encrypted';
+      title.textContent = 'Trusted Hotspot Wire-Speed (HTTP)';
+      body.textContent = 'Keep HTTPS enabled on shared Wi-Fi. When using a private 1-on-1 phone hotspot for 20 GB+ files, confirm plain HTTP on the host phone\'s Home screen for zero-copy speed.';
+    }
+  }
+}
+
+async function applyBandwidthCapFromWeb(nextCapMbps) {
+  const clamped = Math.max(0, Math.min(500, Math.round(nextCapMbps)));
+  const prev = state.bandwidthCapMbps;
+  state.bandwidthCapMbps = clamped;
+  syncTransferSpeedUi();
+  try {
+    const res = await fetch('/api/transfer-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bandwidthCapMbps: clamped }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || ('Failed to update speed limit (' + res.status + ')'));
+    }
+    state.bandwidthCapMbps = typeof data.bandwidthCapMbps === 'number' ? data.bandwidthCapMbps : clamped;
+    if (typeof data.zeroCopyActive === 'boolean') state.zeroCopyActive = data.zeroCopyActive;
+    syncTransferSpeedUi();
+    toast(state.bandwidthCapMbps > 0 ? ('Transfer cap set to ' + state.bandwidthCapMbps + ' MB/s') : 'Transfer cap removed (Unlimited)');
+  } catch (err) {
+    state.bandwidthCapMbps = prev;
+    syncTransferSpeedUi();
+    toast((err && err.message) ? err.message : 'Unable to update transfer speed limit');
+  }
+}
+
+if (el('txBandwidthSlider')) {
+  el('txBandwidthSlider').addEventListener('input', e => {
+    const v = Math.max(0, Math.min(200, Number(e.target.value) || 0));
+    state.bandwidthCapMbps = v;
+    const pill = el('txBandwidthPill');
+    if (pill) {
+      pill.textContent = v > 0 ? (v + ' MB/s') : 'Unlimited';
+      pill.classList.toggle('limited', v > 0);
+    }
+    document.querySelectorAll('.tx-preset-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-cap')) === v);
+    });
+  });
+  el('txBandwidthSlider').addEventListener('change', e => {
+    applyBandwidthCapFromWeb(Number(e.target.value) || 0);
+  });
+}
+
+document.querySelectorAll('.tx-preset-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const cap = Number(btn.getAttribute('data-cap'));
+    applyBandwidthCapFromWeb(isFinite(cap) ? cap : 0);
+  });
+});
 
 if (el('activeTransfersList')) {
   el('activeTransfersList').addEventListener('click', e => {

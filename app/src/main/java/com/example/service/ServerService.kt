@@ -54,9 +54,11 @@ class ServerService : Service() {
         const val ACTION_REVOKE_SESSIONS = "com.example.action.REVOKE_SESSIONS"
         const val ACTION_CLEAR_HISTORY = "com.example.action.CLEAR_HISTORY"
         const val ACTION_SEND_TO_DEVICE = "com.example.action.SEND_TO_DEVICE"
+        const val ACTION_SET_BANDWIDTH_CAP = "com.example.action.SET_BANDWIDTH_CAP"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_TARGET_PATH = "extra_target_path"
         const val EXTRA_URIS = "extra_uris"
+        const val EXTRA_BANDWIDTH_CAP_MBPS = "extra_bandwidth_cap_mbps"
         private const val CHANNEL_ID = "steeldrop_server"
         private const val NOTIFICATION_ID = 1042
         private const val PREFS_SERVICE_STATE = "servy_service_state"
@@ -162,6 +164,16 @@ class ServerService : Service() {
                     serviceScope.launch {
                         sendUrisToRemoteDevice(deviceId, targetPath, uris)
                     }
+                }
+                return START_STICKY
+            }
+            ACTION_SET_BANDWIDTH_CAP -> {
+                val cap = intent.getIntExtra(EXTRA_BANDWIDTH_CAP_MBPS, 0).coerceIn(0, 500)
+                httpServer?.setBandwidthCapMbps(cap)
+                ServerStateHolder.update { it.copy(bandwidthCapMbps = cap) }
+                if (httpServer == null) {
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
                 return START_STICKY
             }
@@ -366,6 +378,7 @@ class ServerService : Service() {
                         startupSessionToken = startupSessionToken,
                         qrTokenTtlMs = qrTtlMs,
                         singleUseQrToken = true,
+                        bandwidthCapMbps = settings.bandwidthCapMbps,
                     ),
                     storage = storage,
                     canWriteProvider = { virtualPath ->
@@ -400,6 +413,12 @@ class ServerService : Service() {
                     deviceRegistry = registry,
                     cacheDir = applicationContext.cacheDir,
                     progressPersistFile = File(applicationContext.filesDir, "servy_playback_progress.json"),
+                    onBandwidthCapChanged = { capMbps ->
+                        ServerStateHolder.update { it.copy(bandwidthCapMbps = capMbps) }
+                        serviceScope.launch {
+                            prefs.setBandwidthCapMbps(capMbps)
+                        }
+                    },
                 )
 
                 server.start()
@@ -433,6 +452,7 @@ class ServerService : Service() {
                         qrTokenExpiresAtMs = System.currentTimeMillis() + qrTtlMs,
                         activeSessions = 0,
                         readOnlyMode = settings.readOnlyMode,
+                        bandwidthCapMbps = settings.bandwidthCapMbps,
                         addresses = addresses,
                         selectedAddressIndex = nextIdx,
                         errorMessage = null,

@@ -10,6 +10,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.1] - 2026-12-19
+
+**Build `#29`** — Optional Trusted Hotspot Wire-Speed (HTTP) shortcut and live Transfer Speed Limiter (Bandwidth Cap) for bulk transfers without starving live media streams.
+
+### Added
+- **Trusted Hotspot Wire-Speed (HTTP) Shortcut (`HomeScreen`, `MainViewModel`, `WebDashboardHtml`):**
+  - Displays a compact **Trusted Hotspot Wire-Speed** shortcut on the Android **Home** card when serving over a Hotspot with HTTPS enabled, opening a trust confirmation dialog before restarting on plain HTTP for kernel zero-copy `FileChannel.transferTo` transfers of 20 GB+ files.
+  - Enhances the active plain-HTTP banner with a one-tap **Enable HTTPS** button to flip back to encrypted TLS immediately.
+  - Adds a **Trusted Hotspot Wire-Speed (HTTP)** status/guide banner inside the browser **Transfers** tab that highlights Hotspot detection and confirms when zero-copy sendfile mode is active, without allowing remote browsers to silently downgrade HTTPS on the host device.
+- **Live Transfer Speed Limiter / Bandwidth Cap (`BandwidthLimiter`, `AppPreferences`, `LocalHttpServer`, `ServerService`, `SettingsScreen`, `WebDashboardHtml`):**
+  - Added a thread-safe shared token-bucket **`BandwidthLimiter`** (`0` = Unlimited, `1..500 MB/s`) with live zero-restart rate updates persisted in DataStore (`bandwidthCapMbps`).
+  - Applied throttling strictly to bulk downloads (`/api/download`, remote device downloads), ZIP archives, and uploads (`/api/upload`, `/api/upload/chunk`, multipart), while leaving live media streaming (`/api/stream`, `/api/audio-stream`, `/api/hls/*`, `/api/video-compat`) unthrottled so concurrent 4K playback stays smooth.
+  - Exposed `hotspotMode`, `zeroCopyActive`, and `bandwidthCapMbps` in authenticated `GET /api/info`, and added authenticated, same-origin protected `POST /api/transfer-settings` validating integer limits in `0..500`.
+  - Added synchronized **Transfer Speed Limit** sliders and preset chips (`20 MB/s`, `50 MB/s`, `100 MB/s`, `Unlimited`) in both Android **Settings** and the browser **Transfers** tab.
+
+---
+
 ## [1.3.0] - 2026-12-18
 
 **Build `#28`** — Zero-Config LAN Discovery (`NsdManager`) + Native Android & TV Hub Client Mode with Media3 (`ExoPlayer` + FFmpeg) streaming and app-to-app file transfers.

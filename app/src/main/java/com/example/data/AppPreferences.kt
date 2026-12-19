@@ -45,6 +45,7 @@ data class AppSettings(
     val safFolders: List<SafFolderRef> = emptyList(),
     val sharedEntries: List<SharedEntryRef> = emptyList(),
     val excludedPaths: Set<String> = emptySet(),
+    val bandwidthCapMbps: Int = 0,
 ) {
     val hasPasscode: Boolean
         get() = passcodeHash.isNotEmpty() && passcodeSalt.isNotEmpty()
@@ -67,6 +68,7 @@ class AppPreferences(private val context: Context) {
         val SAF_FOLDERS_JSON = stringPreferencesKey("saf_folders_json")
         val SHARED_ENTRIES_JSON = stringPreferencesKey("shared_entries_json")
         val EXCLUDED_PATHS_JSON = stringPreferencesKey("excluded_paths_json")
+        val BANDWIDTH_CAP_MBPS = intPreferencesKey("bandwidth_cap_mbps")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -98,6 +100,7 @@ class AppPreferences(private val context: Context) {
             safFolders = decodeSafFolders(prefs[Keys.SAF_FOLDERS_JSON]),
             sharedEntries = decodeSharedEntries(prefs[Keys.SHARED_ENTRIES_JSON]),
             excludedPaths = decodeExcludedPaths(prefs[Keys.EXCLUDED_PATHS_JSON]),
+            bandwidthCapMbps = (prefs[Keys.BANDWIDTH_CAP_MBPS] ?: 0).coerceIn(0, 500),
         )
     }
 
@@ -192,6 +195,11 @@ class AppPreferences(private val context: Context) {
             else -> "system"
         }
         context.dataStore.edit { it[Keys.THEME_MODE] = normalized }
+    }
+
+    suspend fun setBandwidthCapMbps(mbps: Int) {
+        val clamped = mbps.coerceIn(0, 500)
+        context.dataStore.edit { it[Keys.BANDWIDTH_CAP_MBPS] = clamped }
     }
 
     suspend fun removeSafFolder(id: String) {
