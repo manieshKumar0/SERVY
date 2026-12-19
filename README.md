@@ -3,7 +3,7 @@
   <h1>Servy</h1>
   <h4>Local Wi-Fi &amp; 5 GHz Hotspot File Server with Encrypted Multi-Stream Transfers, QR Quick-Connect &amp; Multi-Device Media Hub</h4>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.3.2-1F6FEB?style=flat-square" alt="Version v1.3.2" />
+    <img src="https://img.shields.io/badge/Version-v1.3.3-1F6FEB?style=flat-square" alt="Version v1.3.3" />
     <img src="https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform Android API 24+" />
     <img src="https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.4.21" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
@@ -16,8 +16,8 @@
 
 ## Features
 
-- **QR Quick-Connect & Zero-Config LAN Discovery** — Advertises Servy automatically over mDNS (`_servy._tcp.`) so nearby Android phones and TVs find each other instantly without typing IPs, plus single-use QR quick-connect links for instant browser pairing.
-- **Native Android & TV Hub Client Mode** — Full Android TV Leanback launcher banner and D-pad focus support with remote media shortcuts (`-10s` / `+10s` / play-pause). Browse another Servy device's shared folders and `+ Add Device` laptops directly inside Android, transfer files app-to-app at full LAN speed, and stream movies natively in **Media3 ExoPlayer** with Jellyfin FFmpeg audio decoding and Continue Watching sync.
+- **Installable Web App (PWA) & Zero-Config LAN Discovery** — Install the Servy web dashboard on laptops, tablets, and phones like a standalone app (complete with custom icons and offline reconnect shell). Advertises Servy over mDNS (`_servy._tcp.`) so nearby devices find each other instantly without typing IPs, plus single-use QR quick-connect links.
+- **Native Android & TV Hub Client Mode** — Full Android TV Leanback launcher banner, D-pad focus support, remote media shortcuts (`-10s` / `+10s` / play-pause), and **Saved Trusted Hubs** with pinned TLS fingerprints for one-tap reconnection. Browse another Servy device's shared folders and `+ Add Device` laptops directly inside Android, transfer files app-to-app at full LAN speed, and stream movies natively in **Media3 ExoPlayer** with Jellyfin FFmpeg audio decoding and Continue Watching sync.
 - **Multi-Device Hub & Live Telemetry** — Connect additional laptops or phones into the central hub via `+ Add Device` and track online status, bandwidth, connected viewers, and connection history on Android.
 - **Instant-Seek Media Playback** — GOP-aligned fMP4/MSE video & audio streaming with background prefetch, multi-track audio switching, FFmpeg software decoding (E-AC-3, AC-3, DTS, FLAC, Opus), Volume Boost, Audio Delay sync, subtitles, and chapters.
 - **Resumable High-Speed LAN Transfers & Bandwidth Control** — 4-stream parallel downloads, 3-stream chunked resumable uploads, Wi-Fi-blip auto-retry with **Pause / Resume** across both Web and Android clients, a **Trusted Hotspot Wire-Speed (HTTP)** zero-copy shortcut on Android, and a live **Transfer Speed Limit** (`20` / `50` / `100 MB/s` / `Unlimited`) that caps bulk transfers without throttling live video streams.
@@ -29,9 +29,9 @@
 ## Download & Install (From GitHub Releases)
 
 1. **Open the Releases Page**
-   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.3.2`**).
+   - On GitHub, click **Releases** in the right sidebar of this repository (or go to the `releases` tab) and select the latest release (**`v1.3.3`**).
 2. **Download the APK**
-   - Under **Assets**, tap **`Servy-v1.3.2.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
+   - Under **Assets**, tap **`Servy-v1.3.3.apk`** (requires **Android 7.0 / API 24** or newer) to download it to your phone or tablet.
 3. **Allow APK Installation (First Time Only)**
    - Tap the downloaded `.apk` file from your browser downloads or file manager.
    - If Android displays a security prompt, tap **Settings** → enable **Allow from this source** for your browser/file manager, then go back.

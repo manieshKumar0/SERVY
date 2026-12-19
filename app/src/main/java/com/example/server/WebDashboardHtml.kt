@@ -8,6 +8,13 @@ object WebDashboardHtml {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Servy</title>
+<meta name="theme-color" content="#212529">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Servy">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/pwa-icon-192.png">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cg transform='scale(0.59122) translate(-76.5 -48)'%3E%3Cdefs%3E%3ClinearGradient id='b' gradientUnits='userSpaceOnUse' x1='150' y1='60' x2='700' y2='900'%3E%3Cstop offset='0' stop-color='%23495057'/%3E%3Cstop offset='0.4' stop-color='%23343A40'/%3E%3Cstop offset='1' stop-color='%23212529'/%3E%3C/linearGradient%3E%3ClinearGradient id='t' gradientUnits='userSpaceOnUse' x1='273' y1='420' x2='651' y2='260'%3E%3Cstop offset='0' stop-color='%23FFFFFF'/%3E%3Cstop offset='1' stop-color='%23A9B3DA'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' gradientUnits='userSpaceOnUse' x1='330' y1='420' x2='690' y2='540'%3E%3Cstop offset='0' stop-color='%23C3CCEC'/%3E%3Cstop offset='1' stop-color='%23656F99'/%3E%3C/linearGradient%3E%3ClinearGradient id='d' gradientUnits='userSpaceOnUse' x1='695' y1='215' x2='745' y2='300'%3E%3Cstop offset='0' stop-color='%23FFD21A'/%3E%3Cstop offset='1' stop-color='%23FA9000'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M277 50H742C858 50 942 134 942 250V712C942 828 858 912 742 912H277C161 912 77 828 77 712V250C77 134 161 50 277 50Z' fill='url(%23b)'/%3E%3Cpath d='M408 387C470 408 540 420 600 435C650 449 691 467 691 497C691 535 650 560 588 572C560 553 500 543 420 525C370 513 338 499 321 480Q315 474 315 463C316 430 355 403 408 387Z' fill='url(%23m)'/%3E%3Cpath d='M643 210Q651 210 651 219V288C651 318 633 337 605 343C540 357 470 370 408 387C355 403 316 430 315 463Q315 474 321 480C292 459 273 430 273 397C273 325 360 262 470 238C530 225 590 216 643 210Z' fill='url(%23t)'/%3E%3Cpath d='M683 476C710 500 729 530 729 562C729 640 660 700 565 720C480 737 380 754 286 772Q272 774 272 760V695C272 655 300 628 345 620C420 604 510 588 588 572C650 560 691 535 691 497Q691 485 683 476Z' fill='url(%23t)'/%3E%3Ccircle cx='719.5' cy='256' r='48.5' fill='url(%23d)'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 (function(){
@@ -2203,6 +2210,9 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
       <button id="viewToggleBtn" class="btn-icon files-only" title="Switch view">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
       </button>
+      <button id="pwaInstallBtn" class="btn-icon hidden" title="Install Servy App" aria-label="Install Servy App">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg>
+      </button>
       <button id="themeToggleBtn" class="btn-icon" title="Toggle Dark / Light Mode"></button>
       <button id="webSettingsBtn" class="btn-icon" title="Web Settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -2481,6 +2491,28 @@ html[data-theme="dark"] .tx-tag.turbo { color: #ffc266; }
         </div>
         <span id="wsTransferBadge" class="pill" style="cursor:default;">HTTP</span>
       </div>
+    </div>
+    <div class="settings-group" id="wsInstallAppRow">
+      <div class="settings-group-row">
+        <div>
+          <div class="settings-label">Install Web App (PWA)</div>
+          <div id="wsInstallHint" class="settings-hint">Launch Servy as a standalone window on this device</div>
+        </div>
+        <button id="wsInstallBtn" class="btn btn-soft" type="button" style="height:32px;padding:0 12px;font-size:12px;">Install</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="pwaInstallModal" class="modal-backdrop modal-center hidden" role="dialog" aria-modal="true" aria-label="Install Servy Web App">
+  <div class="dialog-card">
+    <div class="settings-head" style="margin-bottom:10px;">
+      <h3 style="margin:0;">Install Servy App</h3>
+      <button id="pwaModalClose" class="btn-icon" type="button" title="Close" style="width:30px;height:30px;">&times;</button>
+    </div>
+    <p id="pwaModalBody" style="font-size:13.5px;line-height:1.5;color:var(--s600);margin-bottom:16px;"></p>
+    <div class="dialog-actions">
+      <button id="pwaModalOk" class="btn btn-primary" type="button">Got it</button>
     </div>
   </div>
 </div>
@@ -2916,6 +2948,7 @@ el('lockSessionBtn').onclick = async () => {
 };
 el('webSettingsBtn').onclick = () => {
   syncWebSettingsUi();
+  if (typeof syncPwaInstallUi === 'function') syncPwaInstallUi();
   el('webSettingsModal').classList.remove('hidden');
 };
 el('wsCloseBtn').onclick = () => el('webSettingsModal').classList.add('hidden');
@@ -10807,7 +10840,105 @@ window.addEventListener('beforeunload', () => {
   stopDevicePollLoop();
 });
 
+let deferredInstallPrompt = null;
+
+function isStandalonePwa() {
+  try {
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncPwaInstallUi() {
+  const topBtn = el('pwaInstallBtn');
+  const wsBtn = el('wsInstallBtn');
+  const wsHint = el('wsInstallHint');
+  const installed = isStandalonePwa();
+  if (topBtn) {
+    topBtn.classList.toggle('hidden', installed || !deferredInstallPrompt);
+  }
+  if (wsBtn && wsHint) {
+    if (installed) {
+      wsBtn.textContent = 'Installed';
+      wsBtn.disabled = true;
+      wsHint.textContent = 'Running in standalone app window';
+    } else if (deferredInstallPrompt) {
+      wsBtn.textContent = 'Install';
+      wsBtn.disabled = false;
+      wsHint.textContent = 'Ready to install as a standalone app';
+    } else {
+      wsBtn.textContent = 'How to Install';
+      wsBtn.disabled = false;
+      wsHint.textContent = 'Use your browser menu to Add to Home Screen or Install';
+    }
+  }
+}
+
+function showPwaManualHelp() {
+  const modal = el('pwaInstallModal');
+  const body = el('pwaModalBody');
+  if (!modal || !body) return;
+  const ua = (navigator.userAgent || '').toLowerCase();
+  const isIos = /iphone|ipad|ipod/.test(ua);
+  if (isIos) {
+    body.textContent = 'Tap the Share button in Safari, then choose "Add to Home Screen" to launch Servy fullscreen like a native app.';
+  } else if (!window.isSecureContext) {
+    body.textContent = 'Browsers require HTTPS to install web apps. Switch Servy back to HTTPS on the host phone, trust the address, and click Install again.';
+  } else {
+    body.textContent = 'Open your browser menu (⋮ or …) and choose "Install Servy" or "Add to Home Screen" to launch Servy in its own window.';
+  }
+  modal.classList.remove('hidden');
+}
+
+async function triggerPwaInstall() {
+  if (isStandalonePwa()) return;
+  if (deferredInstallPrompt) {
+    try {
+      const promptFn = deferredInstallPrompt['prompt'];
+      if (typeof promptFn === 'function') {
+        promptFn.call(deferredInstallPrompt);
+      }
+      await deferredInstallPrompt.userChoice;
+    } catch (_) {}
+    deferredInstallPrompt = null;
+    syncPwaInstallUi();
+    return;
+  }
+  showPwaManualHelp();
+}
+
+if (el('pwaInstallBtn')) el('pwaInstallBtn').onclick = triggerPwaInstall;
+if (el('wsInstallBtn')) el('wsInstallBtn').onclick = triggerPwaInstall;
+if (el('pwaModalClose')) el('pwaModalClose').onclick = () => el('pwaInstallModal').classList.add('hidden');
+if (el('pwaModalOk')) el('pwaModalOk').onclick = () => el('pwaInstallModal').classList.add('hidden');
+if (el('pwaInstallModal')) {
+  el('pwaInstallModal').onclick = e => {
+    if (e.target === el('pwaInstallModal')) el('pwaInstallModal').classList.add('hidden');
+  };
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  syncPwaInstallUi();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  syncPwaInstallUi();
+  toast('Servy installed as an app');
+});
+
+if ('serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
+}
+
 applyWebTheme(state.themePref, false);
+syncPwaInstallUi();
 init();
 </script>
 </body>

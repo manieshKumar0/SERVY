@@ -10,6 +10,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.3] - 2026-12-19
+
+**Build `#31`** — Installable Web App (PWA) for laptops, tablets, and phones plus Saved Trusted Peer Bookmarks for one-tap reconnection in the Android Hub client.
+
+### Added
+- **Installable Web App / PWA (`PwaAssets`, `LocalHttpServer`, `ServerService`, `WebDashboardHtml`):**
+  - Added self-contained `GET /manifest.webmanifest`, `GET /sw.js` (`Service-Worker-Allowed: /`), `GET /pwa-icon.svg`, `GET /pwa-icon-192.png`, `GET /pwa-icon-512.png`, and `GET /favicon.ico` endpoints — rendering 192×192 and 512×512 PNG icons directly from the app launcher icon with automatic SVG fallback.
+  - Updated `DASHBOARD_CSP` with `manifest-src 'self'` and `worker-src 'self'` and wired LAN-safe Service Worker caching strictly for static shell assets (never caching `/api/*`, media streams, uploads, or downloads), with a themed offline reconnect fallback card when the host phone is unreachable.
+  - Added an **Install App** button in the browser topbar (auto-shown when `beforeinstallprompt` is ready) plus an **Install Web App (PWA)** row inside **Web Settings** with Safari/iPadOS/Firefox **Add to Home Screen** instructions.
+- **Saved Trusted Peer Bookmarks (`SavedPeerStore`, `RemoteClientController`, `RemoteHubModels`, `RemoteHubScreen`, `MainActivity`):**
+  - Added atomic disk-backed `SavedPeerStore` (`filesDir/servy_saved_peers.json`, max 40 bookmarks, LRU-ordered) storing non-secret endpoint metadata, custom aliases, and TOFU TLS SHA-256 certificate pins (never session cookies or PINs).
+  - Automatically remembers trusted hubs after successful authentication and pre-seeds in-memory certificate pinning on launch so reconnections verify seamlessly against the saved fingerprint while still warning if a certificate ever changes.
+  - Added a **Saved Trusted Hubs** section in **Connect to Another Servy** with live mDNS **Online** detection, pinned TLS fingerprint badges, one-tap **Connect**, custom **Rename** dialog, and **Forget** actions (with Android TV D-pad focus support).
+
+---
+
 ## [1.3.2] - 2026-12-19
 
 **Build `#30`** — Resumable Download/Upload Auto-Retry (with Pause/Resume) across Web & Android clients, plus Android TV D-Pad & Leanback launcher polish.

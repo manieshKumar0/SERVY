@@ -10,11 +10,14 @@ import com.example.network.PeerTlsVerifier
 import com.example.network.RemoteDeviceTab
 import com.example.network.RemoteFileEntry
 import com.example.network.RemotePlaybackProgress
+import com.example.network.SavedPeerBookmark
+import com.example.network.SavedPeerStore
 import com.example.network.ServyNsdDiscovery
 import com.example.network.ServyRemoteClient
 import com.example.server.DeviceHubRegistry
 import com.example.service.ServerStateHolder
 import com.example.service.ServerStatus
+import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +53,9 @@ class RemoteClientController(
         )
     }
 
-    private val _state = MutableStateFlow(RemoteHubUiState())
+    private val savedPeerStore = SavedPeerStore(File(appContext.filesDir, "servy_saved_peers.json"))
+
+    private val _state = MutableStateFlow(RemoteHubUiState(savedPeers = savedPeerStore.list()))
     val state: StateFlow<RemoteHubUiState> = _state.asStateFlow()
 
     @Volatile
@@ -66,6 +71,13 @@ class RemoteClientController(
     private var browseJob: Job? = null
 
     init {
+        for (peer in savedPeerStore.list()) {
+            val fp = peer.pinnedFingerprintHex
+            if (peer.encrypted && !fp.isNullOrBlank()) {
+                trustedFingerprints["${peer.host.lowercase(Locale.US)}:${peer.port}"] = fp
+            }
+        }
+
         discovery.peers
             .onEach { peers ->
                 _state.update { it.copy(discoveredPeers = peers) }
@@ -86,7 +98,7 @@ class RemoteClientController(
     }
 
     fun openNearbyHub() {
-        _state.update { it.copy(isOpen = true, connectError = null) }
+        _state.update { it.copy(isOpen = true, connectError = null, savedPeers = savedPeerStore.list()) }
         if (activeClient == null) {
             discovery.startDiscovery()
         }
@@ -101,6 +113,7 @@ class RemoteClientController(
             RemoteHubUiState(
                 isOpen = false,
                 discoveredPeers = emptyList(),
+                savedPeers = savedPeerStore.list(),
             )
         }
     }
@@ -129,6 +142,40 @@ class RemoteClientController(
             advertisedFingerprintHex = peer.advertisedFingerprintHex,
             qrToken = null,
         )
+    }
+
+    fun connectToSavedPeer(bookmark: SavedPeerBookmark) {
+        beginConnection(
+            displayName = bookmark.displayName,
+            host = bookmark.host,
+            port = bookmark.port,
+            encrypted = bookmark.encrypted,
+            advertisedFingerprintHex = bookmark.pinnedFingerprintHex,
+            qrToken = null,
+        )
+    }
+
+    fun renameSavedPeer(id: String, newName: String) {
+        val updated = savedPeerStore.rename(id, newName)
+        if (updated != null) {
+            _state.update { cur ->
+                val connectedMatch = cur.connectedUrl == updated.baseUrl
+                cur.copy(
+                    savedPeers = savedPeerStore.list(),
+                    connectedTitle = if (connectedMatch) updated.displayName else cur.connectedTitle,
+                )
+            }
+            onMessage("Renamed to \"${updated.displayName}\"")
+        }
+    }
+
+    fun removeSavedPeer(id: String) {
+        val removed = savedPeerStore.remove(id)
+        if (removed != null) {
+            trustedFingerprints.remove("${removed.host.lowercase(Locale.US)}:${removed.port}")
+            _state.update { it.copy(savedPeers = savedPeerStore.list()) }
+            onMessage("Removed \"${removed.displayName}\"")
+        }
     }
 
     fun connectManually(rawAddress: String) {
@@ -362,6 +409,19 @@ class RemoteClientController(
         val initialDeviceId = devices.firstOrNull { it.online }?.id ?: DeviceHubRegistry.PHONE_DEVICE_ID
         val fpFormatted = pinnedFingerprintHex?.let { NsdPeerParser.formatFingerprintColon(it) }
 
+        val savedRecord = savedPeerStore.upsert(
+            displayName = displayName,
+            host = client.host,
+            port = client.port,
+            encrypted = client.encrypted,
+            pinnedFingerprintHex = pinnedFingerprintHex,
+            readOnly = freshInfo?.readOnly ?: true,
+            pinRequired = freshInfo?.authRequired ?: false,
+        )
+        if (client.encrypted && !pinnedFingerprintHex.isNullOrBlank()) {
+            trustedFingerprints["${client.host.lowercase(Locale.US)}:${client.port}"] = pinnedFingerprintHex
+        }
+
         discovery.stopDiscovery()
         _state.update {
             it.copy(
@@ -369,7 +429,8 @@ class RemoteClientController(
                 connectError = null,
                 tlsPrompt = null,
                 pinPrompt = null,
-                connectedTitle = displayName,
+                savedPeers = savedPeerStore.list(),
+                connectedTitle = savedRecord.displayName,
                 connectedUrl = client.baseUrl,
                 connectedEncrypted = client.encrypted,
                 connectedFingerprintFormatted = fpFormatted,

@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
@@ -19,9 +21,12 @@ import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.example.MainActivity
 import com.example.R
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import com.example.data.AppPreferences
 import com.example.network.NetworkUtils
 import com.example.network.ServyNsdAdvertiser
@@ -419,6 +424,7 @@ class ServerService : Service() {
                             prefs.setBandwidthCapMbps(capMbps)
                         }
                     },
+                    pwaIconPngProvider = { size -> renderPwaLauncherIconPng(size) },
                 )
 
                 server.start()
@@ -821,5 +827,25 @@ class ServerService : Service() {
         }
         val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
         return (name.ifBlank { fallbackName }) to size.coerceAtLeast(0L)
+    }
+
+    private val pwaIconCache = ConcurrentHashMap<Int, ByteArray>()
+
+    private fun renderPwaLauncherIconPng(sizePx: Int): ByteArray? {
+        val safeSize = if (sizePx >= 384) 512 else 192
+        pwaIconCache[safeSize]?.let { return it }
+        return runCatching {
+            val drawable = ContextCompat.getDrawable(applicationContext, R.mipmap.ic_launcher) ?: return null
+            val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, safeSize, safeSize)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            bitmap.recycle()
+            val bytes = out.toByteArray()
+            pwaIconCache[safeSize] = bytes
+            bytes
+        }.getOrNull()
     }
 }

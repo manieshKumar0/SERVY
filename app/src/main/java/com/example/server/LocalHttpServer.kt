@@ -92,6 +92,7 @@ class LocalHttpServer(
     private val progressPersistFile: File? = null,
     private val onBandwidthCapChanged: (Int) -> Unit = {},
     private val bandwidthLimiter: BandwidthLimiter = BandwidthLimiter(config.bandwidthCapMbps),
+    private val pwaIconPngProvider: (Int) -> ByteArray? = { null },
 ) : Closeable {
 
     fun setBandwidthCapMbps(mbps: Int) {
@@ -211,7 +212,8 @@ class LocalHttpServer(
         private const val DASHBOARD_CSP =
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
                 "img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; " +
-                "connect-src 'self' ws: wss:; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+                "connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; " +
+                "object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 
         private val ACTIVE_WEB_EXTS = setOf(
             "html", "htm", "xhtml", "svg", "svgz", "xml", "xsl", "xslt", "mhtml", "mht", "js", "mjs", "swf",
@@ -747,6 +749,70 @@ class LocalHttpServer(
                 body = bytes,
                 extraHeaders = mapOf("Content-Security-Policy" to DASHBOARD_CSP),
             )
+            return true
+        }
+
+        if (method == "GET" && path == PwaAssets.MANIFEST_PATH) {
+            writeBytesResponse(
+                output = output,
+                code = 200,
+                reason = "OK",
+                contentType = "application/manifest+json; charset=utf-8",
+                body = PwaAssets.MANIFEST_JSON.toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf("Cache-Control" to "public, max-age=3600"),
+            )
+            return true
+        }
+
+        if (method == "GET" && path == PwaAssets.SERVICE_WORKER_PATH) {
+            writeBytesResponse(
+                output = output,
+                code = 200,
+                reason = "OK",
+                contentType = "application/javascript; charset=utf-8",
+                body = PwaAssets.SERVICE_WORKER_JS.toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf(
+                    "Service-Worker-Allowed" to "/",
+                    "Cache-Control" to "no-cache, must-revalidate",
+                ),
+            )
+            return true
+        }
+
+        if (method == "GET" && (path == PwaAssets.ICON_SVG_PATH || path == "/favicon.ico")) {
+            writeBytesResponse(
+                output = output,
+                code = 200,
+                reason = "OK",
+                contentType = "image/svg+xml",
+                body = PwaAssets.ICON_SVG.toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf("Cache-Control" to "public, max-age=86400"),
+            )
+            return true
+        }
+
+        if (method == "GET" && (path == PwaAssets.ICON_192_PATH || path == PwaAssets.ICON_512_PATH)) {
+            val size = if (path == PwaAssets.ICON_512_PATH) 512 else 192
+            val png = runCatching { pwaIconPngProvider(size) }.getOrNull()
+            if (png != null && png.isNotEmpty()) {
+                writeBytesResponse(
+                    output = output,
+                    code = 200,
+                    reason = "OK",
+                    contentType = "image/png",
+                    body = png,
+                    extraHeaders = mapOf("Cache-Control" to "public, max-age=86400"),
+                )
+            } else {
+                writeBytesResponse(
+                    output = output,
+                    code = 200,
+                    reason = "OK",
+                    contentType = "image/svg+xml",
+                    body = PwaAssets.ICON_SVG.toByteArray(Charsets.UTF_8),
+                    extraHeaders = mapOf("Cache-Control" to "public, max-age=86400"),
+                )
+            }
             return true
         }
 

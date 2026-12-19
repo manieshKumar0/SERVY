@@ -41,11 +41,14 @@ import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LaptopMac
@@ -112,6 +115,7 @@ import com.example.network.DiscoveredServyPeer
 import com.example.network.RemoteDeviceTab
 import com.example.network.RemoteFileEntry
 import com.example.network.RemotePlaybackProgress
+import com.example.network.SavedPeerBookmark
 import com.example.server.DeviceHubRegistry
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalServyDarkTheme
@@ -139,6 +143,9 @@ fun RemoteHubScreen(
     onPauseDiscovery: () -> Unit,
     onResumeDiscovery: () -> Unit,
     onConnectDiscovered: (DiscoveredServyPeer) -> Unit,
+    onConnectSavedPeer: (SavedPeerBookmark) -> Unit = {},
+    onRenameSavedPeer: (String, String) -> Unit = { _, _ -> },
+    onRemoveSavedPeer: (String) -> Unit = {},
     onConnectManual: (String) -> Unit,
     onAcceptTls: () -> Unit,
     onDismissTls: () -> Unit,
@@ -351,6 +358,9 @@ fun RemoteHubScreen(
                 DiscoveryAndConnectContent(
                     uiState = uiState,
                     onConnectDiscovered = onConnectDiscovered,
+                    onConnectSavedPeer = onConnectSavedPeer,
+                    onRenameSavedPeer = onRenameSavedPeer,
+                    onRemoveSavedPeer = onRemoveSavedPeer,
                     onConnectManual = onConnectManual,
                     onRefreshDiscovery = onRefreshDiscovery,
                     modifier = Modifier.widthIn(max = 680.dp),
@@ -411,11 +421,15 @@ fun RemoteHubScreen(
 private fun DiscoveryAndConnectContent(
     uiState: RemoteHubUiState,
     onConnectDiscovered: (DiscoveredServyPeer) -> Unit,
+    onConnectSavedPeer: (SavedPeerBookmark) -> Unit,
+    onRenameSavedPeer: (String, String) -> Unit,
+    onRemoveSavedPeer: (String) -> Unit,
     onConnectManual: (String) -> Unit,
     onRefreshDiscovery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var manualAddress by remember { mutableStateOf("") }
+    var editingPeer by remember { mutableStateOf<SavedPeerBookmark?>(null) }
 
     LazyColumn(
         modifier = modifier
@@ -424,6 +438,43 @@ private fun DiscoveryAndConnectContent(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (uiState.savedPeers.isNotEmpty()) {
+            item(key = "saved_peers_header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Bookmark,
+                        contentDescription = null,
+                        tint = ServyAmber,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "SAVED TRUSTED HUBS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(uiState.savedPeers, key = { "saved_${it.id}" }) { bookmark ->
+                val isOnline = uiState.discoveredPeers.any { peer ->
+                    (peer.host.equals(bookmark.host, ignoreCase = true) && peer.port == bookmark.port) ||
+                        (!bookmark.pinnedFingerprintHex.isNullOrBlank() &&
+                            peer.advertisedFingerprintHex.equals(bookmark.pinnedFingerprintHex, ignoreCase = true))
+                }
+                SavedPeerCard(
+                    bookmark = bookmark,
+                    isOnline = isOnline,
+                    isConnecting = uiState.isConnecting,
+                    onConnect = { onConnectSavedPeer(bookmark) },
+                    onRename = { editingPeer = bookmark },
+                    onRemove = { onRemoveSavedPeer(bookmark.id) },
+                )
+            }
+        }
+
         item(key = "scan_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -609,6 +660,184 @@ private fun DiscoveryAndConnectContent(
             }
         }
     }
+
+    editingPeer?.let { target ->
+        RenameSavedPeerDialog(
+            initialName = target.displayName,
+            onSave = { nextName ->
+                onRenameSavedPeer(target.id, nextName)
+                editingPeer = null
+            },
+            onDismiss = { editingPeer = null },
+        )
+    }
+}
+
+@Composable
+private fun SavedPeerCard(
+    bookmark: SavedPeerBookmark,
+    isOnline: Boolean,
+    isConnecting: Boolean,
+    onConnect: () -> Unit,
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val isDark = LocalServyDarkTheme.current
+    val liveColor = if (isDark) SteelLiveLight else SteelLive
+    val liveBg = if (isDark) SteelLiveDarkContainer else SteelLiveContainer
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isOnline) liveColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .servyTvFocus(shape = MaterialTheme.shapes.large)
+            .testTag("saved_peer_card_${bookmark.port}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (isOnline) liveBg else MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bookmark,
+                            contentDescription = null,
+                            tint = if (isOnline) liveColor else ServyAmber,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = bookmark.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = bookmark.baseUrl,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = onConnect,
+                    enabled = !isConnecting,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("connect_saved_peer_button_${bookmark.port}"),
+                ) {
+                    Text("Connect")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isOnline) {
+                        PeerBadge(icon = null, label = "Online")
+                    }
+                    PeerBadge(
+                        icon = if (bookmark.encrypted) Icons.Outlined.VerifiedUser else Icons.Outlined.LockOpen,
+                        label = if (bookmark.encrypted) {
+                            bookmark.formattedFingerprintShort?.let { "Pinned $it" } ?: "TLS"
+                        } else {
+                            "HTTP"
+                        },
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onRename,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("rename_saved_peer_${bookmark.port}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Rename saved hub",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("remove_saved_peer_${bookmark.port}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Forget saved hub",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameSavedPeerDialog(
+    initialName: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename Saved Hub") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.take(64) },
+                label = { Text("Alias") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_saved_peer_input"),
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(text) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable

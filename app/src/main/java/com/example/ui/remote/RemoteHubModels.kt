@@ -6,6 +6,7 @@ import com.example.network.RemoteDeviceTab
 import com.example.network.RemoteFileEntry
 import com.example.network.RemotePlaybackProgress
 import com.example.network.RemoteServerInfo
+import com.example.network.SavedPeerBookmark
 import okhttp3.OkHttpClient
 
 data class TlsVerificationPrompt(
@@ -51,6 +52,7 @@ data class RemoteHubUiState(
     val isScanning: Boolean = false,
     val scanError: String? = null,
     val discoveredPeers: List<DiscoveredServyPeer> = emptyList(),
+    val savedPeers: List<SavedPeerBookmark> = emptyList(),
     val isConnecting: Boolean = false,
     val connectError: String? = null,
     val tlsPrompt: TlsVerificationPrompt? = null,
