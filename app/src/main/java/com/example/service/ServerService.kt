@@ -425,6 +425,7 @@ class ServerService : Service() {
                         }
                     },
                     pwaIconPngProvider = { size -> renderPwaLauncherIconPng(size) },
+                    posterDir = File(applicationContext.filesDir, "servy_posters"),
                 )
 
                 server.start()
@@ -484,7 +485,12 @@ class ServerService : Service() {
                         sessionToken = null,
                         qrTokenExpiresAtMs = 0L,
                         activeSessions = 0,
-                        errorMessage = t.message ?: "Unable to start server on port",
+                        errorMessage = if (t is Exception && !t.message.isNullOrBlank()) {
+                            t.message
+                        } else {
+                            val detail = t.message?.takeIf { it.isNotBlank() } ?: "Unable to start server on port"
+                            "${t.javaClass.simpleName}: $detail"
+                        },
                     )
                 }
                 ServiceCompat.stopForeground(this@ServerService, ServiceCompat.STOP_FOREGROUND_REMOVE)

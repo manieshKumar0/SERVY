@@ -93,6 +93,8 @@ class LocalHttpServer(
     private val onBandwidthCapChanged: (Int) -> Unit = {},
     private val bandwidthLimiter: BandwidthLimiter = BandwidthLimiter(config.bandwidthCapMbps),
     private val pwaIconPngProvider: (Int) -> ByteArray? = { null },
+    private val posterDir: File? = null,
+    private val posterFetcher: MoviePosterFetcher = MoviePosterFetcher(posterDir),
 ) : Closeable {
 
     fun setBandwidthCapMbps(mbps: Int) {
@@ -1124,6 +1126,13 @@ class LocalHttpServer(
                 }
             }
 
+            method == "GET" && path == "/api/poster" -> {
+                val filePath = query["path"] ?: ""
+                val nameHint = query["name"] ?: ""
+                val forceRefresh = query["force"] == "1"
+                servePoster(filePath, nameHint, forceRefresh, output, headers["if-none-match"])
+            }
+
             method == "GET" && path == "/api/render-image" -> {
                 val filePath = query["path"] ?: ""
                 withPermit(previewSemaphore, 3_000L, output) {
@@ -1952,6 +1961,50 @@ class LocalHttpServer(
         }
         writeJson(output, 404, MiniJson.obj("error" to "Thumbnail unavailable"))
         return true
+    }
+
+    private fun servePoster(
+        filePath: String,
+        nameHint: String,
+        forceRefresh: Boolean,
+        output: OutputStream,
+        ifNoneMatch: String? = null,
+    ): Boolean {
+        val resolvedName = nameHint.trim().ifBlank { filePath.substringAfterLast('/') }
+        if (resolvedName.isBlank()) {
+            writeJson(output, 404, MiniJson.obj("error" to "Poster unavailable"))
+            return true
+        }
+        if (!forceRefresh) {
+            val cachedEtag = posterFetcher.lookupEtagIfCached(resolvedName, filePath)
+            if (cachedEtag != null && etagMatches(ifNoneMatch, cachedEtag)) {
+                writeNotModified(output, cachedEtag)
+                return true
+            }
+        }
+        return when (val res = posterFetcher.getOrFetchPoster(resolvedName, filePath, forceRefresh)) {
+            is MoviePosterFetcher.PosterResult.Found -> {
+                writeBytesResponse(
+                    output,
+                    200,
+                    "OK",
+                    res.contentType,
+                    res.bytes,
+                    mapOf(
+                        "Cache-Control" to "private, max-age=31536000, immutable",
+                        "ETag" to res.etag,
+                        "X-Servy-Poster-Source" to res.source,
+                    ),
+                )
+                true
+            }
+            MoviePosterFetcher.PosterResult.NotFound,
+            MoviePosterFetcher.PosterResult.Unavailable,
+            -> {
+                writeJson(output, 404, MiniJson.obj("error" to "Poster unavailable"))
+                true
+            }
+        }
     }
 
     private fun inspectLocalMediaCached(stat: EntryItem): MediaInspectResult? {
@@ -3706,6 +3759,13 @@ class LocalHttpServer(
                 withPermit(previewSemaphore, 1_500L, output) {
                     serveRemoteThumbnail(deviceId, session, filePath, output, headers["if-none-match"])
                 }
+            }
+
+            method == "GET" && subRoute == "/poster" -> {
+                val filePath = query["path"] ?: ""
+                val nameHint = query["name"] ?: ""
+                val forceRefresh = query["force"] == "1"
+                servePoster(filePath, nameHint, forceRefresh, output, headers["if-none-match"])
             }
 
             method == "GET" && subRoute == "/render-image" -> {

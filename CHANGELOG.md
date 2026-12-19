@@ -10,6 +10,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.3.6] - 2026-12-19
+
+**Build `#34`** — Hotfix for Android server startup crash in `MoviePosterFetcher`.
+
+### Fixed
+- **Android ICU4C Regex Crash (`MoviePosterFetcher`):** Escaped literal `]` and `}` in `BRACKET_TAG_REGEX` (`\[[^\]]*\]|\{[^\}]*\}`), normalized `TV_PATTERN_REGEX` character classes, and switched companion regexes to `by lazy` so Android's ICU4C regex engine can no longer throw `PatternSyntaxException` / `ExceptionInInitializerError` / `NoClassDefFoundError` when starting the server.
+- **Startup Error Diagnostics (`ServerService`):** Included the throwable class name when a non-`Exception` `Error` blocks server startup.
+
+---
+
+## [1.3.5] - 2026-12-19
+
+**Build `#33`** — 4-column poster grid cards with floating top-right download, bottom name + three-dot menu, no card checkboxes, and permanent movie/series poster fetching.
+
+### Added
+- **Permanent Movie & Series Poster Fetcher (`MoviePosterFetcher`, `LocalHttpServer`, `ServerService`):**
+  - Parses movie and TV series filenames (e.g., `Dune - Part One 2021 1080p...`, `Longlegs.2024.1080p.BluRay...`, `Breaking.Bad.S01E01...`), sharing one cached poster across all episodes of a series and skipping generic camera clips.
+  - Fetches official posters from free, no-API-key public endpoints (**iTunes Search API** and **TVmaze**) when the central hub is online, validates JPEG/PNG/WebP magic bytes over HTTPS, and saves posters permanently under `filesDir/servy_posters/` so each title is downloaded once and served forever without re-fetching.
+  - Added `GET /api/poster` and `GET /api/d/{id}/poster` endpoints with `ETag`, `304 Not Modified`, `immutable` caching, and `?force=1` refresh support; never caches network/offline failures as permanent misses.
+
+### Changed
+- **4-Column Poster Grid Cards (`WebDashboardHtml`):**
+  - Widened the dashboard container to `1280px` and redesigned the grid into **4 tall poster containers per row** on desktop (responsive 3 / 2 / 1 on smaller screens) with `3:4` full-bleed posters/thumbnails and automatic fallback from movie poster → local video thumbnail → cinema icon.
+  - Kept the **Download** button anchored in the top-right corner with a frosted translucent dark badge legible over any poster art.
+  - Removed the multiselect checkbox from grid card containers while keeping batch selection accessible via the **three-dot menu (`⋮`) → Select**, **Shift/Ctrl+Click**, and **Select All**.
+  - Added a clean bottom footer with the filename + size/resume time on the left and a **three-dot menu (`⋮`)** on the right (**Play / Open**, **Download / Download ZIP**, **Select**, **Refetch poster**, and **Copy link**).
+
+---
+
 ## [1.3.4] - 2026-12-19
 
 **Build `#32`** — Added Device relay & direct P2P download throughput optimizations for mobile and desktop browsers.

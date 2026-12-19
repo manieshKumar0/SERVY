@@ -88,7 +88,7 @@ button {
   border-bottom: 1px solid var(--s200);
 }
 .topbar-inner {
-  max-width: 1120px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 10px 20px;
   display: flex;
@@ -184,7 +184,7 @@ button {
 .btn-icon:hover { background: var(--s100); color: var(--s800); }
 
 .main {
-  max-width: 1120px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 18px 20px 100px;
 }
@@ -249,29 +249,195 @@ button {
 
 .grid-view {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
 }
 .card {
   position: relative;
   background: var(--white);
   border: 1px solid var(--s200);
-  border-radius: var(--radius);
-  padding: 14px;
+  border-radius: 14px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  transition: border-color 0.15s, background 0.15s;
+  overflow: visible;
+  transition: border-color 0.16s, transform 0.16s, box-shadow 0.16s;
   user-select: none;
   cursor: pointer;
 }
-.card:hover { border-color: var(--s400); background: var(--s100); }
-.card.selected { border-color: var(--s700); background: var(--s100); box-shadow: inset 0 0 0 1px var(--s500); }
-.card-head {
+.card:hover {
+  border-color: var(--s400);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  transform: translateY(-2px);
+}
+.card.menu-open { z-index: 30; }
+.card.selected { border-color: var(--vlc); box-shadow: inset 0 0 0 1px var(--vlc); }
+.card-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 13px 13px 0 0;
+  overflow: hidden;
+  background: linear-gradient(155deg, var(--s100) 0%, var(--s200) 100%);
+  display: grid;
+  place-items: center;
+}
+.card-media.folder-media {
+  background: linear-gradient(155deg, #27303f 0%, #161b24 100%);
+  color: #f8f9fa;
+}
+.card-media.video-media {
+  background: linear-gradient(155deg, #1b2230 0%, #0f131a 100%);
+  color: #c2c8d1;
+}
+.card-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  z-index: 1;
+}
+.card-poster.is-hidden { display: none; }
+.card-media-fallback {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.card-media:not(.folder-media):not(.video-media) .card-media-fallback {
+  background: var(--white);
+  color: var(--s700);
+  border: 1px solid var(--s200);
+}
+.card-media-fallback svg { width: 30px; height: 30px; }
+.card-media-play {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(to top, rgba(10, 12, 16, 0.48) 0%, rgba(10, 12, 16, 0) 45%);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+.card:hover .card-media-play { opacity: 1; }
+.card-media-play-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  background: rgba(17, 20, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  backdrop-filter: blur(8px);
+}
+.card-media-dl {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+}
+.card-media .dl-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(17, 20, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8f9fa;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+.card-media .dl-btn:hover {
+  background: var(--vlc);
+  border-color: var(--vlc);
+  color: #111418;
+}
+.card-media .card-prog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  border-radius: 0;
+  margin-top: 0;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.45);
+}
+.card-foot {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 11px 10px 11px 13px;
+  background: var(--white);
+  border-radius: 0 0 13px 13px;
+  border-top: 1px solid var(--s100);
+}
+.card-foot-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.card-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.card-menu-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--s500);
+  transition: background 0.14s, color 0.14s;
+}
+.card-menu-btn:hover,
+.card.menu-open .card-menu-btn {
+  background: var(--s100);
+  color: var(--s800);
+}
+.card-menu-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 176px;
+  background: var(--white);
+  border: 1px solid var(--s200);
+  border-radius: 11px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.card-menu-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--s700);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.12s, color 0.12s;
+}
+.card-menu-item:hover {
+  background: var(--s100);
+  color: var(--s800);
 }
 .card-actions {
   display: inline-flex;
@@ -342,6 +508,20 @@ button {
   font-size: 11.5px;
   color: var(--s500);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 980px) {
+  .grid-view { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+}
+@media (max-width: 640px) {
+  .grid-view { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+  .card-foot { padding: 9px 7px 9px 10px; }
+  .card-media .dl-btn { width: 32px; height: 32px; }
+}
+@media (max-width: 360px) {
+  .grid-view { grid-template-columns: minmax(0, 1fr); }
 }
 
 .list-view {
@@ -3512,18 +3692,113 @@ function invertRenderedSelection() {
   syncBatchToolbar();
 }
 
+const SVG_MORE_VERT = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+const SVG_PLAY_SOLID = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+
+function closeCardMenus() {
+  document.querySelectorAll('.card-menu-pop').forEach(m => m.remove());
+  document.querySelectorAll('.card.menu-open').forEach(c => c.classList.remove('menu-open'));
+}
+
+function showInlineNotice(msg) {
+  let elToast = document.getElementById('servyMiniToast');
+  if (!elToast) {
+    elToast = document.createElement('div');
+    elToast.id = 'servyMiniToast';
+    elToast.style.cssText = 'position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:120;padding:9px 16px;border-radius:999px;background:rgba(17,20,24,0.92);color:#f8f9fa;font-size:12.5px;font-weight:600;border:1px solid rgba(255,255,255,0.14);box-shadow:0 10px 28px rgba(0,0,0,0.3);pointer-events:none;transition:opacity 0.18s;';
+    document.body.appendChild(elToast);
+  }
+  elToast.textContent = msg;
+  elToast.style.opacity = '1';
+  if (elToast._t) clearTimeout(elToast._t);
+  elToast._t = setTimeout(() => { elToast.style.opacity = '0'; }, 1800);
+}
+
+function openCardMenu(btn, item, idx) {
+  const card = btn.closest('.card');
+  const alreadyOpen = card && card.classList.contains('menu-open');
+  closeCardMenus();
+  if (!card || alreadyOpen) return;
+
+  const isSelected = state.selectedPaths.has(item.path);
+  const dlHref = item.isDirectory
+    ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
+    : apiUrl('/download?path=' + encodeURIComponent(item.path));
+  const openLabel = item.isDirectory ? 'Open folder' : (item.mediaKind === 'VIDEO' ? 'Play video' : 'Preview');
+  const dlLabel = item.isDirectory ? 'Download ZIP' : 'Download';
+
+  const pop = document.createElement('div');
+  pop.className = 'card-menu-pop';
+  pop.setAttribute('role', 'menu');
+  const actions = [
+    { id: 'open', label: openLabel },
+    { id: 'download', label: dlLabel },
+    { id: 'select', label: isSelected ? 'Deselect' : 'Select' },
+  ];
+  if (!item.isDirectory && item.mediaKind === 'VIDEO') {
+    actions.push({ id: 'refetch_poster', label: 'Refetch poster' });
+  }
+  if (!item.isDirectory) {
+    actions.push({ id: 'copy_link', label: 'Copy link' });
+  }
+  for (const act of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'card-menu-item';
+    b.setAttribute('role', 'menuitem');
+    b.textContent = act.label;
+    b.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeCardMenus();
+      if (act.id === 'open') {
+        openItem(item);
+      } else if (act.id === 'download') {
+        requestDownloadConfirm(item, dlHref, ev);
+      } else if (act.id === 'select') {
+        handleSelectionClick(idx, false);
+      } else if (act.id === 'refetch_poster') {
+        const img = card.querySelector('img.card-poster');
+        const nextUrl = apiUrl('/poster?path=' + encodeURIComponent(item.path) + '&name=' + encodeURIComponent(item.name) + '&force=1&t=' + Date.now());
+        if (img) {
+          img.classList.remove('is-hidden');
+          img.dataset.fallbackSrc = apiUrl('/thumb?path=' + encodeURIComponent(item.path) + '&v=' + encodeURIComponent((item.size || 0) + '_' + (item.lastModified || 0)));
+          img.src = nextUrl;
+          showInlineNotice('Refreshing poster…');
+        }
+      } else if (act.id === 'copy_link') {
+        const absUrl = new URL(dlHref, location.href).href;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(absUrl).then(() => showInlineNotice('Link copied')).catch(() => showInlineNotice('Unable to copy link'));
+        } else {
+          showInlineNotice('Clipboard unavailable');
+        }
+      }
+    });
+    pop.appendChild(b);
+  }
+  const wrap = btn.closest('.card-menu-wrap');
+  if (wrap) wrap.appendChild(pop);
+  card.classList.add('menu-open');
+}
+
 function buildFileItemHtml(item, idx, isGrid) {
   const isSelected = state.selectedPaths.has(item.path);
   const thumbVer = '&v=' + encodeURIComponent((item.size || 0) + '_' + (item.lastModified || 0));
+  const thumbSrc = apiUrl('/thumb?path=' + encodeURIComponent(item.path) + thumbVer);
+  const posterSrc = apiUrl('/poster?path=' + encodeURIComponent(item.path) + '&name=' + encodeURIComponent(item.name));
+  const fallbackIcon = ICONS[item.mediaKind] || ICONS.OTHER;
   const thumb = item.mediaKind === 'IMAGE'
-    ? '<img class="thumb" loading="lazy" decoding="async" src="' + apiUrl('/thumb?path=' + encodeURIComponent(item.path) + thumbVer) + '" alt="">'
-    : (ICONS[item.mediaKind] || ICONS.OTHER);
+    ? '<img class="thumb" loading="lazy" decoding="async" src="' + thumbSrc + '" alt="">'
+    : (item.mediaKind === 'VIDEO'
+        ? '<img class="thumb" loading="lazy" decoding="async" src="' + posterSrc + '" data-fallback-src="' + thumbSrc + '" alt="">'
+        : fallbackIcon);
   const iconCls = item.isDirectory ? 'icon-box folder' : 'icon-box';
   const dlHref = item.isDirectory
     ? apiUrl('/zip?paths=' + encodeURIComponent(item.path))
     : apiUrl('/download?path=' + encodeURIComponent(item.path));
   const dlName = item.isDirectory ? (item.name + '.zip') : item.name;
-  const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
+  const dlBtn = '<a class="dl-btn" href="' + dlHref + '" download="' + escHtml(dlName) + '" title="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '" aria-label="' + (item.isDirectory ? 'Download ZIP' : 'Download') + '">' + SVG_DL + '</a>';
   const checkBtn = '<button type="button" class="sel-check" role="checkbox" aria-checked="' + (isSelected ? 'true' : 'false') + '" data-sel-idx="' + idx + '" title="Select (Shift+click for range)">' + SVG_CHECK + '</button>';
   const selCls = isSelected ? ' selected' : '';
   const vidProg = (!item.isDirectory && item.mediaKind === 'VIDEO' && !state.privateMode)
@@ -3540,15 +3815,30 @@ function buildFileItemHtml(item, idx, isGrid) {
     : (fmtBytes(item.size) + (progPct > 0 ? (' · Resume ' + fmtTime(vidProg.positionSec)) : ''));
 
   if (isGrid) {
+    const mediaKindCls = item.isDirectory ? ' folder-media' : (item.mediaKind === 'VIDEO' ? ' video-media' : '');
+    let mediaInner = '<div class="card-media-fallback">' + fallbackIcon + '</div>';
+    if (item.mediaKind === 'IMAGE') {
+      mediaInner += '<img class="card-poster" loading="lazy" decoding="async" src="' + thumbSrc + '" alt="">';
+    } else if (item.mediaKind === 'VIDEO') {
+      mediaInner += '<img class="card-poster" loading="lazy" decoding="async" src="' + posterSrc + '" data-fallback-src="' + thumbSrc + '" alt="">';
+      mediaInner += '<div class="card-media-play"><div class="card-media-play-badge">' + SVG_PLAY_SOLID + '</div></div>';
+    }
     return '<div class="card' + selCls + '" data-idx="' + idx + '">' +
-      '<div class="card-head">' +
-        '<div class="' + iconCls + '">' + thumb + '</div>' +
-        '<div class="card-actions">' + checkBtn + dlBtn + '</div>' +
+      '<div class="card-media' + mediaKindCls + '">' +
+        mediaInner +
+        '<div class="card-media-dl">' + dlBtn + '</div>' +
+        progBarHtml +
       '</div>' +
-      '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
-      '<div class="item-meta">' + metaText + '</div>' +
-      progBarHtml +
-      '</div>';
+      '<div class="card-foot">' +
+        '<div class="card-foot-info">' +
+          '<div class="item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
+          '<div class="item-meta">' + metaText + '</div>' +
+        '</div>' +
+        '<div class="card-menu-wrap">' +
+          '<button type="button" class="card-menu-btn" data-menu-idx="' + idx + '" aria-label="More options" aria-haspopup="menu">' + SVG_MORE_VERT + '</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
   }
   return '<div class="list-row' + selCls + '" data-idx="' + idx + '">' +
     checkBtn +
@@ -3576,7 +3866,38 @@ function ensureFileContainerDelegation() {
   const box = el('fileContainer');
   if (!box || box._servyDelegated) return;
   box._servyDelegated = true;
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.card-menu-wrap')) closeCardMenus();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeCardMenus();
+  });
+  box.addEventListener('error', e => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG') return;
+    if (!img.classList.contains('card-poster') && !img.classList.contains('thumb')) return;
+    const fb = img.dataset.fallbackSrc;
+    if (fb) {
+      delete img.dataset.fallbackSrc;
+      img.src = fb;
+      return;
+    }
+    img.classList.add('is-hidden');
+  }, true);
   box.addEventListener('click', e => {
+    const menuBtn = e.target.closest('.card-menu-btn');
+    if (menuBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = Number(menuBtn.dataset.menuIdx);
+      const item = state.renderedList[idx];
+      if (item) openCardMenu(menuBtn, item, idx);
+      return;
+    }
+    if (e.target.closest('.card-menu-pop')) {
+      e.stopPropagation();
+      return;
+    }
     const chk = e.target.closest('.sel-check');
     if (chk) {
       e.preventDefault();
